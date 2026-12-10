@@ -21,7 +21,7 @@ fn ink_columns(f: &UndoFace) -> (u32, u32) {
 #[test]
 fn the_type_sits_exactly_menu_pad_in_from_both_sides_of_its_face() {
     for f in [
-        quick_label_face(QuickRow::FastForwardSound, true),
+        quick_label_face(QuickRow::FastForward, true),
         quick_label_face(QuickRow::Rumble, true),
         quick_value_face("Off", false),
         quick_value_face(QuickValue::Speed6.text(), true),
@@ -49,7 +49,7 @@ fn a_long_label_is_set_as_large_as_a_short_one() {
             .filter(|&y| (0..f.w).any(|x| inked(f, x, y)))
             .count()
     };
-    let long = tall(&quick_label_face(QuickRow::FastForwardSound, true));
+    let long = tall(&quick_label_face(QuickRow::FastForward, true));
     let short = tall(&quick_label_face(QuickRow::Rumble, true));
     assert!(long + 1 >= short, "{long} rows of ink against {short}");
 }
@@ -92,23 +92,6 @@ fn the_run_ahead_row_offers_off_and_one_frame() {
 }
 
 #[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn a_hidden_row_is_stepped_over_and_takes_no_place() {
-    let hidden = [QuickRow::WallpaperTint];
-    assert_eq!(QuickRow::Wallpaper.down(&hidden), QuickRow::Theme);
-    assert_eq!(QuickRow::Theme.up(&hidden), QuickRow::Wallpaper);
-    assert_eq!(QuickRow::Wallpaper.up(&hidden), QuickRow::DateTime);
-    assert_eq!(QuickRow::Theme.position(&hidden), 1);
-    assert_eq!(QuickRow::Wallpaper.down(&[]), QuickRow::WallpaperTint);
-    assert_eq!(QuickRow::Theme.position(&[]), 2);
-    assert_eq!(
-        slot_ui::quick_row_top(QuickRow::Theme, &hidden)
-            - slot_ui::quick_row_top(QuickRow::Wallpaper, &hidden),
-        slot_ui::QUICK_PITCH
-    );
-}
-
-#[test]
 fn the_date_and_time_read_as_a_month_a_day_and_the_carousels_24_hour_clock() {
     let at = |stamp: &str| date_time_text(parse_stamp(stamp).expect("a stamp"));
     assert_eq!(at("2026-09-15_16-35-00"), "SEP 15 16:35");
@@ -126,21 +109,6 @@ fn a_picker_for_a_set_clock_starts_at_the_local_time_and_its_offset() {
         "the picker does not show the minute it was opened in"
     );
     assert!(p.text().starts_with("2026-09-15 16:35"), "{}", p.text());
-}
-
-#[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn a_value_is_grey_until_its_row_is_in_hand() {
-    let inkiest = |lit| {
-        let f = quick_value_face("4×", lit);
-        f.rgba
-            .chunks(4)
-            .max_by_key(|p| p[3])
-            .map(|p| [p[0], p[1], p[2]])
-            .expect("an empty face")
-    };
-    assert_eq!(inkiest(true), [0xf6, 0xf4, 0xef]);
-    assert_eq!(inkiest(false), [0x9a, 0x9a, 0xa4]);
 }
 
 #[test]
@@ -181,77 +149,11 @@ fn the_pointer_is_a_crisp_pixel_arrow_in_the_menus_ink() {
 }
 
 #[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn a_label_is_grey_until_its_row_is_in_hand() {
-    let inkiest = |lit| {
-        let f = quick_label_face(QuickRow::Rumble, lit);
-        f.rgba
-            .chunks(4)
-            .max_by_key(|p| p[3])
-            .map(|p| [p[0], p[1], p[2]])
-            .expect("an empty face")
-    };
-    assert_eq!(inkiest(true), [0xf6, 0xf4, 0xef]);
-    assert_eq!(inkiest(false), [0x9a, 0x9a, 0xa4]);
-}
-
-#[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn in_game_pages_climb_back_through_settings() {
-    assert_eq!(QuickRow::Settings.child(), Some(QuickRow::PlayScreen));
-    assert_eq!(QuickRow::PlayScreen.child(), Some(QuickRow::Shader));
-    assert_eq!(QuickRow::PlayGameplay.child(), Some(QuickRow::FastForward));
-    assert_eq!(
-        QuickRow::Shader.parent_in_game(),
-        Some(QuickRow::PlayScreen)
-    );
-    assert_eq!(
-        QuickRow::PlayGameplay.parent_in_game(),
-        Some(QuickRow::Settings)
-    );
-    assert_eq!(
-        QuickRow::Rumble.parent_in_game(),
-        Some(QuickRow::PlayGameplay)
-    );
-    assert_eq!(QuickRow::Rumble.parent(), Some(QuickRow::Game));
-}
-
-#[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn screen_opens_a_page_per_console_and_each_backs_out_to_its_console() {
-    assert_eq!(QuickRow::Screen.child(), Some(QuickRow::ScreenGba));
-    for (console, page) in [
-        (QuickRow::ScreenGba, &QuickRow::SCREEN_GBA[..]),
-        (QuickRow::ScreenGbc, &QuickRow::SCREEN_GBC[..]),
-        (QuickRow::ScreenGb, &QuickRow::SCREEN_GB[..]),
-    ] {
-        assert_eq!(console.parent(), Some(QuickRow::Screen));
-        assert_eq!(console.child(), Some(page[0]));
-        for &row in page {
-            assert_eq!(row.parent(), Some(console), "{row:?}");
-        }
-    }
-    assert!(QuickRow::ScreenGb.centred());
-    assert!(!QuickRow::GbShader.centred());
-}
-
-#[test]
 fn the_wallpaper_tint_reads_as_how_much_it_darkens() {
     assert_eq!(
         [QuickValue::Low, QuickValue::Medium, QuickValue::High].map(QuickValue::text),
         ["25%", "45%", "65%"]
     );
-}
-
-#[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn show_titles_sits_under_recents_on_the_general_page() {
-    let at = |r: QuickRow| QuickRow::GENERAL.iter().position(|g| *g == r);
-    assert_eq!(
-        at(QuickRow::ShowTitles),
-        at(QuickRow::Recents).map(|i| i + 1)
-    );
-    assert_eq!(QuickRow::ShowTitles.parent(), Some(QuickRow::General));
 }
 
 #[test]

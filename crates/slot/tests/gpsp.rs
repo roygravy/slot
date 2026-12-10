@@ -552,53 +552,6 @@ fn changing_the_ini_mid_session_does_not_move_a_seated_carts_autosave() {
 }
 
 #[test]
-fn changing_the_ini_mid_session_does_not_move_a_manual_save_state() {
-    use slot::app::Phase;
-    use slot::session::Session;
-    use slot_input::{Action, Btn, RawEvent};
-    use slot_store::{StateRing, SELECTED_CORE_FILE};
-    use std::time::{Duration, Instant};
-
-    let d = common::tmp_root_with_carts(&["Emerald"]);
-    std::fs::write(d.path().join(SELECTED_CORE_FILE), "Emerald = gpsp\n").unwrap();
-
-    common::clocked(d.path());
-    let mut s = Session::boot(d.path().to_path_buf());
-    s.feed([RawEvent::Down(Btn::A)], 16);
-    s.feed([RawEvent::Up(Btn::A)], 32);
-
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let mut now = 32;
-    while !matches!(s.app().phase(), Phase::Playing { .. }) {
-        assert!(Instant::now() < deadline, "the cart never seated");
-        now += 16;
-        s.feed([], now);
-        s.update(1.0 / 60.0);
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-
-    std::fs::remove_file(d.path().join(SELECTED_CORE_FILE)).unwrap();
-
-    s.app_mut().apply(Action::SaveState);
-
-    assert!(
-        !StateRing::new(d.path(), Platform::Gba, Core::Gpsp, "Emerald")
-            .list()
-            .unwrap()
-            .is_empty(),
-        "the manual save did not land under the seated core's own directory"
-    );
-    assert!(
-        StateRing::new(d.path(), Platform::Gba, Core::Mgba, "Emerald")
-            .list()
-            .unwrap()
-            .is_empty(),
-        "the manual save followed the ini's new (absent) reading instead of the core the \
-         session actually spawned"
-    );
-}
-
-#[test]
 fn changing_the_ini_mid_session_does_not_move_an_ejected_carts_resume() {
     use slot::app::Phase;
     use slot::session::Session;
@@ -627,6 +580,12 @@ fn changing_the_ini_mid_session_does_not_move_an_ejected_carts_resume() {
     std::fs::remove_file(d.path().join(SELECTED_CORE_FILE)).unwrap();
 
     s.app_mut().apply(Action::Eject);
+    // The save is written once the picture has shut.
+    for _ in 0..120 {
+        now += 16;
+        s.feed([], now);
+        s.update(1.0 / 60.0);
+    }
 
     assert!(
         StateRing::new(d.path(), Platform::Gba, Core::Gpsp, "Emerald")

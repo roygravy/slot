@@ -70,15 +70,21 @@ const SPOT_BEAM: f32 = 1.0;
 /// How dark the room goes round the Deck's spotlight, and on the light wallpaper.
 const SPOT_ROOM: f32 = 0.6;
 const SPOT_ROOM_LIGHT: f32 = 0.35;
+/// On your own wallpaper: how much darker all over, and how much is then taken off.
+const SPOT_ROOM_MUL: [f32; 3] = [0.78, 0.49, 0.33];
+const SPOT_ROOM_SUB: [f32; 3] = [55.0 / 255.0, 8.0 / 255.0, 0.0];
 /// How dark the carts beside the lit one go.
 const SPOT_SIDE_DARK: f32 = 0.4;
 /// How dark the shadow right under the lit cart is.
 const SPOT_UNDER: f32 = 1.0;
+const DISC_SH: (f32, f32) = (0.40, 0.07);
 /// How much higher the Deck's middle cart is lifted on its way in and out of the spotlight.
 const SPOT_HOP: f32 = 0.8;
 const SPOT_EDGE: f32 = 0.9;
 /// The beam on the theme's dark wallpaper, against your own.
-const SPOT_DARK: f32 = 0.6;
+const SPOT_DARK: f32 = 1.0;
+/// How bright the pool of light on the floor is (added light).
+const SPOT_POOL: f32 = 1.0;
 /// The beam over your own wallpaper: added as light, and laid on as warm colour.
 const SPOT_OWN: f32 = 0.35;
 const SPOT_OWN_TINT: f32 = 0.7;
@@ -148,6 +154,11 @@ pub struct Shelf {
     moulds: Vec<OnceLock<Mould>>,
     clears: Vec<OnceLock<bool>>,
     starred: Vec<bool>,
+    /// Recents: each cart's last-moment photo (texture, height / width), and
+    /// whether it was looked for.
+    photos: Vec<Option<(TexId, f32)>>,
+    photo_tried: Vec<bool>,
+    pub recents_look: bool,
     glows: [Option<TexId>; MOULDS],
     star: Option<(TexId, f32, f32)>,
     mark: FavoriteMark,
@@ -182,7 +193,9 @@ pub struct Shelf {
     spot: Option<TexId>,
     spot_rays: [Option<TexId>; 3],
     spot_room: Option<TexId>,
+    spot_pool: Option<[TexId; 3]>,
     spot_under: Option<TexId>,
+    spot_oval: Option<TexId>,
     spot_edges: [Option<TexId>; MOULDS],
     lit: f32,
 }
@@ -193,6 +206,9 @@ impl Shelf {
             moulds: carts.iter().map(|_| OnceLock::new()).collect(),
             clears: carts.iter().map(|_| OnceLock::new()).collect(),
             faces: vec![None; carts.len()],
+            photos: vec![None; carts.len()],
+            photo_tried: vec![false; carts.len()],
+            recents_look: false,
             interiors: vec![None; carts.len()],
             starred: vec![false; carts.len()],
             glows: [None; MOULDS],
@@ -222,7 +238,9 @@ impl Shelf {
             spot: None,
             spot_rays: [None; 3],
             spot_room: None,
+            spot_pool: None,
             spot_under: None,
+            spot_oval: None,
             spot_edges: [None; MOULDS],
             lit: 0.0,
         }
@@ -247,8 +265,11 @@ impl Shelf {
             .faces
             .drain(..)
             .chain(self.interiors.drain(..))
+            .chain(self.photos.drain(..).map(|p| p.map(|(t, _)| t)))
             .flatten()
             .collect();
+        self.photos = vec![None; carts.len()];
+        self.photo_tried = vec![false; carts.len()];
         self.moulds = carts.iter().map(|_| OnceLock::new()).collect();
         self.clears = carts.iter().map(|_| OnceLock::new()).collect();
         self.faces = vec![None; carts.len()];
@@ -258,6 +279,23 @@ impl Shelf {
         self.held = None;
         self.select(0);
         old
+    }
+
+    pub fn photo_wants(&self) -> Vec<usize> {
+        (0..self.carts.len()).filter(|i| !self.photo_tried.get(*i).copied().unwrap_or(true)).collect()
+    }
+
+    /// Every photo looked up again (the textures handed back to be freed).
+    pub fn forget_photos(&mut self) -> Vec<TexId> {
+        self.photo_tried.iter_mut().for_each(|t| *t = false);
+        self.photos.iter_mut().filter_map(|p| p.take().map(|(t, _)| t)).collect()
+    }
+
+    pub fn set_photo(&mut self, i: usize, photo: Option<(TexId, f32)>) {
+        if let (Some(p), Some(t)) = (self.photos.get_mut(i), self.photo_tried.get_mut(i)) {
+            *p = photo;
+            *t = true;
+        }
     }
 
     pub fn select(&mut self, i: usize) {
@@ -286,14 +324,17 @@ impl Shelf {
     pub fn set_spot_faces(
         &mut self,
         beam: TexId,
+        pool: [TexId; 3],
         rays: [TexId; 3],
         room: TexId,
-        under: TexId,
+        under: (TexId, TexId),
         edges: [TexId; MOULDS],
     ) {
         self.spot_room = Some(room);
-        self.spot_under = Some(under);
+        self.spot_under = Some(under.0);
+        self.spot_oval = Some(under.1);
         self.spot = Some(beam);
+        self.spot_pool = Some(pool);
         self.spot_rays = rays.map(Some);
         self.spot_edges = edges.map(Some);
     }
@@ -931,6 +972,8 @@ impl Shelf {
         // The lights go behind every cart: gathered on the way, laid down before the first.
         let behind = out.len();
         let mut lights = Vec::new();
+        // Recents photos lie over every cart, the middle one on top.
+        let mut photos: Vec<(f32, Draw)> = Vec::new();
         let spot = (self.spotlight && !self.carts.is_empty())
             .then_some(self.spot)
             .flatten()
@@ -1021,10 +1064,16 @@ impl Shelf {
                 // A favourite in its own glow casts none, as on the other shelves (Roy 2026-11-14).
                 let alpha = a * under * SPOT_UNDER * (1.0 - 0.6 * air) * dim * (1.0 - glowing);
                 if alpha > 0.0 {
-                    let (sw, sh) = (w * 1.0, w * 0.045);
+                    // Under the cart's foot, as wide as the foot touches the floor and a hair
+                    // more, so the shadow's ends meet the cart's edges (Roy 2026-11-29).
+                    let (f0, f1) = crate::cart::foot_span(mould);
+                    // A disc touches the floor at one point only: a small oval (Roy 2026-12-04).
+                    let span = if mould == Mould::Disc { DISC_SH.0 } else { f1 - f0 + 0.10 };
+                    let (sw, sh) = (w * span, w * if mould == Mould::Disc { DISC_SH.1 } else { 0.045 });
+                    let tex = if mould == Mould::Disc { self.spot_oval.unwrap_or(tex) } else { tex };
                     out.push(Draw::Tint {
-                        x: x + (w - sw) / 2.0,
-                        y: ground + h - sh * 0.35,
+                        x: x + w * (f0 + f1) / 2.0 - sw / 2.0,
+                        y: ground + h - sh * if mould == Mould::Disc { 0.5 } else { 0.35 },
                         w: sw,
                         h: sh,
                         tex,
@@ -1094,6 +1143,25 @@ impl Shelf {
                     }
                 }
             });
+            // Recents: the last moment's photo tucked behind the cart, a strip peeking out; the
+            // middle one comes up and slides a little aside, so the label stays free.
+            if let Some(Some((tex, aspect))) = self.recents_look.then(|| self.photos.get(i).copied().flatten()) {
+                let middle = 1.0 - offset.abs().min(1.0);
+                let rise = smoothstep(middle);
+                let rest = 26.0 * scale;
+                let peek_for = |ph: f32| rest + ((y - 32.0).clamp(rest, ph * 0.7) - rest) * rise;
+                let mut pw = w * 0.84;
+                // Never longer than the cart hides: its foot stays behind the cart (SNES, GBA).
+                for _ in 0..2 {
+                    pw = pw.min((h * 0.9 + peek_for(pw * aspect)) / aspect);
+                }
+                let ph = pw * aspect;
+                let peek = peek_for(ph).min(ph - 0.1 * h) + 6.0 * self.pop * middle * scale;
+                const LEAN: [f32; 5] = [-0.05, 0.04, -0.03, 0.05, -0.04];
+                let lean = LEAN[i % LEAN.len()] * (1.0 - rise) + 0.05 * rise + turn;
+                let px = x + (w - pw) / 2.0 + w * 0.07 * rise;
+                photos.push((offset.abs(), Draw::Turned { x: px, y: y - peek, w: pw, h: ph, tex, alpha: alpha * dim, turn: lean }));
+            }
             // The highlight lights the ground behind the cart.
             if self.starred.get(i) == Some(&true) && self.mark == FavoriteMark::Highlight {
                 let pulse = self.glow_pulse(slot);
@@ -1132,6 +1200,25 @@ impl Shelf {
                     h: 480.0 * k,
                 };
                 self.spot_draw(&mut lights, at, beam, a * under * SPOT_BEAM);
+                if let Some([grid, soft, _]) = self.spot_pool {
+                    // The map from Roy's picture on his own wallpaper; the smooth oval elsewhere.
+                    let pool = if self.own_ground && !self.light_ground { grid } else { soft };
+                    // The floor lit: light added over it, so the grid shows through brighter.
+                    if self.light_ground {
+                        self.spot_draw(&mut lights, at, pool, a * under * SPOT_BEAM);
+                    } else {
+                        // Baked for a GBA cart's foot; other carts move it to their own.
+                        let gba = foot_y(cart_box(Mould::Gba).1 as f32);
+                        lights.push(Draw::Light {
+                            x: at.x,
+                            y: foot_y(ch as f32) - gba,
+                            w: at.w,
+                            h: 480.0,
+                            tex: pool,
+                            alpha: a * under * SPOT_POOL,
+                        });
+                    }
+                }
                 // Rays move in it (Roy 2026-11-14, as a stage spotlight): three layers of thin
                 // rays fading in and out and swaying a little, each on its own time.
                 for (j, tex) in self.spot_rays.iter().enumerate() {
@@ -1169,7 +1256,13 @@ impl Shelf {
                 // ...and is as much smaller as the cart is, on the carts at the sides.
                 let k = scale / CAROUSEL;
                 let (sw, sh, inset) = (sw * k, sh * k, STAR_INSET * k);
-                let (mut sx, mut sy) = (x + (lx + lw) * w - sw - inset, y + ly * h + inset);
+                let (mut sx, mut sy) = match mould {
+                    // A cd has no corner: the sticker sits on the print, centred above the hole (Roy).
+                    Mould::Disc => {
+                        (x + w / 2.0 - sw / 2.0, y + h * 0.21 - sh / 2.0)
+                    }
+                    _ => (x + (lx + lw) * w - sw - inset, y + ly * h + inset),
+                };
                 if turn.abs() > 1e-4 {
                     let (cx, cy) = (x + w / 2.0, y + h / 2.0);
                     let (ox, oy) = (sx + sw / 2.0 - cx, sy + sh / 2.0 - cy);
@@ -1232,10 +1325,29 @@ impl Shelf {
         // 2026-11-14); it comes up with the beam.
         let mut behind = behind;
         if let (Some((_, a)), Some(tex)) = (spot, self.spot_room) {
-            let alpha = a * self.room_dark();
-            out.insert(behind, Draw::Tex { x: 0.0, y: 0.0, w: canvas.w, h: canvas.h, tex, alpha });
-            behind += 1;
+            let (x, y, w, h) = (0.0, 0.0, canvas.w, canvas.h);
+            if self.own_ground && !self.light_ground {
+                // Your own wallpaper: a little darker all over, then a fixed amount taken off,
+                // so its darks go black while its bright lines and glows keep their colour:
+                // the pop of Roy's picture (2026-11-27, measured from it).
+                let mul = SPOT_ROOM_MUL.map(|m| m * a);
+                let sub = SPOT_ROOM_SUB.map(|k| k * a);
+                let mul = [mul[0], mul[1], mul[2], a];
+                let sub = [sub[0], sub[1], sub[2], 1.0];
+                out.insert(behind, Draw::Mul { x, y, w, h, tex, colour: mul });
+                out.insert(behind + 1, Draw::Dim { x, y, w, h, tex, colour: sub });
+                behind += 2;
+            } else {
+                // The black and light grounds keep the room as it was: a vignette.
+                let tex = self.spot_pool.map_or(tex, |p| p[2]);
+                let black = [0.0, 0.0, 0.0, a * self.room_dark()];
+                out.insert(behind, Draw::Shade { x, y, w, h, tex, colour: black });
+                behind += 1;
+            }
         }
+        // The photos lie behind every cart, over the lights; the middle one on top of them.
+        photos.sort_by(|a, b| b.0.total_cmp(&a.0));
+        lights.extend(photos.into_iter().map(|(_, d)| d));
         out.splice(behind..behind, lights);
     }
 }

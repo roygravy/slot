@@ -105,6 +105,8 @@ pub struct ShellPickerFaces {
     /// The tabs' names: the colour's, the label's, the marker's, then the studios' Slot and
     /// Cart.
     pub tabs: [(TexId, u32); 6],
+    /// The label tab's name on a disc.
+    pub disc_art: (TexId, u32),
     /// The label tab while its versions are looked for, and when there are none.
     pub looking: (TexId, u32),
     pub none_found: (TexId, u32),
@@ -115,6 +117,9 @@ pub struct ShellPickerFaces {
     pub remove: (TexId, u32),
     /// The legend while Y asks whether to take the label off.
     pub confirm: Vec<(TexId, u32)>,
+    /// The same two for a disc: Disc Art in place of Label.
+    pub remove_disc: (TexId, u32),
+    pub confirm_disc: Vec<(TexId, u32)>,
     /// Y searching for the label by name, on the label's tab.
     pub search: (TexId, u32),
     /// The wear words: Dust, Wear, the four dust states, the four wear states, New Cart,
@@ -131,6 +136,8 @@ pub struct WearView {
     pub dust: u8,
     pub wear: u8,
     pub new_cart: bool,
+    /// The cart is a cd: its legend says Replace Disc.
+    pub disc: bool,
     pub asking: bool,
 }
 
@@ -171,6 +178,8 @@ pub struct ShellPickerView<'a> {
     pub tabs: Vec<usize>,
     /// The open tab, by its name's place in the faces: colour, label, marker.
     pub tab: usize,
+    /// A disc: its label tab is named Disc Art.
+    pub disc: bool,
     pub label: LabelTab<'a>,
     pub marker: usize,
     pub inks: [[u8; 3]; 3],
@@ -310,8 +319,64 @@ pub fn shell_picker_hop(openness: f32) -> f32 {
     HOP * slide_of(openness.clamp(0.0, 1.0))
 }
 
+thread_local! {
+    /// Each selection box's glide: where it was (x, width), where it goes, when it left, last drawn (ms).
+    static BOXES: std::cell::RefCell<std::collections::HashMap<i32, (f32, f32, f32, f32, u64, u64)>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+    /// The tab last drawn, when it came, and when it was last drawn (ms).
+    static TAB_SEEN: std::cell::Cell<(usize, u64, u64)> = const { std::cell::Cell::new((0, 0, 0)) };
+}
+/// As the menus' selection box: it glides to the next word with a small spring.
+const BOX_GLIDE_MS: f32 = 160.0;
+/// A new tab: its rows come in as one, from a quarter to full in this long, as in the menus.
+const TAB_FADE_MS: f32 = 150.0;
+
+fn pop(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    1.0 + 2.1 * (t - 1.0).powi(3) + 1.1 * (t - 1.0).powi(2)
+}
+
+/// The box under a chosen word slides from the word it was under to its new one; one just
+/// shown, or one not drawn a moment ago, stands where it is.
+fn box_glide(key: i32, x: f32, w: f32, now: u64) -> (f32, f32) {
+    BOXES.with(|m| {
+        let mut m = m.borrow_mut();
+        let e = m.entry(key).or_insert((x, w, x, w, now, 0));
+        let fresh = e.5 == 0 || now < e.5 || now - e.5 > 300;
+        if fresh {
+            *e = (x, w, x, w, now, now);
+            return (x, w);
+        }
+        let k = |t: f32| if t >= 1.0 { 1.0 } else { pop(t) };
+        if (x - e.2).abs() > 0.5 || (w - e.3).abs() > 0.5 {
+            let t = (now - e.4) as f32 / BOX_GLIDE_MS;
+            let (cx, cw) = (e.0 + (e.2 - e.0) * k(t), e.1 + (e.3 - e.1) * k(t));
+            *e = (cx, cw, x, w, now, now);
+        }
+        e.5 = now;
+        let t = (now - e.4) as f32 / BOX_GLIDE_MS;
+        ((e.0 + (e.2 - e.0) * k(t)).round(), (e.1 + (e.3 - e.1) * k(t)).round())
+    })
+}
+
+/// How much of a tab's rows show: they come in softly when the tab changed.
+fn tab_fade(tab: usize, now: u64) -> f32 {
+    TAB_SEEN.with(|c| {
+        let (t, at, seen) = c.get();
+        let fresh = seen == 0 || now < seen || now - seen > 300;
+        let at = if fresh { 0 } else if t != tab { now } else { at };
+        c.set((tab, at, now.max(1)));
+        if at == 0 {
+            return 1.0;
+        }
+        let u = ((now - at) as f32 / TAB_FADE_MS).clamp(0.0, 1.0);
+        0.25 + 0.75 * u * u * (3.0 - 2.0 * u)
+    })
+}
+
 pub fn draw_shell_picker(canvas: Canvas, v: &ShellPickerView, out: &mut Vec<Draw>) {
     let p = v.openness.clamp(0.0, 1.0);
+    let now = (v.clock.max(0.0) * 1000.0) as u64 + 1;
     let open = lift_of(p);
     // The rows arrive one after another as the cart settles, each a beat behind the last.
     let raw = ((p - SLIDE_SHARE) / (1.0 - SLIDE_SHARE)).clamp(0.0, 1.0);
@@ -472,6 +537,7 @@ pub fn draw_shell_picker(canvas: Canvas, v: &ShellPickerView, out: &mut Vec<Draw
     };
     // A row of words, the chosen one boxed: the bar's own colours while the row is current.
     let tabs_row = |faces: &[(TexId, u32)], chosen: Option<usize>, current: bool, y: f32, gap: f32, k: f32, column: bool, out: &mut Vec<Draw>| {
+        let base_y = y;
         let y = rise(y, k);
         let widths: Vec<f32> = faces.iter().map(|&(_, w)| seen(w)).collect();
         let total = widths.iter().sum::<f32>() + gap * (widths.len().saturating_sub(1)) as f32;
@@ -479,10 +545,11 @@ pub fn draw_shell_picker(canvas: Canvas, v: &ShellPickerView, out: &mut Vec<Draw
         for (i, &face) in faces.iter().enumerate() {
             let w = widths[i];
             let colour = if chosen == Some(i) {
+                let (bx, bw) = box_glide(base_y as i32 * 4 + i32::from(current), (x - BOX_PAD_X).round(), (w + 2.0 * BOX_PAD_X).round(), now);
                 out.push(Draw::Rect {
-                    x: (x - BOX_PAD_X).round(),
+                    x: bx,
                     y: y - BOX_PAD_Y,
-                    w: (w + 2.0 * BOX_PAD_X).round(),
+                    w: bw,
                     h: HINT_H as f32 + 2.0 * BOX_PAD_Y,
                     colour: ink(if current { v.ink.bar } else { resting_box(&v.ink) }, k),
                 });
@@ -517,7 +584,8 @@ pub fn draw_shell_picker(canvas: Canvas, v: &ShellPickerView, out: &mut Vec<Draw
             false => wrap(&widths, gap, max_w),
         };
         for (line, range) in lines.iter().enumerate() {
-        let y = rise(y + SIDE_LINE * line as f32, k);
+        let base_y = y + SIDE_LINE * line as f32;
+        let y = rise(base_y, k);
         let total = widths[range.clone()].iter().sum::<f32>() + gap * (range.len().saturating_sub(1)) as f32;
         let mut x = centred(total);
 
@@ -527,10 +595,11 @@ pub fn draw_shell_picker(canvas: Canvas, v: &ShellPickerView, out: &mut Vec<Draw
             let on = cursor == Some(i);
             let colour = match on || chosen == Some(i) {
                 true => {
+                    let (bx, bw) = box_glide(base_y as i32 * 4 + 2 + i32::from(on), (x - BOX_PAD_X).round(), (w + 2.0 * BOX_PAD_X).round(), now);
                     out.push(Draw::Rect {
-                        x: (x - BOX_PAD_X).round(),
+                        x: bx,
                         y: y - BOX_PAD_Y,
-                        w: (w + 2.0 * BOX_PAD_X).round(),
+                        w: bw,
                         h: HINT_H as f32 + 2.0 * BOX_PAD_Y,
                         colour: ink(if on { v.ink.bar } else { resting_box(&v.ink) }, k),
                     });
@@ -584,7 +653,7 @@ pub fn draw_shell_picker(canvas: Canvas, v: &ShellPickerView, out: &mut Vec<Draw
         false => FINISH_Y + drop,
     };
     if !slot_mode {
-        let tab_faces: Vec<(TexId, u32)> = v.tabs.iter().map(|&t| v.faces.tabs[t]).collect();
+        let tab_faces: Vec<(TexId, u32)> = v.tabs.iter().map(|&t| if t == 1 && v.disc { v.faces.disc_art } else { v.faces.tabs[t] }).collect();
         let row = if side { &column_row as &dyn Fn(&[(TexId, u32)], Option<usize>, bool, f32, f32, f32, &mut Vec<Draw>) } else { &|f: &[(TexId, u32)], c: Option<usize>, o: bool, y: f32, g: f32, k: f32, out: &mut Vec<Draw>| { boxed_row(f, c, if o { c } else { None }, y, g, k, out); } };
         row(
             &tab_faces,
@@ -599,6 +668,7 @@ pub fn draw_shell_picker(canvas: Canvas, v: &ShellPickerView, out: &mut Vec<Draw
         );
     }
 
+    let rows_from = out.len();
     if v.tab == 1 && !slot_mode {
         // The label's tab: where the version shown comes from, over a row of them all.
         let caption = match v.label {
@@ -707,7 +777,8 @@ pub fn draw_shell_picker(canvas: Canvas, v: &ShellPickerView, out: &mut Vec<Draw
         let all = v.swatches.len();
         if side {
             // All the colours at once, a grid of them.
-            let first = cx - GRID_PITCH * (SWATCH_COLS as f32 - 1.0) / 2.0;
+            // fewer colours than one line holds (a disc's two) sit centred under the name (Roy)
+            let first = cx - GRID_PITCH * (all.clamp(1, SWATCH_COLS) as f32 - 1.0) / 2.0;
             for (i, s) in v.swatches.iter().enumerate() {
                 let (line, col) = (i / SWATCH_COLS, i % SWATCH_COLS);
                 swatch(
@@ -744,7 +815,7 @@ pub fn draw_shell_picker(canvas: Canvas, v: &ShellPickerView, out: &mut Vec<Draw
             hover(PickerRow::Finish),
             finish_y,
             FINISH_GAP,
-            stage(2.0),
+            stage(1.0),
             out,
         );
         if let Some((first, count, model)) = v.model {
@@ -760,20 +831,20 @@ pub fn draw_shell_picker(canvas: Canvas, v: &ShellPickerView, out: &mut Vec<Draw
                     _ => MODEL_Y + drop,
                 },
                 FINISH_GAP,
-                stage(2.5),
+                stage(0.0),
                 out,
             );
         }
     }
 
     let legend = if v.confirming {
-        v.faces.confirm.clone()
+        if v.disc { v.faces.confirm_disc.clone() } else { v.faces.confirm.clone() }
     } else {
         // A Select, then Y, B Back, L1 R1 Tab last (Roy 2026-11-14).
         let faces = &v.faces.legend;
         let mut legend = vec![faces[1]];
         if v.remove {
-            legend.push(v.faces.remove);
+            legend.push(if v.disc { v.faces.remove_disc } else { v.faces.remove });
         } else if v.search {
             legend.push(v.faces.search);
         }
@@ -784,22 +855,33 @@ pub fn draw_shell_picker(canvas: Canvas, v: &ShellPickerView, out: &mut Vec<Draw
         }
         legend
     };
+    // A new tab: its rows (not the tabs, the cart or the legend) come in softly as one.
+    let fade = tab_fade(v.tab, now);
+    if fade < 1.0 && !v.sgb {
+        for d in &mut out[rows_from..] {
+            match d {
+                Draw::Rect { colour, .. } | Draw::Tint { colour, .. } | Draw::Shade { colour, .. } => colour[3] *= fade,
+                Draw::Tex { alpha, .. } | Draw::Part { alpha, .. } | Draw::Turned { alpha, .. } => *alpha *= fade,
+                _ => {}
+            }
+        }
+    }
     // A worn cart: X New Cart under it (Roy); pressed, the line asks X again to be sure.
     let new_cart = v.wear.filter(|w| side && (w.new_cart || w.asking));
-    if let Some(&(tex, w)) = new_cart.and_then(|w| v.faces.wear_legend.get(usize::from(w.asking))) {
-        let k = stage(3.0) * (1.0 - v.away.clamp(0.0, 1.0));
+    if let Some(&(tex, w)) = new_cart.and_then(|w| v.faces.wear_legend.get(if w.asking { 1 } else if w.disc { 2 } else { 0 })) {
+        let k = stage(1.0) * (1.0 - v.away.clamp(0.0, 1.0));
         out.push(tint(
             tex,
             (to.x + (to.w - seen(w)) / 2.0).round(),
-            rise(to.y + to.h + NEW_CART_GAP, stage(3.0)).round(),
+            rise(to.y + to.h + NEW_CART_GAP, stage(1.0)).round(),
             w as f32,
             HINT_H as f32,
             ink(v.ink.text, k),
         ));
     }
     for (tex, w, x) in centred_hints(canvas, &legend, LEGEND_GAP) {
-        let y = rise(LEGEND_Y + (SLOT_LEGEND_Y - LEGEND_Y) * v.away.clamp(0.0, 1.0), stage(3.0));
-        crate::plate::shaded_hint(out, tex, x, y, w as f32, HINT_H as f32, ink(v.ink.text, stage(3.0)), v.ink.wash);
+        let y = rise(LEGEND_Y + (SLOT_LEGEND_Y - LEGEND_Y) * v.away.clamp(0.0, 1.0), stage(1.0));
+        crate::plate::shaded_hint(out, tex, x, y, w as f32, HINT_H as f32, ink(v.ink.text, stage(1.0)), v.ink.wash);
     }
     // The cart goes over the rows, so they slip out from under it as it moves.
     let cart: Vec<Draw> = out.drain(cart_from..cart_to).collect();

@@ -11,20 +11,35 @@ fn bottom_edge(d: &Draw) -> Option<f32> {
         | Draw::Turned { y, h, .. }
         | Draw::Tint { y, h, .. }
         | Draw::Shade { y, h, .. }
+        | Draw::Dim { y, h, .. }
+        | Draw::Mul { y, h, .. }
         | Draw::Light { y, h, .. } => Some(y + h),
-        Draw::Game | Draw::Shot { .. } => None,
+        Draw::Game | Draw::Shot { .. } | Draw::Tilt { .. } | Draw::Blur { .. } | Draw::Slice { .. } => None,
     }
 }
 
+/// The width of the bar's fill. The bar is a pill (several rects): the track is drawn on its
+/// own with nothing set, and the fill is what a set value adds after it.
 fn fill(kind: HudKind, value: u8) -> f32 {
-    let mut h = Hud::new();
-    h.show(kind, value, false, 0);
-    let mut out = Vec::new();
-    h.draw(Canvas::FRAMED, 0, &mut out);
-    match out.last().expect("no bar in the list") {
-        Draw::Rect { w, .. } => *w,
-        _ => panic!("the bar must be a rect"),
-    }
+    let bar = |value: u8| {
+        let mut h = Hud::new();
+        h.show(kind, value, false, 0);
+        let mut out = Vec::new();
+        h.draw(Canvas::FRAMED, 0, &mut out);
+        out
+    };
+    let empty = bar(0).len();
+    let spans: Vec<(f32, f32)> = bar(value)[empty..]
+        .iter()
+        .filter_map(|d| match *d {
+            Draw::Rect { x, w, .. } => Some((x, x + w)),
+            _ => None,
+        })
+        .collect();
+    assert!(!spans.is_empty(), "no fill in the list for {kind:?} {value}");
+    let left = spans.iter().map(|s| s.0).fold(f32::MAX, f32::min);
+    let right = spans.iter().map(|s| s.1).fold(f32::MIN, f32::max);
+    right - left
 }
 
 #[test]
@@ -42,7 +57,8 @@ fn nothing_shows_until_something_is_adjusted() {
 
 #[test]
 fn volume_reads_against_100_not_the_nine_step_scale() {
-    let full = fill(HudKind::Brightness, 9);
+    // The brightness bar runs over the nine steps plus the six dimming steps.
+    let full = fill(HudKind::Brightness, 15);
     assert!(
         fill(HudKind::Volume, 9) < full * 0.2,
         "volume 9 filled the bar, so it is being read against the brightness scale"

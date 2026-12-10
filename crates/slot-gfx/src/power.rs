@@ -33,6 +33,14 @@ pub fn screen_rect(t: f32) -> (f32, f32, f32, f32) {
     ((OUT_W as f32 - w) / 2.0, (OUT_H as f32 - h) / 2.0, w, h)
 }
 
+/// The TV picture in its own 8:7 shape, as tall as the screen, black either side.
+pub fn tv_native_game_rect(t: f32) -> (f32, f32, f32, f32) {
+    let width = (OUT_H as f32 * 8.0 / 7.0 / 2.0).round() * 2.0;
+    let w = width * screen_width_for(t, width);
+    let h = OUT_H as f32 * screen_scale_for(t, OUT_H as f32);
+    ((OUT_W as f32 - w) / 2.0, (OUT_H as f32 - h) / 2.0, w, h)
+}
+
 pub fn fullscreen_game_rect(t: f32) -> (f32, f32, f32, f32) {
     let w = OUT_W as f32 * screen_width_for(t, OUT_W as f32);
     let h = OUT_H as f32 * screen_scale_for(t, OUT_H as f32);

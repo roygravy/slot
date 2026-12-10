@@ -7,7 +7,9 @@ mod sfx;
 mod silence;
 mod sink;
 mod stub;
+mod usb;
 pub mod volume;
+mod warm;
 
 pub use alsa::{bt_route, AlsaSink};
 #[cfg(feature = "host")]
@@ -18,6 +20,8 @@ pub use sfx::Sfx;
 pub use silence::Silence;
 pub use sink::{AudioError, AudioSink};
 pub use stub::StubSink;
+pub use usb::devices;
+pub use warm::Warm;
 
 pub const GBA_HZ: u32 = 32_768;
 

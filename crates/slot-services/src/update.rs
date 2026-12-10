@@ -460,6 +460,16 @@ fn baseos_value(release: &str, key: &str) -> Option<String> {
     })
 }
 
+/// `word` stands in `text` as a whole name part, not inside a longer one (rg35xx is not in
+/// rg35xxplus).
+fn has_word(text: &str, word: &str) -> bool {
+    text.match_indices(word).any(|(at, _)| {
+        let before = text[..at].chars().next_back();
+        let after = text[at + word.len()..].chars().next();
+        !before.is_some_and(|c| c.is_ascii_alphanumeric()) && !after.is_some_and(|c| c.is_ascii_alphanumeric())
+    })
+}
+
 /// The release's one .bosupd made for this console: exactly one file name carrying the target,
 /// otherwise nothing is offered and the page only links to the release.
 fn baseos_asset(json: &str, target: &str) -> Option<(String, String)> {
@@ -470,7 +480,7 @@ fn baseos_asset(json: &str, target: &str) -> Option<(String, String)> {
     let mut found = strings(json, "browser_download_url").into_iter().filter_map(|url| {
         let file = url.rsplit('/').next()?.to_string();
         let lower = file.to_ascii_lowercase();
-        (lower.ends_with(".bosupd") && lower.contains(&target)).then_some((file, url))
+        (lower.ends_with(".bosupd") && has_word(&lower, &target)).then_some((file, url))
     });
     let one = found.next()?;
     found.next().is_none().then_some(one)
@@ -721,6 +731,30 @@ mod tests {
         assert!(baseos_offer(json, "1.5.2", "").unwrap().asset.is_none());
         assert!(baseos_offer(json, "1.5.2", "rg28xx").unwrap().asset.is_none());
         assert!(baseos_offer(json, "1.5.2", "rg").unwrap().asset.is_none());
+        // A target that is only the start of another console's name is not a match.
+        assert!(baseos_offer(json, "1.5.2", "rg35xx").unwrap().asset.is_none());
+        assert!(baseos_offer(json, "1.5.2", "rg40xx").unwrap().asset.is_none());
+    }
+
+    #[test]
+    fn baseos_picks_one_file_for_every_real_target() {
+        let targets = [
+            "rg28xx", "rg34xx", "rg34xxsp", "rg35xxh", "rg35xxplus", "rg35xxpro", "rg35xxsp",
+            "rg40xxh", "rg40xxv", "rgcubexx", "rgsp",
+        ];
+        let mut assets = String::new();
+        for t in targets {
+            for ext in ["bosupd", "img.zip"] {
+                assets += &format!(
+                    r#"{{"browser_download_url":"https://github.com/pvaibhav/BaseOS/releases/download/v1.5.4/baseos-{t}-1.5.4.{ext}"}},"#
+                );
+            }
+        }
+        let json = format!(r#"{{"tag_name":"v1.5.4","html_url":"x","assets":[{assets}{{"browser_download_url":"https://x/SHA256SUMS"}}]}}"#);
+        for t in targets {
+            let b = baseos_offer(&json, "1.5.2", t).unwrap();
+            assert_eq!(b.asset.unwrap().0, format!("baseos-{t}-1.5.4.bosupd"));
+        }
     }
 
     #[test]

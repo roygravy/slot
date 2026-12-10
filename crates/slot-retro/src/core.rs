@@ -23,6 +23,8 @@ impl ButtonMask {
     pub const X: u16 = 1 << 9;
     pub const L: u16 = 1 << 10;
     pub const R: u16 = 1 << 11;
+    pub const L2: u16 = 1 << 12;
+    pub const R2: u16 = 1 << 13;
 
     pub fn without_turbo(self) -> ButtonMask {
         ButtonMask(self.0 & !(Self::X | Self::Y))
@@ -87,6 +89,8 @@ pub trait RetroCore: Send {
     fn share(&mut self, _rumble: crate::Rumble, _link: crate::Link) {}
     /// Replace the core's cheats with these codes, all switched on. An empty list clears them.
     fn set_cheats(&mut self, _codes: &[String]) {}
+    /// Puts disc `index` (from 0) of a multi-disc game in the drive.
+    fn set_disc(&mut self, _index: u32) {}
     /// Back to power on, as the console's own reset would.
     fn reset(&mut self) {}
     fn set_frame_skip(&mut self, _skip: bool) {}

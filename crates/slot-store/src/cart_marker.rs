@@ -9,11 +9,11 @@ use crate::Platform;
 pub const CART_MARKER_FILE: &str = "Config/cart_marker.txt";
 /// The games looked for and not found. A new name when the search learns to find more, so
 /// those are looked for once again (2: SNES renders, names as written, Europe's countries;
-/// 3: NES and SNES checksums).
-pub const NO_LABEL_FILE: &str = "System/Cache/Labels/none-3.txt";
+/// 3: NES and SNES checksums; 4: PlayStation disc art).
+pub const NO_LABEL_FILE: &str = "System/Cache/Labels/none-4.txt";
 /// How long a game stays noted as having no label before it is looked for once again: the
 /// source keeps adding cart fronts.
-pub const NO_LABEL_DAYS: u64 = 30;
+pub const NO_LABEL_DAYS: u64 = 7;
 /// The carts whose label the player took off, kept with the labels rather than the cache so
 /// clearing the cache does not bring them back.
 pub const REMOVED_LABEL_FILE: &str = "Labels/removed.txt";
@@ -208,9 +208,9 @@ mod no_label_tests {
         let start = UNIX_EPOCH + Duration::from_secs(1_000_000);
         expire_no_labels(root, start);
         assert!(has_no_label(root, Platform::Snes, "Game"));
-        expire_no_labels(root, start + Duration::from_secs(29 * 86_400));
+        expire_no_labels(root, start + Duration::from_secs(6 * 86_400));
         assert!(has_no_label(root, Platform::Snes, "Game"));
-        expire_no_labels(root, start + Duration::from_secs(31 * 86_400));
+        expire_no_labels(root, start + Duration::from_secs(8 * 86_400));
         assert!(!has_no_label(root, Platform::Snes, "Game"));
     }
 }

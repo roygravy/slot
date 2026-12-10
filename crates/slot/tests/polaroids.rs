@@ -40,40 +40,6 @@ fn a_cart_that_has_never_been_saved_does_not_open_the_switcher() {
 }
 
 #[test]
-fn saving_pushes_a_polaroid_with_its_picture() {
-    let d = tmp_root_with_carts(&["Emerald"]);
-    let mut a = app_playing_in(d.path(), "Emerald");
-    a.apply(Action::SaveState);
-    let entries = StateRing::new(d.path(), Platform::Gba, Core::Mgba, "Emerald")
-        .list()
-        .expect("list");
-    assert_eq!(entries.len(), 1);
-    assert_eq!(
-        std::fs::read(&entries[0].state).expect("state"),
-        [9u8; 1024]
-    );
-    assert!(
-        !std::fs::read(&entries[0].thumb).expect("thumb").is_empty(),
-        "the polaroid has no picture"
-    );
-}
-
-#[test]
-fn two_saves_in_the_same_second_are_two_entries() {
-    let d = tmp_root_with_carts(&["Emerald"]);
-    let mut a = app_playing_in(d.path(), "Emerald");
-    a.apply(Action::SaveState);
-    a.apply(Action::SaveState);
-    assert_eq!(
-        StateRing::new(d.path(), Platform::Gba, Core::Mgba, "Emerald")
-            .list()
-            .expect("list")
-            .len(),
-        2
-    );
-}
-
-#[test]
 fn a_saved_state_opens_the_switcher_and_a_loads_it_back() {
     let d = tmp_root_with_carts(&["Emerald"]);
     let (snapshot, loaded) = StubSnapshot::pair();

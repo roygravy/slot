@@ -204,6 +204,109 @@ pub fn wear_label(face: &mut CartFace, rect: (u32, u32, u32, u32), level: u8, se
     }
 }
 
+/// Wear of a cd (level 0..=3): fine circular scratches from the tray, a few short stray ones,
+/// and from level 2 a haze of faint swirls; light catches each scratch most where it runs
+/// across the light, as on a real disc. Drawn anti-aliased and thin, over the print, never
+/// into the hole. The same seed gives the same marks.
+pub fn wear_disc(face: &mut CartFace, level: u8, black: bool, seed: u64) {
+    let (arcs, strays, haze) = match level.min(3) {
+        0 => return,
+        1 => (9, 4, 0),
+        2 => (24, 9, 40),
+        _ => (46, 18, 110),
+    };
+    let (w, h) = (face.w as usize, face.h as usize);
+    let c = w as f32 / 2.0;
+    let r_out = c * 0.97;
+    let light = -2.35f32; // from the top left
+    let mut lit = vec![0.0f32; w * h];
+    let mut dark = vec![0.0f32; w * h];
+    // One stroke: a polyline with a soft thin profile, thinner and fainter towards its ends.
+    let mut stroke = |pts: &[(f32, f32)], width: f32, peak: f32, bright: f32| {
+        let n = pts.len();
+        for s in 0..n - 1 {
+            let (a, b) = (pts[s], pts[s + 1]);
+            let t = (s as f32 + 0.5) / (n - 1) as f32;
+            let taper = (4.0 * t * (1.0 - t)).sqrt().clamp(0.0, 1.0);
+            let pad = width + 1.5;
+            let (x0, x1) = ((a.0.min(b.0) - pad).floor().max(0.0) as usize, (a.0.max(b.0) + pad).ceil().min(w as f32 - 1.0) as usize);
+            let (y0, y1) = ((a.1.min(b.1) - pad).floor().max(0.0) as usize, (a.1.max(b.1) + pad).ceil().min(h as f32 - 1.0) as usize);
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let l2 = (dx * dx + dy * dy).max(1e-6);
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    let (px, py) = (x as f32 + 0.5 - a.0, y as f32 + 0.5 - a.1);
+                    let u = ((px * dx + py * dy) / l2).clamp(0.0, 1.0);
+                    let d = ((px - u * dx).powi(2) + (py - u * dy).powi(2)).sqrt();
+                    let cov = (1.0 - d / (width * taper + 0.35)).clamp(0.0, 1.0);
+                    let k = cov * cov * (3.0 - 2.0 * cov) * peak * taper;
+                    let i = y * w + x;
+                    lit[i] = lit[i].max(k * bright);
+                    dark[i] = dark[i].max(k * (1.0 - bright));
+                }
+            }
+        }
+    };
+    let tau = std::f32::consts::TAU;
+    let swirl = |n: i64, salt: u64, rmin: f32, rmax: f32, span: f32| -> (Vec<(f32, f32)>, f32) {
+        let r = c * (rmin + (rmax - rmin) * hash(seed ^ salt, n, 0));
+        let a0 = hash(seed ^ salt, n, 1) * tau;
+        let sweep = span * (0.3 + 0.7 * hash(seed ^ salt, n, 2));
+        let wob = 0.6 + 1.2 * hash(seed ^ salt, n, 3);
+        let ph = hash(seed ^ salt, n, 4) * tau;
+        let steps = ((r * sweep / 3.0) as usize).clamp(8, 160);
+        let pts = (0..=steps)
+            .map(|s| {
+                let t = s as f32 / steps as f32;
+                let a = a0 + sweep * t;
+                let rr = r + wob * (t * 5.0 + ph).sin() + wob * 0.5 * (t * 13.0 + ph * 2.0).sin();
+                (c + rr * a.cos(), c + rr * a.sin())
+            })
+            .collect();
+        // Brightest where the scratch runs across the light.
+        let mid = a0 + sweep / 2.0;
+        (pts, (mid - light).cos().abs())
+    };
+    for n in 0..arcs {
+        let (pts, side) = swirl(n, 21, 0.30, 0.94, 1.2);
+        let peak = 0.30 + 0.35 * hash(seed ^ 22, n, 0);
+        let width = 0.45 + 0.5 * hash(seed ^ 22, n, 1);
+        stroke(&pts, width, peak, 0.25 + 0.75 * side);
+    }
+    for n in 0..strays {
+        let x = c + (hash(seed ^ 23, n, 0) - 0.5) * 1.5 * r_out;
+        let y = c + (hash(seed ^ 23, n, 1) - 0.5) * 1.5 * r_out;
+        let a = hash(seed ^ 23, n, 2) * tau;
+        let len = 10.0 + 38.0 * hash(seed ^ 23, n, 3);
+        let bend = (hash(seed ^ 23, n, 4) - 0.5) * 0.5;
+        let pts: Vec<(f32, f32)> = (0..=8)
+            .map(|s| {
+                let t = s as f32 / 8.0;
+                let a = a + bend * t;
+                (x + a.cos() * len * t, y + a.sin() * len * t)
+            })
+            .collect();
+        let across = ((a - light).sin()).abs();
+        stroke(&pts, 0.4 + 0.3 * hash(seed ^ 23, n, 5), 0.28 + 0.3 * hash(seed ^ 23, n, 6), 0.25 + 0.75 * across);
+    }
+    for n in 0..haze {
+        let (pts, side) = swirl(n, 24, 0.26, 0.97, 2.6);
+        stroke(&pts, 0.35, 0.07 + 0.08 * hash(seed ^ 25, n, 0), 0.2 + 0.8 * side);
+    }
+    for (i, px) in face.rgba.chunks_exact_mut(4).enumerate() {
+        if px[3] == 0 || (lit[i] <= 0.0 && dark[i] <= 0.0) {
+            continue;
+        }
+        let (hi, lo): ([f32; 3], [f32; 3]) = if black { ([205.0, 207.0, 212.0], [0.0; 3]) } else { ([255.0; 3], [70.0, 72.0, 78.0]) };
+        let (a, d) = (lit[i].min(0.85), if black { 0.0 } else { dark[i].min(0.6) });
+        for k in 0..3 {
+            let v = px[k] as f32;
+            let v = v + (hi[k] - v) * a;
+            px[k] = (v + (lo[k] - v) * d).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

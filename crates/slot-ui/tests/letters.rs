@@ -155,6 +155,7 @@ fn holding_a_letter_jump_never_empties_the_shelf() {
     let mut s = shelf_of(&refs);
     let canvas = slot_gfx::Canvas::FRAMED;
     let mid = canvas.w / 2.0;
+    const GAP: f32 = 40.0;
     for frame in 0..120 {
         if frame % 3 == 0 {
             s.jump_next_letter();
@@ -163,8 +164,12 @@ fn holding_a_letter_jump_never_empties_the_shelf() {
         let mut out = Vec::new();
         s.draw_row(canvas, None, 0.0, 0.0, 1.0, &mut out);
         let covered = out.iter().any(|d| match *d {
-            slot_gfx::Draw::Rect { x, w, .. } | slot_gfx::Draw::Tex { x, w, .. } => {
-                x <= mid && x + w >= mid
+            slot_gfx::Draw::Rect { x, w, .. }
+            | slot_gfx::Draw::Tex { x, w, .. }
+            | slot_gfx::Draw::Part { x, w, .. }
+            | slot_gfx::Draw::Turned { x, w, .. } => {
+                // Carts stand apart, so mid-scroll the exact middle can fall between two.
+                x <= mid + GAP && x + w >= mid - GAP
             }
             _ => false,
         });

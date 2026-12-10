@@ -118,7 +118,7 @@ pub fn original_shell(cart: &Cart) -> Shell {
         Platform::Gba => gba_shell_for(&cart.code),
         Platform::Gb | Platform::Gbc => gb_original(cart),
         Platform::Nes if is_gold_zelda(&cart.stem) => GOLD_SHELL,
-        Platform::Nes => TV_GREY_SHELL,
+        Platform::Nes | Platform::Psx => TV_GREY_SHELL,
         Platform::Snes => match crate::cart::mould_of(cart) {
             crate::Mould::SnesPal => SFC_SHELL,
             _ => TV_GREY_SHELL,

@@ -17,6 +17,8 @@ const DOZE_POLL: Duration = Duration::from_millis(50);
 
 const MARGIN: Duration = Duration::from_micros(1500);
 
+const AHEAD_AFTER: u32 = 60;
+
 const LOG_SYNC: Duration = Duration::from_secs(1);
 
 struct Pacer {
@@ -151,13 +153,40 @@ pub fn run() {
         .spawn(sync_log_writes);
     let mut drawn = false;
     let mut cpu = CpuClock::new();
+    let mut gpu = GpuClock::new();
     frontend.drive_emulator();
+    // timing.on on the card: the log line also tells the texture upload and the wait for the GPU.
+    let timing = std::path::Path::new(CARD).join("timing.on").exists();
+    slot_gfx::TIMING.store(timing, std::sync::atomic::Ordering::Relaxed);
+    // pt.cycle on the card: while a game runs, Pixel Transparency leaves out one part after
+    // another, 30 s each, and the log tells the screen's fps for each (test aid).
+    let pt_cycle = std::path::Path::new(CARD).join("pt.cycle").exists();
+    let (mut pt_n, mut pt_since) = (0u32, Instant::now());
     let mut pacer = Pacer::new();
     let (mut frames, mut missed, mut early) = (0u32, 0u32, 0u32);
+    // Where a screen frame goes while a game runs, for the log: advance, waiting for the core,
+    // drawing, the swap (waits for the screen). Every 60 s.
+    let mut spent = [Duration::ZERO; 4];
+    let (mut ahead, mut late) = (false, 0u32);
+    // The overlap is tried, not trusted: if the screen runs no faster in the 6 s after it went
+    // on than in the 2 s before, it goes off again and stays off until the game closes (a GBA
+    // game at 55 fps took the overlap and ran 39: swap 5 ms became 22).
+    let (mut rate, mut win_n, mut win_since) = (60.0f64, 0u32, Instant::now());
+    let (mut trial, mut banned): (Option<f64>, bool) = (None, false);
+    let (mut shown, mut shown_since) = (0u32, Instant::now());
+    // The same for a frame with no game open (shelf, booklets, menus), for the log every
+    // 60 s: frames, advance, drawing, swap, and the slowest frame (drawing plus swap).
+    let (mut menu_n, mut menu_since, mut menu_spent, mut menu_worst) = (0u32, Instant::now(), [Duration::ZERO; 3], Duration::ZERO);
     loop {
-        pacer.wait();
+        // Just in time leaves the GPU no room once its effects take longer than drawing does
+        // on the CPU (all effects on: swap 10 ms, a frame missed every other time, Roy's
+        // log). With the core a frame ahead, drawing starts as soon as the last frame is up.
+        if !ahead {
+            pacer.wait();
+        }
         let began = Instant::now();
         frontend.advance(&mut input);
+        spent[0] += began.elapsed();
         if frontend.restarting() {
             frontend.restart();
         }
@@ -173,12 +202,31 @@ pub fn run() {
         // The light sleep draws nothing: the screen is dark, and the downloads go on.
         if frontend.dozing() {
             cpu.game(false);
+            gpu.game(false);
             std::thread::sleep(DOZE_POLL);
             continue;
         }
         cpu.game(frontend.game_open());
-        frontend.step_emulator(pacer.period, STEP_TIMEOUT);
+        gpu.game(frontend.game_open());
+        let stepped = Instant::now();
+        // The core a frame ahead once the screen keeps missing frames with the game open,
+        // until the game closes: core and drawing then overlap instead of adding up.
+        if !frontend.game_open() {
+            ahead = false;
+            late = 0;
+            trial = None;
+            banned = false;
+            win_n = 0;
+            win_since = Instant::now();
+        }
+        frontend.step_emulator(pacer.period, STEP_TIMEOUT, ahead);
+        spent[1] += stepped.elapsed();
+        let drew = Instant::now();
         frontend.render(&mut compositor, window);
+        if timing && frontend.game_open() {
+            slot_gfx::finish_timed();
+        }
+        spent[2] += drew.elapsed();
         let swap = Instant::now();
         let work = swap - began;
         if let Err(e) = surface.swap() {
@@ -187,8 +235,109 @@ pub fn run() {
             return;
         }
         let swap_took = swap.elapsed();
+        spent[3] += swap_took;
+        if pt_cycle && frontend.game_open() {
+            pt_n += 1;
+            let secs = pt_since.elapsed().as_secs_f64();
+            if secs >= 30.0 {
+                let mode = slot_gfx::PT_MODE.load(std::sync::atomic::Ordering::Relaxed);
+                let names = ["all on", "no shadow", "shadow without soft blur", "Pixel Transparency off", "all on, no smooth copy"];
+                eprintln!("slot: pt test: {} — screen {:.1} fps", names[mode as usize % 5], f64::from(pt_n) / secs);
+                slot_gfx::PT_MODE.store((mode + 1) % 5, std::sync::atomic::Ordering::Relaxed);
+                pt_n = 0;
+                pt_since = Instant::now();
+            }
+        } else if pt_cycle {
+            pt_n = 0;
+            pt_since = Instant::now();
+        }
+        if frontend.game_open() {
+            shown += 1;
+            if shown % 30 == 0 {
+                gpu.sample();
+            }
+            if shown_since.elapsed() >= Duration::from_secs(60) {
+                let n = f64::from(shown);
+                let ms = |d: Duration| d.as_secs_f64() * 1e3 / n;
+                eprintln!(
+                    "slot: screen: {:.1} fps, a frame: advance {:.1}, core wait {:.1}, draw {:.1}, swap {:.1} ms",
+                    n / shown_since.elapsed().as_secs_f64(),
+                    ms(spent[0]),
+                    ms(spent[1]),
+                    ms(spent[2]),
+                    ms(spent[3])
+                );
+                eprintln!("slot: {}, ahead {ahead}", gpu.report());
+                if timing {
+                    let take = |a: &std::sync::atomic::AtomicU64| a.swap(0, std::sync::atomic::Ordering::Relaxed) as f64 / 1e6 / n;
+                    eprintln!(
+                        "slot: timing: texture upload {:.2} ms, game picture on the GPU {:.2} ms, rest of the frame on the GPU {:.2} ms a frame",
+                        take(&slot_gfx::UPLOAD_NS),
+                        take(&slot_gfx::GAME_NS),
+                        take(&slot_gfx::GPU_NS)
+                    );
+                }
+                shown = 0;
+                shown_since = Instant::now();
+                spent = [Duration::ZERO; 4];
+            }
+        } else {
+            shown = 0;
+            shown_since = Instant::now();
+            spent = [Duration::ZERO; 4];
+            menu_n += 1;
+            menu_spent[0] += stepped - began;
+            menu_spent[1] += swap - drew;
+            menu_spent[2] += swap_took;
+            menu_worst = menu_worst.max(swap - drew + swap_took);
+            if menu_since.elapsed() >= Duration::from_secs(60) {
+                let ms = |d: Duration| d.as_secs_f64() * 1e3 / f64::from(menu_n);
+                eprintln!(
+                    "slot: menu: {} frames, a frame: advance {:.1}, draw {:.1}, swap {:.1} ms, slowest {:.0} ms",
+                    menu_n,
+                    ms(menu_spent[0]),
+                    ms(menu_spent[1]),
+                    ms(menu_spent[2]),
+                    menu_worst.as_secs_f64() * 1e3
+                );
+                (menu_n, menu_since, menu_spent, menu_worst) = (0, Instant::now(), [Duration::ZERO; 3], Duration::ZERO);
+            }
+        }
         slot::latency::swapped(swap_took.as_secs_f64() * 1000.0);
         let dropped = pacer.swapped(work, swap_took > Duration::from_millis(1));
+        if frontend.game_open() {
+            win_n += 1;
+            let span = win_since.elapsed().as_secs_f64();
+            let wanted = if trial.is_some() { 6.0 } else { 2.0 };
+            if span >= wanted {
+                let now_rate = f64::from(win_n) / span;
+                if let Some(before) = trial.take() {
+                    if now_rate < before {
+                        ahead = false;
+                        banned = true;
+                        late = 0;
+                        eprintln!("slot: screen: overlap {now_rate:.1} fps, no faster than {before:.1} without it: off again");
+                    } else {
+                        eprintln!("slot: screen: overlap {now_rate:.1} fps against {before:.1} without it: kept");
+                    }
+                }
+                rate = now_rate;
+                win_n = 0;
+                win_since = Instant::now();
+            }
+        }
+        if frontend.game_open() && !ahead && !banned {
+            // A frame that missed its latch counts up, one on time counts down: a steady
+            // share of misses (a third at 40 fps) turns the overlap on, a stray one does not.
+            late = if dropped { late + 3 } else { late.saturating_sub(1) };
+            if late >= AHEAD_AFTER {
+                ahead = true;
+                trial = Some(rate);
+                win_n = 0;
+                win_since = Instant::now();
+                eprintln!("slot: screen: core a frame ahead, core and drawing overlap (trying, {rate:.1} fps before)");
+            }
+        }
         if slot::latency::tracing() {
             frames += 1;
             missed += u32::from(dropped);
@@ -265,6 +414,94 @@ impl CpuClock {
             Ok(()) => eprintln!("slot: cpu: {to}"),
             Err(e) => eprintln!("slot: cpu: {to}: {e}"),
         }
+    }
+}
+
+/// The GPU's own clock (devfreq) the same way: a GPU the governor clocks down between bursts
+/// takes longer for the same frame. Logged at start and with each minute's speed line; at full
+/// speed while a game is open, back to what it was once the game closes.
+struct GpuClock {
+    dirs: Vec<(PathBuf, String)>,
+    fast: bool,
+    /// The lowest and highest clock seen in the samples since the last log line.
+    seen: Option<(u64, u64)>,
+}
+
+impl GpuClock {
+    fn new() -> Self {
+        let mut dirs = Vec::new();
+        if let Ok(entries) = std::fs::read_dir("/sys/class/devfreq") {
+            for e in entries.flatten() {
+                let dir = e.path();
+                let read = |name: &str| std::fs::read_to_string(dir.join(name)).map(|s| s.trim().to_string()).unwrap_or_default();
+                eprintln!(
+                    "slot: devfreq {}: governor {} of [{}], {}-{} Hz, now {}",
+                    e.file_name().to_string_lossy(),
+                    read("governor"),
+                    read("available_governors"),
+                    read("min_freq"),
+                    read("max_freq"),
+                    read("cur_freq"),
+                );
+                if e.file_name().to_string_lossy().contains("gpu") && dir.join("governor").is_file() {
+                    dirs.push((dir.clone(), read("governor")));
+                }
+            }
+        }
+        GpuClock { dirs, fast: false, seen: None }
+    }
+
+    /// One sample of the clock (every half second or so while a game runs).
+    fn sample(&mut self) {
+        let Some((d, _)) = self.dirs.first() else { return };
+        let Some(hz) = std::fs::read_to_string(d.join("cur_freq")).ok().and_then(|s| s.trim().parse::<u64>().ok()) else { return };
+        self.seen = Some(self.seen.map_or((hz, hz), |(lo, hi)| (lo.min(hz), hi.max(hz))));
+    }
+
+    /// The clock's range since the last call, and each thermal zone's temperature now.
+    fn report(&mut self) -> String {
+        let range = self.seen.take().map_or("?".to_string(), |(lo, hi)| format!("{}-{} MHz", lo / 1_000_000, hi / 1_000_000));
+        let mut temps = Vec::new();
+        if let Ok(entries) = std::fs::read_dir("/sys/class/thermal") {
+            let mut zones: Vec<_> = entries.flatten().map(|e| e.path()).filter(|p| p.join("temp").is_file()).collect();
+            zones.sort();
+            for z in zones {
+                let read = |n: &str| std::fs::read_to_string(z.join(n)).map(|s| s.trim().to_string()).unwrap_or_default();
+                temps.push(format!("{} {}", read("type"), read("temp")));
+            }
+        }
+        format!("gpu clock {range}, temperatures [{}]", temps.join(", "))
+    }
+
+    fn now(&self) -> String {
+        self.dirs
+            .iter()
+            .map(|(d, _)| std::fs::read_to_string(d.join("cur_freq")).unwrap_or_default().trim().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    fn game(&mut self, open: bool) {
+        if open == self.fast {
+            return;
+        }
+        self.fast = open;
+        for (dir, stock) in &self.dirs {
+            if stock == "performance" {
+                continue;
+            }
+            let to = if open { "performance" } else { stock.as_str() };
+            match std::fs::write(dir.join("governor"), to) {
+                Ok(()) => eprintln!("slot: gpu: {to}"),
+                Err(e) => eprintln!("slot: gpu: {to}: {e}"),
+            }
+        }
+    }
+}
+
+impl Drop for GpuClock {
+    fn drop(&mut self) {
+        self.game(false);
     }
 }
 

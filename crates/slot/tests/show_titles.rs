@@ -59,17 +59,6 @@ fn title_alpha(a: &App) -> Option<f32> {
 }
 
 #[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn the_title_is_the_selected_carts_cleaned_file_name() {
-    let d = card();
-    let mut a = boot(d.path(), true);
-    tick(&mut a, 3.0);
-    assert_eq!(a.title_text().as_deref(), Some("Emerald"));
-    press(&mut a, Btn::Right);
-    assert_eq!(a.title_text().as_deref(), Some("Fusion"));
-}
-
-#[test]
 fn with_titles_off_there_is_no_title() {
     let d = card();
     let mut a = boot(d.path(), false);
@@ -142,7 +131,6 @@ fn fading_titles_come_up_with_each_pick_and_go_again() {
 }
 
 #[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
 fn the_rack_name_fades_into_the_title_on_a_rack_change() {
     let d = card();
     let mut a = boot(d.path(), true);

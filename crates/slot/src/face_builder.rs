@@ -1,10 +1,11 @@
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
-use slot_store::Cart;
+use slot_store::{Cart, Platform};
 use slot_ui::{board_face, cart_interior, gb_shell_of, padded, shrunk, CartFace, LID_REST_SCALE, TURN_PAD};
 
 pub struct BuiltFaces {
+    pub platform: Platform,
     pub stem: String,
     pub interior: CartFace,
     pub board: CartFace,
@@ -34,6 +35,7 @@ impl FaceBuilder {
                     let lid = padded(&crate::aging::face(&root, &cart, art), TURN_PAD);
                     let small = |n: u32| ((n as f32 * LID_REST_SCALE).round() as u32).max(1);
                     let faces = BuiltFaces {
+                        platform: cart.platform,
                         stem: cart.stem.clone(),
                         interior: if gb_shell_of(&cart).is_none() {
                             cart_interior(&cart)

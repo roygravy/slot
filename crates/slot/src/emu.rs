@@ -32,6 +32,8 @@ const COST_BLEND: u32 = 4;
 
 const SNAPSHOT_EVERY: u32 = 2;
 
+const REWIND_MAX_STATE: usize = 2 << 20;
+
 const STALL: Duration = Duration::from_millis(25);
 
 const RATE_WINDOW: u32 = 300;
@@ -92,6 +94,8 @@ enum Cmd {
     EndLink,
     BeginCable(u8, Box<dyn LinkChannel>),
     SetOption(String, String),
+    /// A multi-disc game's disc swapped: the tray opens, the disc goes in, the tray shuts.
+    SetDisc(u32),
     /// Settle a core after a colour or Ghosting change; `show` also puts the paused picture
     /// back on screen, for when the game is held behind a menu.
     Refresh {
@@ -113,7 +117,6 @@ struct Shared {
     stop: AtomicBool,
     volume: AtomicU8,
     fast_quarters: AtomicU32,
-    ff_sound: AtomicBool,
     published: AtomicU64,
     resume_refused: AtomicBool,
     sav_refused: AtomicBool,
@@ -231,7 +234,6 @@ impl EmuHandle {
             stop: AtomicBool::new(false),
             volume: AtomicU8::new(100),
             fast_quarters: AtomicU32::new(FAST_STEPS * 4),
-            ff_sound: AtomicBool::new(false),
             published: AtomicU64::new(0),
             resume_refused: AtomicBool::new(false),
             sav_refused: AtomicBool::new(false),
@@ -311,6 +313,10 @@ impl EmuHandle {
 
     pub fn end_link(&self) {
         request(&self.cmds, &self.shared, Cmd::EndLink);
+    }
+
+    pub fn set_disc(&self, index: u32) {
+        request(&self.cmds, &self.shared, Cmd::SetDisc(index));
     }
 
     pub fn set_option(&self, key: &str, value: &str) {
@@ -421,13 +427,6 @@ impl EmuHandle {
         self.shared.fast_quarters.load(Ordering::Relaxed)
     }
 
-    pub fn set_ff_sound(&self, on: bool) {
-        self.shared.ff_sound.store(on, Ordering::Relaxed);
-    }
-
-    pub fn ff_sound(&self) -> bool {
-        self.shared.ff_sound.load(Ordering::Relaxed)
-    }
 
     pub fn set_rewinding(&self, on: bool) {
         self.shared.rewind.store(on, Ordering::Relaxed);
@@ -579,6 +578,27 @@ struct Worker {
     player: Option<u8>,
 }
 
+/// A multi-disc PlayStation game goes to the core as a playlist of its discs, so the game can
+/// swap them; the playlist is named after disc 1, which names the memory card too.
+fn multi_disc(rom: PathBuf) -> PathBuf {
+    let is_disc = rom.extension().and_then(|e| e.to_str()).is_some_and(|e| !e.eq_ignore_ascii_case("m3u"));
+    let stem = rom.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+    if !is_disc || slot_store::disc_number(stem).is_none() {
+        return rom;
+    }
+    let discs = slot_store::sibling_discs(&rom);
+    if discs.len() < 2 {
+        return rom;
+    }
+    let dir = std::env::temp_dir().join("slot-discs");
+    let list = dir.join(format!("{stem}.m3u"));
+    let text: String = discs.iter().map(|d| format!("{}\n", d.display())).collect();
+    match std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&list, text)) {
+        Ok(()) => list,
+        Err(_) => rom,
+    }
+}
+
 impl Worker {
     fn for_core(&self, state: Vec<u8>) -> Vec<u8> {
         match self.player {
@@ -607,6 +627,7 @@ impl Worker {
             rom.display(),
             crate::boot_time::ms()
         );
+        let rom = multi_disc(rom);
         if let Err(e) = core.load(&rom) {
             eprintln!("slot: {e}");
             self.shared
@@ -688,6 +709,10 @@ impl Worker {
         let mut pace = (0u32, Duration::ZERO, Duration::ZERO, Instant::now());
         // RetroAchievements' share of the core time, total and slowest, for the speed line.
         let mut ra_cost = (Duration::ZERO, Duration::ZERO);
+        // Where the rest of a frame goes, for the speed line: showing the picture, audio
+        // (resample and wait for room), waiting for the next screen tick.
+        let mut gaps = [Duration::ZERO; 4];
+        let mut rewind_off = false;
         // Quarter frames still owed at 1.5×: 1, 2, 1, 2...
         let mut owed = 0u32;
         while !self.shared.stop.load(Ordering::Relaxed) {
@@ -737,10 +762,9 @@ impl Worker {
 
             let speed = self.speed();
             self.shared.observed.store(speed as u8, Ordering::Release);
-            let ff_sound = self.shared.ff_sound.load(Ordering::Relaxed);
             let rewinding = speed != Speed::Paused && self.shared.rewind.load(Ordering::Relaxed);
             let gate = (
-                speed == Speed::Fast && !ff_sound,
+                speed == Speed::Fast,
                 speed == Speed::Paused || rewinding,
             );
             if gate != gated {
@@ -911,14 +935,21 @@ impl Worker {
                     let secs = pace.3.elapsed().as_secs_f64();
                     if secs >= SPEED_LOG_SECS {
                         eprintln!(
-                            "slot: speed: {:.2} fps of {:.2}, core {:.1} ms a frame, slowest {:.1} ms (achievements {:.1} ms a frame, slowest {:.1} ms)",
+                            "slot: speed: {:.2} fps of {:.2}, core {:.1} ms a frame, slowest {:.1} ms (achievements {:.1} ms a frame, slowest {:.1} ms; picture {:.1}, audio {:.1}, tick wait {:.1}, rewind {:.1}, own NTSC {:.1} ms a frame)",
                             f64::from(pace.0) / secs,
                             av.fps,
                             pace.1.as_secs_f64() * 1000.0 / f64::from(pace.0.max(1)),
                             pace.2.as_secs_f64() * 1000.0,
                             ra_cost.0.as_secs_f64() * 1000.0 / f64::from(pace.0.max(1)),
                             ra_cost.1.as_secs_f64() * 1000.0,
+                            gaps[0].as_secs_f64() * 1000.0 / f64::from(pace.0.max(1)),
+                            gaps[1].as_secs_f64() * 1000.0 / f64::from(pace.0.max(1)),
+                            gaps[2].as_secs_f64() * 1000.0 / f64::from(pace.0.max(1)),
+                            gaps[3].as_secs_f64() * 1000.0 / f64::from(pace.0.max(1)),
+                            slot_retro::NTSC_NS.swap(0, Ordering::Relaxed) as f64 / 1e6
+                                / f64::from(pace.0.max(1)),
                         );
+                        gaps = [Duration::ZERO; 4];
                         ra_cost = (Duration::ZERO, Duration::ZERO);
                         pace = (0, Duration::ZERO, Duration::ZERO, Instant::now());
                     }
@@ -943,7 +974,9 @@ impl Worker {
                     }
                 }
                 flush_outbound(&mut transport, &link);
+                let at = Instant::now();
                 self.publish(core.video_xrgb8888());
+                gaps[0] += at.elapsed();
                 self.frame_done(served);
 
                 since_snapshot += 1;
@@ -953,18 +986,28 @@ impl Worker {
                 {
                     since_snapshot = 0;
                 }
-                if since_snapshot >= SNAPSHOT_EVERY {
+                if since_snapshot >= SNAPSHOT_EVERY && !rewind_off {
                     since_snapshot = 0;
+                    let at = Instant::now();
                     if let Ok(state) = core.serialize() {
-                        rewind.push(state);
-                        self.shared
-                            .rewind_fill
-                            .store(rewind.fill(), Ordering::Relaxed);
+                        // A PlayStation state is 4 MB: copying and packing it every second frame
+                        // cost ~20 ms of the 16.7 (Roy's log: 23-44 fps with the core at 7 ms).
+                        // No rewind for such cores.
+                        if state.len() > REWIND_MAX_STATE {
+                            rewind_off = true;
+                        } else {
+                            rewind.push(state);
+                            self.shared
+                                .rewind_fill
+                                .store(rewind.fill(), Ordering::Relaxed);
+                        }
                     }
+                    gaps[3] += at.elapsed();
                 }
 
+                let audio_at = Instant::now();
                 let audio = core.take_audio();
-                if speed == Speed::Normal || ff_sound {
+                if speed == Speed::Normal {
                     let target = drc_target(ring.capacity_frames());
                     let queued = ring.queued_frames();
                     if lock && scale == 0.0 {
@@ -981,6 +1024,7 @@ impl Worker {
                         self.shared.volume.load(Ordering::Relaxed),
                     );
                     ring.push_blocking(&out);
+                    gaps[1] += audio_at.elapsed();
                     paced += 1;
                     if crate::session::trace() && paced.is_multiple_of(TRACE_EVERY) {
                         let (dropped, starved) = (ring.overruns(), ring.underruns());
@@ -996,6 +1040,7 @@ impl Worker {
             }
             self.frame_done(served);
             if lock {
+                let waiting = Instant::now();
                 let patience = if stalled { PRESENT } else { STALL };
                 let until = Instant::now() + patience;
                 loop {
@@ -1021,6 +1066,7 @@ impl Worker {
                     }
                     break;
                 }
+                gaps[2] += waiting.elapsed();
                 ticked = true;
                 continue;
             }
@@ -1123,6 +1169,7 @@ impl Worker {
             Cmd::SetOption(key, value) => {
                 core.set_option(&key, &value);
             }
+            Cmd::SetDisc(index) => core.set_disc(index),
             Cmd::SetCheats(codes) => {
                 #[cfg(feature = "retroachievements")]
                 crate::ra::CHEATS.store(!codes.is_empty(), Ordering::Relaxed);

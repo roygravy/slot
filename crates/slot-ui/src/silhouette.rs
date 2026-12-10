@@ -49,6 +49,7 @@ pub(crate) fn mould_mask(mould: bitmaps::Mould) -> &'static [u8] {
         Mould::Gba => return cart_mask(),
         Mould::Notched => return gb_cart_mask(GbShell::Notched),
         Mould::Rounded => return gb_cart_mask(GbShell::Rounded),
+        Mould::Disc => return crate::disc::disc_mask(),
         Mould::Nes => 0,
         Mould::SnesNtsc => 1,
         Mould::SnesPal => 2,

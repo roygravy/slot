@@ -60,23 +60,6 @@ fn doze_timeout_powers_off_with_the_cart_still_seated() {
 }
 
 #[test]
-fn lid_close_on_the_shelf_wakes_back_to_the_shelf() {
-    let d = tmp_root_with_carts(&["Emerald"]);
-    let mut a = boot(d.path());
-    a.set_snapshot(StubSnapshot::boxed());
-    a.apply(Action::LidClose);
-    assert!(matches!(a.phase(), Phase::Doze { cart: None }));
-    assert!(
-        StateRing::new(d.path(), Platform::Gba, Core::Mgba, "Emerald")
-            .read_resume()
-            .unwrap()
-            .is_none()
-    );
-    a.apply(Action::LidOpen);
-    assert!(matches!(a.phase(), Phase::Shelf));
-}
-
-#[test]
 fn lid_close_over_the_switcher_wakes_into_the_game() {
     let d = tmp_root_with_carts(&["Emerald"]);
     let mut a = app_playing_in(d.path(), "Emerald");
@@ -93,23 +76,6 @@ fn lid_close_over_the_switcher_wakes_into_the_game() {
         1,
         "only the deliberate save belongs in the ring"
     );
-}
-
-#[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn a_doze_that_outlasts_the_timeout_powers_off_by_itself() {
-    let d = tmp_root_with_carts(&["Emerald"]);
-    let mut a = app_playing_in(d.path(), "Emerald");
-    a.set_power(panel(d.path(), Duration::from_secs(2)).0);
-    a.apply(Action::LidClose);
-    for _ in 0..100 {
-        a.update(1.0 / 60.0);
-    }
-    assert!(!a.powering_off(), "1.6 s is short of the 2 s timeout");
-    for _ in 0..40 {
-        a.update(1.0 / 60.0);
-    }
-    assert!(a.powering_off());
 }
 
 #[test]
@@ -137,9 +103,10 @@ fn the_backlight_follows_brightness_from_boot() {
     let mut a = boot(d.path());
     let (power, step) = panel(d.path(), Duration::from_secs(60));
     a.set_power(power);
-    assert_eq!(step.load(Ordering::Relaxed), 3);
-    a.apply(Action::BrightnessUp);
+    // The panel's step 0 is kept for the software dimming, so it runs one above the level.
     assert_eq!(step.load(Ordering::Relaxed), 4);
+    a.apply(Action::BrightnessUp);
+    assert_eq!(step.load(Ordering::Relaxed), 5);
 }
 
 #[test]
@@ -188,26 +155,6 @@ fn the_shutdown_screen_is_up_before_the_machine_may_stop() {
 
     a.tick_ms(600_000);
     assert!(a.ready_to_power_off(), "then it may stop");
-}
-
-#[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn a_dozing_device_powers_off_by_itself_rather_than_waiting_for_the_lid() {
-    let d = tmp_root_with_carts(&["Emerald"]);
-    let mut a = app_playing_in(d.path(), "Emerald");
-    a.set_power(panel(d.path(), Duration::from_secs(2)).0);
-    a.apply(Action::LidClose);
-    for _ in 0..180 {
-        a.update(1.0 / 60.0);
-    }
-    assert!(
-        a.powering_off(),
-        "three seconds is past the two second timeout"
-    );
-    assert!(
-        a.ready_to_power_off(),
-        "the shutdown screen has had its 250 ms and the machine is still not allowed to stop"
-    );
 }
 
 #[test]

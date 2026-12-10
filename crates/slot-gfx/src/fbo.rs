@@ -3,7 +3,7 @@ use crate::draw::{Draw, Sprites, TexId};
 use crate::grade::{blue_light_gain, dim_gain};
 use crate::pipeline::GamePass;
 use crate::quad::Quad;
-use crate::shaders::{BEZEL_FRAG, BLIT_FRAG, BLIT_VERT, TURN_VERT};
+use crate::shaders::{BEZEL_FRAG, BLIT_FRAG, BLIT_VERT, BLUR_FRAG, TURN_VERT};
 use crate::surface::{blit_rect, GfxError, Surface, OUT_H, OUT_W};
 use crate::{Canvas, Layout};
 
@@ -38,15 +38,18 @@ impl CalUniforms {
         }
     }
 
-    /// With the program in use.
-    fn set(&self, cal: &Calibration) {
+    /// With the program in use. `sat` is the whole screen's saturation: with it at 1 and a
+    /// neutral calibration nothing moves, and the picture goes out without noise.
+    fn set(&self, cal: &Calibration, sat: f32) {
+        let plain = Calibration { saturation: 1.0, ..*cal } == Calibration { saturation: 1.0, ..Default::default() }
+            && (sat - 1.0).abs() < 1e-3;
         let [r, g, b] = cal.gain;
         let [er, eg, eb] = cal.gamma;
         unsafe {
             gl::Uniform3f(self.gain, r, g, b);
             gl::Uniform3f(self.gamma, er, eg, eb);
             gl::Uniform1f(self.contrast, cal.contrast);
-            gl::Uniform1f(self.dither, if self.dithered { 1.0 } else { 0.0 });
+            gl::Uniform1f(self.dither, if self.dithered && !plain { 1.0 } else { 0.0 });
         }
     }
 }
@@ -83,13 +86,23 @@ pub struct Compositor {
     /// The game's picture takes the whole panel, not its 4:3 middle (a GBA game on 3:2).
     game_fills: bool,
     turn: Option<Turn>,
+    /// Out of focus behind the booklet: its program, and a copy of the frame so far.
+    blur_prog: gl::types::GLuint,
+    blur_tex: gl::types::GLuint,
+    blur_size: (u32, u32),
 }
+
+/// How many pixels wide the softest blur reaches.
+const BLUR_PX: f32 = 9.0;
+/// Print look: how much darker the soft edge of dark ink gets (gamma 1 + this).
+const INK_GAIN: f32 = 0.45;
 
 impl Compositor {
     pub fn new(surface: &dyn Surface) -> Result<Self, GfxError> {
         crate::gl::load(surface);
         let blit = crate::shaders::program(BLIT_VERT, BLIT_FRAG)?;
         let bezel_prog = crate::shaders::program(BLIT_VERT, BEZEL_FRAG)?;
+        let blur_prog = crate::shaders::program(BLIT_VERT, BLUR_FRAG)?;
         let tex = crate::gl::texture(OUT_W, OUT_H, gl::NEAREST, gl::CLAMP_TO_EDGE, gl::RGBA, None);
         unsafe {
             let mut fbo = 0;
@@ -162,6 +175,9 @@ impl Compositor {
                 sp_frame: true,
                 game_fills: false,
                 turn: None,
+                blur_prog,
+                blur_tex: 0,
+                blur_size: (0, 0),
             })
         }
     }
@@ -171,10 +187,12 @@ impl Compositor {
         unsafe {
             gl::UseProgram(prog);
             gl::Uniform1i(crate::gl::uniform_location(prog, "u_tex"), 0);
+            // No booklet tilt in this pass.
+            gl::Uniform4f(crate::gl::uniform_location(prog, "u_tilt"), 1.0, 0.0, 0.0, 0.0);
             gl::Uniform3f(crate::gl::uniform_location(prog, "u_gain"), 1.0, 1.0, 1.0);
             // The second, turning pass leaves colour alone.
             gl::Uniform1f(crate::gl::uniform_location(prog, "u_sat"), 1.0);
-            CalUniforms::of(prog, false).set(&Calibration::default());
+            CalUniforms::of(prog, false).set(&Calibration::default(), 1.0);
             gl::Uniform1f(
                 crate::gl::uniform_location(prog, "u_ccw"),
                 if ccw { 1.0 } else { 0.0 },
@@ -194,6 +212,11 @@ impl Compositor {
         self.game.upload(xrgb8888);
     }
 
+    /// A new game starts: the last game's picture is wiped.
+    pub fn clear_game(&mut self) {
+        self.game.clear();
+    }
+
     pub fn draw_game(&mut self) {
         self.game.draw(&self.quad);
     }
@@ -204,10 +227,23 @@ impl Compositor {
             match *item {
                 Draw::Game => {
                     self.sprites.draw(&items[from..i], &self.quad);
+                    let timed = crate::pipeline::TIMING.load(std::sync::atomic::Ordering::Relaxed);
+                    if timed {
+                        unsafe { gl::Finish() };
+                    }
+                    let at = std::time::Instant::now();
                     self.in_game_rect(|c| {
                         c.game.draw(&c.quad);
+                        if timed {
+                            unsafe { gl::Finish() };
+                            crate::pipeline::GAME_NS.fetch_add(at.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+                        }
                         c.draw_game_bezel();
                     });
+                }
+                Draw::Blur { amount } => {
+                    self.sprites.draw(&items[from..i], &self.quad);
+                    self.blur(amount);
                 }
                 Draw::Shot { tex } => {
                     self.sprites.draw(&items[from..i], &self.quad);
@@ -240,7 +276,7 @@ impl Compositor {
 
     /// Colour of the whole screen, games and menus alike: 1.0 as drawn, above it richer.
     pub fn set_screen_saturation(&mut self, saturation: f32) {
-        self.sat = saturation.clamp(0.0, 3.0);
+        self.sat = saturation.clamp(0.0, 6.0);
     }
 
     pub fn set_dim(&mut self, step: u8) {
@@ -302,6 +338,10 @@ impl Compositor {
         );
         self.sprites
             .set_target(Canvas::of(self.layout, self.window));
+    }
+
+    pub fn set_gb_palette(&mut self, name: Option<&str>) {
+        self.game.set_gb_palette(name);
     }
 
     pub fn set_picture_appearance(&mut self, sample_background: bool, dim: f32) {
@@ -423,6 +463,10 @@ impl Compositor {
 
     pub fn set_game_source_rect(&mut self, rect: [f32; 4]) {
         self.game.set_source_rect(rect);
+    }
+
+    pub fn set_game_tv_native(&mut self, on: bool) {
+        self.game.set_tv_native(on);
     }
 
     pub fn set_game_fills_height(&mut self, on: bool) {
@@ -594,7 +638,7 @@ impl Compositor {
             let [r, g, b] = self.gain.map(|g| g * self.dim);
             gl::Uniform3f(self.u_gain, r, g, b);
             gl::Uniform1f(self.u_sat, self.sat);
-            self.u_cal[0].set(&self.cal);
+            self.u_cal[0].set(&self.cal, self.sat);
             gl::BindTexture(gl::TEXTURE_2D, self.tex);
         }
         if self.native() {
@@ -627,7 +671,7 @@ impl Compositor {
             gl::UseProgram(self.bezel_prog);
             gl::Uniform3f(self.u_bezel_gain, self.gain[0], self.gain[1], self.gain[2]);
             gl::Uniform1f(self.u_bezel_sat, self.sat);
-            self.u_cal[1].set(&self.cal);
+            self.u_cal[1].set(&self.cal, self.sat);
             gl::Uniform1f(self.u_bezel_alpha, 1.0);
             gl::BindTexture(gl::TEXTURE_2D, bezel);
             gl::Enable(gl::BLEND);
@@ -663,6 +707,49 @@ impl Compositor {
         unsafe { gl::Viewport(0, 0, self.size.0 as i32, self.size.1 as i32) };
     }
 
+    /// What is drawn so far goes soft: copied out of the frame and drawn back through the
+    /// blur, `amount` of the way to the softest.
+    fn blur(&mut self, amount: f32) {
+        if std::env::var("NOBLUR").is_ok() { return; }
+        // A negative amount is the print look: the same softness, with the ink spread.
+        let ink = if amount < 0.0 { INK_GAIN } else { 0.0 };
+        let amount = amount.abs();
+        let r = BLUR_PX * amount.clamp(0.0, 1.0) * self.size.0 as f32 / OUT_W as f32;
+        if r < 0.3 {
+            return;
+        }
+        unsafe {
+            if self.blur_size != self.size {
+                if self.blur_tex != 0 {
+                    gl::DeleteTextures(1, &self.blur_tex);
+                }
+                self.blur_tex = crate::gl::texture(self.size.0, self.size.1, gl::LINEAR, gl::CLAMP_TO_EDGE, gl::RGBA, None);
+                self.blur_size = self.size;
+            }
+            gl::ActiveTexture(gl::TEXTURE0);
+            gl::BindTexture(gl::TEXTURE_2D, self.blur_tex);
+            gl::CopyTexSubImage2D(gl::TEXTURE_2D, 0, 0, 0, 0, 0, self.size.0 as i32, self.size.1 as i32);
+            gl::UseProgram(self.blur_prog);
+            gl::Uniform1i(crate::gl::uniform_location(self.blur_prog, "u_tex"), 0);
+            gl::Uniform4f(crate::gl::uniform_location(self.blur_prog, "u_uv"), 0.0, 0.0, 1.0, 1.0);
+            gl::Uniform2f(crate::gl::uniform_location(self.blur_prog, "u_px"), 1.0 / self.size.0 as f32, 1.0 / self.size.1 as f32);
+            gl::Uniform1f(crate::gl::uniform_location(self.blur_prog, "u_r"), r);
+            let mut off = [0f32; 40];
+            for i in 0..20 {
+                let f = i as f32;
+                let (a, d) = (f * 2.39996, ((f + 0.5) / 20.0).sqrt());
+                off[2 * i] = a.cos() * d;
+                off[2 * i + 1] = a.sin() * d;
+            }
+            gl::Uniform2fv(crate::gl::uniform_location(self.blur_prog, "u_off"), 20, off.as_ptr());
+            gl::Uniform1f(crate::gl::uniform_location(self.blur_prog, "u_ink"), ink);
+            gl::Viewport(0, 0, self.size.0 as i32, self.size.1 as i32);
+            gl::Disable(gl::BLEND);
+        }
+        self.quad.draw();
+        unsafe { gl::Enable(gl::BLEND) };
+    }
+
     fn blit_part(&self, x: i32, y: i32, w: i32, h: i32, uv: [f32; 4]) {
         unsafe {
             gl::Viewport(x, y, w, h);
@@ -689,6 +776,10 @@ impl Drop for Compositor {
             gl::DeleteTextures(1, &self.tex);
             gl::DeleteProgram(self.blit);
             gl::DeleteProgram(self.bezel_prog);
+            gl::DeleteProgram(self.blur_prog);
+            if self.blur_tex != 0 {
+                gl::DeleteTextures(1, &self.blur_tex);
+            }
             if let Some(tex) = self.bezel {
                 gl::DeleteTextures(1, &tex);
             }

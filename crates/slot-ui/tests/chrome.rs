@@ -66,8 +66,10 @@ fn quad(d: &Draw) -> Quad {
         | Draw::Turned { x, y, w, h, .. }
         | Draw::Tint { x, y, w, h, .. }
         | Draw::Shade { x, y, w, h, .. }
+        | Draw::Dim { x, y, w, h, .. }
+        | Draw::Mul { x, y, w, h, .. }
         | Draw::Light { x, y, w, h, .. } => Quad { x, y, w, h },
-        Draw::Game | Draw::Shot { .. } => Quad {
+        Draw::Game | Draw::Shot { .. } | Draw::Tilt { .. } | Draw::Blur { .. } | Draw::Slice { .. } => Quad {
             x: 0.0,
             y: 0.0,
             w: OUT_W as f32,
@@ -120,8 +122,11 @@ fn alpha(d: &Draw) -> f32 {
         | Draw::Part { alpha, .. }
         | Draw::Turned { alpha, .. }
         | Draw::Light { alpha, .. } => alpha,
-        Draw::Tint { colour, .. } | Draw::Shade { colour, .. } => colour[3],
-        Draw::Game | Draw::Shot { .. } => 1.0,
+        Draw::Tint { colour, .. }
+        | Draw::Shade { colour, .. }
+        | Draw::Dim { colour, .. }
+        | Draw::Mul { colour, .. } => colour[3],
+        Draw::Game | Draw::Shot { .. } | Draw::Tilt { .. } | Draw::Blur { .. } | Draw::Slice { .. } => 1.0,
     }
 }
 
@@ -168,6 +173,8 @@ fn chrome_into(c: &Cart, seat: f32, out: &mut Vec<Draw>) {
         power: None,
         perched: None,
         drop: None,
+        ps: None,
+        ps_rest: false,
     }
     .draw(out);
 }
@@ -208,6 +215,8 @@ fn a_cart_the_row_had_not_finished_moving_slides_across_as_it_goes_in() {
             power: None,
             perched: None,
             drop: None,
+            ps: None,
+            ps_rest: false,
         }
         .draw(&mut out);
         out.iter()
@@ -275,6 +284,8 @@ fn draw_powering_on(t: f32, out: &mut Vec<Draw>) {
         power: None,
         perched: None,
         drop: None,
+        ps: None,
+        ps_rest: false,
     }
     .draw(out);
 }
@@ -359,31 +370,16 @@ fn the_lip_is_the_frontmost_band() {
 fn the_cart_catches_on_the_lip_before_going_in() {
     for (name, c) in both() {
         let step = |a: f32, b: f32| cart_y(&c, b) - cart_y(&c, a);
+        // The pak is lifted and comes down first; it slows on the lip around 0.35-0.5 and
+        // pushes through right after.
         let approach = step(0.15, 0.30);
-        let catching = step(0.45, 0.60);
-        let through = step(0.70, 0.85);
+        let catching = step(0.35, 0.50);
+        let through = step(0.50, 0.65);
         assert!(
             catching < approach * 0.5,
             "{name}: no hesitation at the lip"
         );
         assert!(through > catching * 1.5, "{name}: it never pushes through");
-    }
-}
-
-#[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn an_unseated_cart_stands_where_the_shelf_left_it() {
-    for (name, c) in both() {
-        let mut shelf = Vec::new();
-        Shelf::new(vec![c.clone()]).draw_row(Canvas::FRAMED, None, 0.0, 0.0, 1.0, &mut shelf);
-        let on_shelf = quad(&shelf[cart_at(&shelf)]);
-
-        let out = chrome(&c, 0.0);
-        let in_slot = quad(&out[cart_at(&out)]);
-        assert_eq!(
-            on_shelf, in_slot,
-            "{name} jumps from {on_shelf:?} to {in_slot:?} on insert"
-        );
     }
 }
 
@@ -697,6 +693,8 @@ fn the_empty_slot_is_the_same_slot_the_chrome_draws() {
         power: None,
         perched: None,
         drop: None,
+        ps: None,
+        ps_rest: false,
     }
     .draw(&mut seated);
 
@@ -897,7 +895,7 @@ fn the_cart_catches_on_the_top_edge_of_the_slot() {
         // after that arc, so the hesitation is looked for once it is on its way down.
         let mut slowest = (f32::MAX, 0.0f32);
         let mut t = 0.3;
-        while t < 0.95 {
+        while t < 0.5 {
             let d = bottom_at(t + 0.05) - bottom_at(t);
             if d < slowest.0 {
                 slowest = (d, t);
@@ -944,6 +942,8 @@ fn a_clear_carts_board_goes_into_the_slot_and_comes_out_with_it() {
                 power: None,
                 perched: None,
                 drop: None,
+                ps: None,
+                ps_rest: false,
             }
             .draw(&mut out);
             let at = |t: TexId| {

@@ -120,8 +120,12 @@ pub struct ShotView {
     /// The carousel's position, easing after `sel`.
     pub pos: f32,
     pub full: bool,
+    /// The zoom into the picture, easing after `full`.
+    pub zoom: f32,
     /// When the full-screen hints last showed.
-    pub hints_at: u64,
+    pub hint_hold: f32,
+    /// How strongly they show now: eases up fast and down slowly, never jumps.
+    pub hints: f32,
     /// Y asked to delete the chosen picture: A deletes, B cancels.
     pub confirm: bool,
     /// Opened from the in-game menu (this game's shots) rather than the main menu (all).
@@ -131,13 +135,15 @@ pub struct ShotView {
 }
 
 impl ShotView {
-    pub fn new(shots: Vec<Shot>, in_game: bool, now: u64) -> Self {
+    pub fn new(shots: Vec<Shot>, in_game: bool, _now: u64) -> Self {
         ShotView {
             shots,
             sel: 0,
             pos: 0.0,
-            full: false,
-            hints_at: now,
+            full: true,
+            zoom: 1.0,
+            hint_hold: 0.0,
+            hints: 0.0,
             confirm: false,
             in_game,
             rev: 0,
@@ -175,6 +181,7 @@ impl ShotView {
         self.rev += 1;
         if self.shots.is_empty() {
             self.full = false;
+            self.zoom = 0.0;
         }
     }
 
@@ -185,6 +192,21 @@ impl ShotView {
         if (to - self.pos).abs() < 0.002 {
             self.pos = to;
         }
+        let z = if self.full { 1.0 } else { 0.0 };
+        let step = dt * 4.5;
+        self.hint_hold = (self.hint_hold - dt).max(0.0);
+        let want = if self.full && (self.confirm || self.hint_hold > 0.0) { 1.0 } else { 0.0 };
+        let rate = if want > self.hints { dt * 8.0 } else { dt / 0.3 };
+        self.hints = if want > self.hints { (self.hints + rate).min(want) } else { (self.hints - rate).max(want) };
+        // At rest (zoom == z) it must stay put: stepping down from 1.0 every other frame made the
+        // booklet and the hints blink in the full view.
+        self.zoom = if z > self.zoom {
+            (self.zoom + step).min(1.0)
+        } else if z < self.zoom {
+            (self.zoom - step).max(0.0)
+        } else {
+            self.zoom
+        };
     }
 
     /// The name above the picture: the game without its region tags, or slot. for the menus.

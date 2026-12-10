@@ -443,31 +443,12 @@ fn heard_per_present(emu: &EmuHandle, sink: &StubSink, heard: &AtomicUsize) -> f
 }
 
 #[test]
-fn fast_forward_is_silent_while_its_sound_is_off() {
+fn fast_forward_is_always_silent() {
     let (emu, sink, heard) = spawn_heard();
-    emu.set_ff_sound(false);
     emu.set_speed(Speed::Fast);
     assert!(wait_for(|| sink.muted()), "fast forward did not mute");
     let per = heard_per_present(&emu, &sink, &heard);
     assert_eq!(per, 0.0, "{per:.0} frames a present reached the device");
-}
-
-#[test]
-fn fast_forward_sound_plays_sped_up_in_real_time() {
-    let (emu, sink, heard) = spawn_heard();
-    emu.set_ff_sound(true);
-    let real_time = 32_768.0 / 60.0;
-    for steps in [2, 4] {
-        emu.set_fast_quarters(steps * 4);
-        emu.set_speed(Speed::Fast);
-        std::thread::sleep(Duration::from_millis(50));
-        assert!(!sink.muted(), "fast forward muted with its sound on");
-        let per = heard_per_present(&emu, &sink, &heard);
-        assert!(
-            (per / real_time - 1.0).abs() < 0.05,
-            "{per:.0} frames a present at {steps}x, against {real_time:.0} in real time"
-        );
-    }
 }
 
 #[test]

@@ -26,6 +26,9 @@ pub enum Kind {
     Checking,
 }
 
+/// The Other... row of the networks nearby.
+const OTHER_KEY: &str = "\u{1}other";
+
 pub struct Row {
     pub title: String,
     pub sub: String,
@@ -69,6 +72,8 @@ pub struct ListPage {
     rev: u64,
     /// The ROM Manager's PIN, shown large.
     pin: Option<String>,
+    /// The version this console runs, for the Manager page ("v1.4"); empty off a release.
+    pub version: String,
     address: Option<String>,
     opened: Millis,
     closed: Option<(Millis, f32)>,
@@ -83,6 +88,8 @@ pub struct ListPage {
     /// When the password went to be tried: the Wi-Fi sign turns into the spinner from then.
     checking_at: Millis,
 }
+
+const WPS_LINE: &str = "Press the WPS button on your router";
 
 /// What the page shows, made into faces by the frontend.
 pub struct Words {
@@ -103,6 +110,22 @@ pub struct Words {
     pub wps: bool,
     /// In the empty field instead of "Password".
     pub placeholder: Option<String>,
+    /// A "do this" page laid out like an instruction booklet: WPS waiting, the Manager ready.
+    pub guide: Option<GuideWords>,
+}
+
+/// The words of a "do this" page (see `slot_ui::Guide`).
+pub struct GuideWords {
+    pub lines: Vec<String>,
+    pub small: String,
+    pub heading: String,
+    pub bullets: Vec<String>,
+    /// The heading is the box's small print (the Manager), not a section label.
+    pub small_print: bool,
+    /// The page's help line in the foot.
+    pub help: String,
+    /// A red box of lines under the rest.
+    pub caution: Vec<String>,
 }
 
 /// A signal in dBm, as a word.
@@ -122,6 +145,7 @@ impl ListPage {
             rows,
             rev: 0,
             pin: None,
+            version: String::new(),
             address: None,
             opened: now,
             closed: None,
@@ -316,7 +340,7 @@ impl ListPage {
 
     fn wps_message(secs: u64) -> Stage {
         Stage::Message(
-            "Press the WPS button on your router".into(),
+            WPS_LINE.into(),
             format!("Waiting · {}:{:02}", secs / 60, secs % 60),
         )
     }
@@ -341,7 +365,7 @@ impl ListPage {
         }
         self.rev += 1;
         let Some(seen) = seen.filter(|s| !s.is_empty()) else {
-            self.stage = Stage::Message("No networks found".into(), String::new());
+            self.stage = Stage::Message("No networks found".into(), "Move closer to the router.".into());
             return;
         };
         self.rows = seen
@@ -364,6 +388,13 @@ impl ListPage {
                 }
             })
             .collect();
+        // Last, a network that does not show itself: its name typed.
+        self.rows.push(Row {
+            title: "Other...".into(),
+            sub: "Type the name of a hidden network".into(),
+            key: OTHER_KEY.into(),
+            secure: false,
+        });
         self.stage = Stage::List(0);
     }
 
@@ -436,10 +467,18 @@ impl ListPage {
             wps: matches!(self.kind, Kind::Wps | Kind::Checking)
                 && matches!(self.stage, Stage::Message(..)),
             placeholder: (self.kind == Kind::Name).then(|| "Network name".to_owned()),
+            guide: None,
         };
         match &self.stage {
             Stage::Waiting => w.heading = "Networks Nearby".into(),
             Stage::List(_) => {
+                w.heading = match self.kind {
+                    Kind::Nearby => "Networks Nearby",
+                    Kind::Saved => "My Networks",
+                    Kind::Zones => "Time Zone",
+                    _ => "",
+                }
+                .into();
                 w.status = Some(
                     match self.kind {
                         Kind::Nearby => "Networks Nearby",
@@ -481,9 +520,81 @@ impl ListPage {
                 .into();
                 w.status = Some(line.clone());
                 w.note = Some(note.clone()).filter(|n| !n.is_empty());
+                w.guide = self.guide(line, note);
             }
         }
         w
+    }
+
+    /// WPS while it waits and the Manager once it runs read as booklet pages: what to do in a
+    /// framed box, then a short list (ontwerpregels.md, Uitlegpagina's).
+    fn guide(&self, line: &str, note: &str) -> Option<GuideWords> {
+        match self.kind {
+            // The same old booklet's front page as the Manager (Roy 17-nov).
+            Kind::Wps if line == WPS_LINE => Some(GuideWords {
+                lines: vec![
+                    "WPS connects the console to your network without a password.".into(),
+                    "".into(),
+                    "(1) Press the WPS button on your router.".into(),
+                    "(2) Keep this page open.".into(),
+                    "(3) The console joins the network within".into(),
+                    "  two minutes. This page then closes.".into(),
+                ],
+                small: String::new(),
+                heading: "If the console does not connect:".into(),
+                bullets: vec![
+                    "Check that Wi-Fi is ON on the router.".into(),
+                    "Move the console closer to the router.".into(),
+                    "Select your network under Other Networks (page 9).".into(),
+                ],
+                small_print: true,
+                help: "Press B to stop.".into(),
+                caution: vec!["Some routers need the WPS button held for 3 seconds.".into()],
+            }),
+            Kind::RomManager => {
+                // While the page starts it is already there, the spinner where the code
+                // comes (Roy 28-nov: a dummy page); not connected says so instead.
+                if self.address.is_none() && line != "Starting..." {
+                    return None;
+                }
+                let address = self.address.as_deref().unwrap_or("");
+                let ip = address.trim_start_matches("http://").trim_end_matches('/');
+                // The message line is gravy.local when mDNS answers for it, else the IP.
+                let shown = line.trim_start_matches("http://").trim_end_matches('/');
+                // As the manual's "How to Use" page (Manager A): the steps, what it does, where
+                // else to go; an update waiting takes that last line's place.
+                let small = if address.is_empty() {
+                    String::new()
+                } else if note.starts_with("Update") {
+                    note.to_owned()
+                } else if shown != ip {
+                    format!("Or type {shown} or {ip} in your browser.")
+                } else {
+                    format!("Or type {ip} in your browser.")
+                };
+                Some(GuideWords {
+                    lines: vec![
+                        "Connect to Wi-Fi first (see page 7).".into(),
+                        "Scan the code with your phone's camera.".into(),
+                        "The Gravy Manager opens in your browser.".into(),
+                        "It is on whenever Wi-Fi is connected.".into(),
+                        "The console stays awake while it is open.".into(),
+                    ],
+                    small,
+                    heading: "With the Gravy Manager you can:".into(),
+                    bullets: vec![
+                        "add and remove games".into(),
+                        "change cart labels".into(),
+                        "save your screenshots".into(),
+                        "update slot.".into(),
+                    ],
+                    small_print: true,
+                    help: String::new(),
+                    caution: Vec::new(),
+                })
+            }
+            _ => None,
+        }
     }
 
     pub fn openness(&self, now: Millis) -> f32 {
@@ -598,7 +709,7 @@ impl ListPage {
                     Press::Choose => {
                         let ssid = self.rows.remove(at).key;
                         self.stage = if self.rows.is_empty() {
-                            Stage::Message("No networks saved".into(), String::new())
+                            Stage::Message("No networks saved".into(), "Pick one on the Network page".into())
                         } else {
                             Stage::List(at.min(self.rows.len() - 1))
                         };
@@ -627,6 +738,10 @@ impl ListPage {
                     Step::None
                 }
                 Press::Choose => {
+                    if self.kind == Kind::Nearby && self.rows[*at].key == OTHER_KEY {
+                        *self = ListPage::other_network(now);
+                        return Step::None;
+                    }
                     let row = &self.rows[*at];
                     match self.kind {
                         Kind::Nearby if row.secure => {

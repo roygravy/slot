@@ -36,10 +36,10 @@ pub fn saturation_default() -> f32 {
     1.0
 }
 
-/// The saturation a card may keep: 40% to 250% of the standard.
+/// The saturation a card may keep: 40% to 500% of the standard.
 pub fn saturation_range() -> (f32, f32) {
     let d = saturation_default();
-    (d * 0.4, d * 2.5)
+    (d * 0.4, d * 5.0)
 }
 
 impl Calibration {
@@ -211,7 +211,7 @@ mod tests {
         };
         assert_eq!(Calibration::parse(&cal.text()), cal);
         let wild = Calibration::parse("gain 2 0.1 nan\ngamma 9 0.1 1\nsaturation 9\n");
-        assert_eq!(wild.saturation, 2.5);
+        assert_eq!(wild.saturation, 5.0);
         assert_eq!(wild.gain, [1.0; 3]);
         assert_eq!(wild.gamma, [2.0, 0.5, 1.0]);
     }

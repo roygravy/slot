@@ -59,7 +59,6 @@ fn the_fast_forward_settings_reach_the_emulator() {
             cart: Some("Emerald".into()),
             clock_set: true,
             ff_speed: 6,
-            ff_sound: true,
             ..Default::default()
         },
     )
@@ -80,7 +79,6 @@ fn the_fast_forward_settings_reach_the_emulator() {
         6,
         "the chosen speed never reached the core"
     );
-    assert!(emu.ff_sound(), "fast forward sound never reached the core");
 }
 
 fn step(s: &mut Session, now: &mut Millis, ev: Option<RawEvent>) {

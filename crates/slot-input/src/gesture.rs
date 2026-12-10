@@ -9,7 +9,7 @@ pub const MENU_HOLD_MS: Millis = 1000;
 pub const FF_DOUBLE_TAP_MS: Millis = 250;
 pub const MUTE_CHORD_MS: Millis = 200;
 /// Let go of POWER before this and it is a tap: sleep.
-pub const POWER_TAP_MS: Millis = 400;
+pub const POWER_TAP_MS: Millis = 700;
 /// Held this long, POWER powers off; the bar counts down from the tap to here.
 pub const POWER_HOLD_MS: Millis = 1900;
 /// START, SELECT, L1 and R1 held together this long reset the cartridge.
@@ -87,6 +87,7 @@ enum Select {
 pub struct Gestures {
     select: Select,
     menu_dpad_display: bool,
+    triggers_to_game: bool,
     chord_held: u16,
     menu_down_at: Option<Millis>,
     menu_last_tap: Option<Millis>,
@@ -95,6 +96,8 @@ pub struct Gestures {
     /// game that was in it (Roy).
     menu_eject_again: Option<Millis>,
     menu_display_chorded: bool,
+    /// A held brightness or temperature chord key repeats: (key, action, down, last sent).
+    display_repeat: Option<(u16, Action, Millis, Option<Millis>)>,
     power_down_at: Option<Millis>,
     power_hold_fired: bool,
     vol_up_at: Option<Millis>,
@@ -136,6 +139,11 @@ impl Gestures {
 
     pub fn set_menu_dpad_display(&mut self, enabled: bool) {
         self.menu_dpad_display = enabled;
+    }
+
+    /// L2 and R2 are the game's own buttons (the PlayStation's), not rewind and fast-forward.
+    pub fn set_triggers_to_game(&mut self, enabled: bool) {
+        self.triggers_to_game = enabled;
     }
 
     pub fn ff_latched(&self) -> bool {
@@ -220,6 +228,12 @@ impl Gestures {
                 out.push(Action::PowerHold);
             }
         }
+        if let Some((bit, action, down, last)) = self.display_repeat {
+            if ramp_due(Some(down), last, now) {
+                self.display_repeat = Some((bit, action, down, Some(now)));
+                out.push(action);
+            }
+        }
         if !self.mute_fired && !self.shot_fired {
             if ramp_due(self.vol_up_at, self.vol_up_ramp, now) {
                 self.vol_up_ramp = Some(now);
@@ -240,11 +254,15 @@ impl Gestures {
             self.menu_last_tap = None;
             self.menu_eject_fired = false;
             self.chord_held |= bit;
+            self.display_repeat = Some((bit, action, now, None));
             return vec![action];
         }
         if let (true, Some((bit, action))) = (self.chording(now), chord(b)) {
             self.mark_chorded();
             self.chord_held |= bit;
+            if bit <= 8 {
+                self.display_repeat = Some((bit, action, now, None));
+            }
             if matches!(action, Action::SaveState | Action::LoadState) {
                 if !self.reset_formed {
                     self.state_pending = Some((bit, action));
@@ -273,8 +291,8 @@ impl Gestures {
             }
             Btn::Lid => vec![Action::LidClose],
             Btn::VolUp | Btn::VolDown => self.volume_press(b, now),
-            Btn::L2 => self.rewind_start(),
-            Btn::R2 => self.ff_down(now),
+            Btn::L2 if !self.triggers_to_game => self.rewind_start(),
+            Btn::R2 if !self.triggers_to_game => self.ff_down(now),
             _ => {
                 let mut out = self.hand_over_select(now);
                 out.push(Action::GbaDown(b));
@@ -287,6 +305,9 @@ impl Gestures {
         if let Some((bit, _)) = chord(b) {
             if self.chord_held & bit != 0 {
                 self.chord_held &= !bit;
+                if self.display_repeat.is_some_and(|(k, ..)| k == bit) {
+                    self.display_repeat = None;
+                }
                 return match self.state_pending {
                     Some((pending, action)) if pending == bit => {
                         self.state_pending = None;
@@ -302,8 +323,8 @@ impl Gestures {
             Btn::Power => self.power_up(now),
             Btn::Lid => vec![Action::LidOpen],
             Btn::VolUp | Btn::VolDown => self.volume_release(b),
-            Btn::L2 => self.rewind_stop(),
-            Btn::R2 => self.ff_up(now),
+            Btn::L2 if !self.triggers_to_game => self.rewind_stop(),
+            Btn::R2 if !self.triggers_to_game => self.ff_up(now),
             _ => vec![Action::GbaUp(b)],
         }
     }

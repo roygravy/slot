@@ -6,11 +6,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include "rc_client.h"
 #include "rc_consoles.h"
 #include "rc_error.h"
 #include "rc_libretro.h"
+#include "rc_hash.h"
 
 typedef struct pending {
     uint32_t id;
@@ -143,6 +145,71 @@ static void on_event(const rc_client_event_t *e, rc_client_t *client) {
     push_event(ra, &ev);
 }
 
+// Discs: rcheevos' own reader does cue/bin, iso and m3u; .pbp and .chd go to Rust.
+extern void *slot_pbp_open(const char *path);
+extern size_t slot_pbp_read(void *h, uint32_t sector, uint8_t *buf, size_t n);
+extern void slot_pbp_close(void *h);
+
+extern void *slot_chd_open(const char *path);
+extern size_t slot_chd_read(void *h, uint32_t sector, uint8_t *buf, size_t n);
+extern void slot_chd_close(void *h);
+
+/* kind: 0 rcheevos' reader, 1 pbp, 2 chd */
+typedef struct { int kind; void *inner; } disc_track;
+static rc_hash_cdreader_t g_default_cd;
+
+static int has_ext(const char *path, const char *ext) {
+    size_t n = path ? strlen(path) : 0;
+    return n > 4 && strcasecmp(path + n - 4, ext) == 0;
+}
+
+static void *disc_open(const char *path, uint32_t track, const rc_hash_iterator_t *it) {
+    disc_track *t = calloc(1, sizeof *t);
+    if (!t) return NULL;
+    if (has_ext(path, ".pbp")) {
+        t->kind = 1;
+        t->inner = track <= 1 ? slot_pbp_open(path) : NULL;
+    } else if (has_ext(path, ".chd")) {
+        t->kind = 2;
+        t->inner = track <= 1 ? slot_chd_open(path) : NULL;
+    } else {
+        t->inner = g_default_cd.open_track_iterator(path, track, it);
+    }
+    if (!t->inner) {
+        free(t);
+        return NULL;
+    }
+    return t;
+}
+
+// Only here so rcheevos takes the cdreader at all; the iterator variant does the work.
+static void *disc_open_plain(const char *path, uint32_t track) {
+    (void)path;
+    (void)track;
+    return NULL;
+}
+
+static size_t disc_read(void *h, uint32_t sector, void *buf, size_t n) {
+    disc_track *t = h;
+    if (t->kind == 1) return slot_pbp_read(t->inner, sector, buf, n);
+    if (t->kind == 2) return slot_chd_read(t->inner, sector, buf, n);
+    return g_default_cd.read_sector(t->inner, sector, buf, n);
+}
+
+static void disc_close(void *h) {
+    disc_track *t = h;
+    if (!t) return;
+    if (t->kind == 1) slot_pbp_close(t->inner);
+    else if (t->kind == 2) slot_chd_close(t->inner);
+    else g_default_cd.close_track(t->inner);
+    free(t);
+}
+
+static uint32_t disc_first(void *h) {
+    disc_track *t = h;
+    return t->kind ? 0 : g_default_cd.first_track_sector(t->inner);
+}
+
 ra_t *ra_new(void) {
     ra_t *ra = calloc(1, sizeof *ra);
     if (!ra) return NULL;
@@ -157,6 +224,17 @@ ra_t *ra_new(void) {
     rc_client_set_event_handler(ra->client, on_event);
     // Cheats and save states are fine: slot only does softcore.
     rc_client_set_hardcore_enabled(ra->client, 0);
+    {
+        rc_hash_callbacks_t cb;
+        memset(&cb, 0, sizeof cb);
+        rc_hash_get_default_cdreader(&g_default_cd);
+        cb.cdreader.open_track = disc_open_plain;
+        cb.cdreader.open_track_iterator = disc_open;
+        cb.cdreader.read_sector = disc_read;
+        cb.cdreader.close_track = disc_close;
+        cb.cdreader.first_track_sector = disc_first;
+        rc_client_set_hash_callbacks(ra->client, &cb);
+    }
     return ra;
 }
 
@@ -279,6 +357,8 @@ void ra_refresh_list(ra_t *ra) {
             copy(o->title, sizeof o->title, a->title);
             copy(o->description, sizeof o->description, a->description);
             copy(o->badge, sizeof o->badge, a->badge_name);
+            copy(o->progress, sizeof o->progress, a->unlocked ? "" : a->measured_progress);
+            o->progress_pct = a->unlocked ? 0.0f : a->measured_percent;
         }
     }
     free(all);
@@ -325,6 +405,18 @@ void ra_load_game(ra_t *ra, uint32_t console_id, const uint8_t *rom, size_t len)
     ra->info.error[0] = 0;
     UNLOCK(ra);
     rc_client_begin_identify_and_load_game(ra->client, console_id, NULL, rom, len, load_done, ra);
+}
+
+// A disc is hashed from its file (cue, bin, iso, pbp, m3u): too big to read whole.
+void ra_load_game_file(ra_t *ra, uint32_t console_id, const char *path) {
+    LOCK(ra);
+    ra->info.state = 3;
+    ra->info.game_id = 0;
+    ra->info.total = ra->info.unlocked = ra->info.points_total = ra->info.points_unlocked = 0;
+    ra->info.game_title[0] = 0;
+    ra->info.error[0] = 0;
+    UNLOCK(ra);
+    rc_client_begin_identify_and_load_game(ra->client, console_id, path, NULL, 0, load_done, ra);
 }
 
 void ra_unload_game(ra_t *ra) {

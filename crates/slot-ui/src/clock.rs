@@ -188,6 +188,8 @@ pub struct ClockPicker {
     zone: TimeZone,
     h24: bool,
     cursor: usize,
+    /// Only the time of day: no date page (Night Shift's From and To).
+    time_only: bool,
 }
 
 impl ClockPicker {
@@ -203,6 +205,7 @@ impl ClockPicker {
             zone: TimeZone::Fixed(0),
             h24: true,
             cursor: 0,
+            time_only: false,
         }
     }
 
@@ -219,6 +222,21 @@ impl ClockPicker {
         }
     }
 
+    /// A time of day alone, in minutes after midnight.
+    pub fn of_minutes(min: u16, h24: bool) -> Self {
+        ClockPicker {
+            hour: i64::from(min / 60 % 24),
+            minute: i64::from(min % 60),
+            h24,
+            time_only: true,
+            ..ClockPicker::from_ymd(2000, 1, 1)
+        }
+    }
+
+    pub fn minutes(&self) -> u16 {
+        (self.hour * 60 + self.minute) as u16
+    }
+
     pub fn from_ymd(year: i64, month: i64, day: i64) -> Self {
         ClockPicker {
             year: year.clamp(YEAR_MIN, YEAR_MAX),
@@ -229,6 +247,7 @@ impl ClockPicker {
             zone: TimeZone::Fixed(0),
             h24: true,
             cursor: 0,
+            time_only: false,
         }
     }
 
@@ -270,7 +289,7 @@ impl ClockPicker {
     }
 
     pub fn right(&mut self) {
-        self.cursor = (self.cursor + 1).min(Field::ALL.len() - 1);
+        self.cursor = (self.cursor + 1).min(if self.time_only { 1 } else { Field::ALL.len() - 1 });
     }
 
     pub fn up(&mut self) {
@@ -364,6 +383,9 @@ impl ClockPicker {
 
     /// What the other page holds, in a line under the wheels.
     fn under_text(&self) -> String {
+        if self.time_only {
+            return String::new();
+        }
         if self.cursor().on_time_page() {
             let days = days_from_civil(self.year, self.month, self.day);
             format!(

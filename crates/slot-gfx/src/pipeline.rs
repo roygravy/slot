@@ -1,10 +1,32 @@
 use crate::lcd3x::ScreenEffect;
 use crate::power::{
-    fullscreen_game_rect, gba_custom_game_rect, gba_shape_game_rect, integer_game_rect, screen_brightness, screen_rect,
+    fullscreen_game_rect, tv_native_game_rect, gba_custom_game_rect, gba_shape_game_rect, integer_game_rect, screen_brightness, screen_rect,
 };
 use crate::quad::Quad;
 use crate::shaders::{GAME_FRAG, RECT_VERT};
 use crate::surface::{GfxError, OUT_H, OUT_W};
+
+/// Timing aid (timing.on on the card): nanoseconds spent uploading the game's texture(s), and
+/// waiting for the GPU after drawing (glFinish), summed until the log line takes them.
+pub static UPLOAD_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static GAME_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Set by the timing aid: the game's own pass is timed apart.
+pub static TIMING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Test aid (pt.cycle on the card): which part of Pixel Transparency is left out. 0 all on,
+/// 1 no shadow, 2 shadow from one sharp read (no soft blur), 3 Pixel Transparency off, 4 all on
+/// but no smooth copy uploaded (the blur reads the sharp texture).
+pub static PT_MODE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+pub static GPU_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Wait for the GPU to finish what was drawn and add the wait to `GPU_NS`.
+pub fn finish_timed() {
+    let at = std::time::Instant::now();
+    unsafe { gl::Finish() };
+    GPU_NS.fetch_add(at.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// How many texture pairs the game's frames take turns in.
+const RING: usize = 3;
 
 pub const SRC_W: u32 = 240;
 pub const SRC_H: u32 = 160;
@@ -33,34 +55,15 @@ pub struct GamePass {
     /// The same frame, smooth-filtered: Pixel Transparency's soft shadow blurs it in four
     /// taps instead of nine (the nine made GBA games slow, Roy).
     game_soft: gl::types::GLuint,
-    u_rect: gl::types::GLint,
-    u_bright: gl::types::GLint,
-    u_uv: gl::types::GLint,
-    u_mode: gl::types::GLint,
-    u_paper_size: gl::types::GLint,
-    u_fbo: gl::types::GLint,
-    u_bg: gl::types::GLint,
-    u_picture_dim: gl::types::GLint,
-    u_shadow: gl::types::GLint,
-    u_tint: gl::types::GLint,
-    u_saturation: gl::types::GLint,
-    u_pale_opacity: gl::types::GLint,
-    u_panel_fixed: gl::types::GLint,
-    u_black_edge: gl::types::GLint,
-    u_sharp: gl::types::GLint,
-    u_lcd_mix: gl::types::GLint,
-    u_grid_opacity: gl::types::GLint,
-    u_pixel_transparency: gl::types::GLint,
-    u_tv: gl::types::GLint,
-    /// The colours a TV's decoder makes of the picture, a 3x3 on its RGB (rows).
-    u_tv_colors: gl::types::GLint,
+    /// The game's textures by turns: a frame is uploaded into a pair the GPU is not still
+    /// reading, so the upload never waits for the frame before it to finish drawing.
+    ring: [(gl::types::GLuint, gl::types::GLuint); RING],
+    ring_at: usize,
+    /// c^2.2 for the 256 levels of a channel, in three bytes each (the TV look's linear light).
+    lin_table: gl::types::GLuint,
     tv_colors: [[f32; 3]; 3],
-    u_backlight: gl::types::GLint,
-    u_lcd_overlay_size: gl::types::GLint,
     fbo_scale: [f32; 2],
-    u_origin: gl::types::GLint,
     origin: [f32; 2],
-    u_pic: gl::types::GLint,
     pic: [f32; 4],
     u_src: gl::types::GLint,
     /// The game's frame size: the GBA's 240x160, or a TV console's own.
@@ -75,6 +78,7 @@ pub struct GamePass {
     black_edge: bool,
     sharp_pixels: bool,
     fills_height: bool,
+    tv_native: bool,
     gba_shape: bool,
     lcd_mix: [f32; 3],
     grid_opacity: f32,
@@ -96,14 +100,49 @@ pub struct GamePass {
     glow: Vec<u8>,
     /// A TV picture's scanlines and mask, each on or off.
     tv_lines: (bool, bool),
+    /// The game shader built once per combination of settings, each with those settings
+    /// written in as fixed values: the GPU then runs only the code the screen uses. The
+    /// one shader with everything in it ran GBA games slowly on the device's GPU.
+    variants: std::cell::RefCell<Vec<(u32, gl::types::GLuint, [gl::types::GLint; LOCS.len()])>>,
+}
+
+/// The game shader's settings looked up in each of its versions.
+const LOCS: [&str; 25] = [
+    "u_pic",
+    "u_rect", "u_uv", "u_bright", "u_mode", "u_paper_size", "u_fbo", "u_origin", "u_bg",
+    "u_picture_dim", "u_shadow", "u_tint", "u_saturation", "u_pale_opacity", "u_panel_fixed",
+    "u_black_edge", "u_sharp", "u_lcd_mix", "u_grid_opacity", "u_pixel_transparency",
+    "u_pt_mode", "u_tv", "u_backlight", "u_tv_colors", "u_lcd_overlay_size",
+];
+
+fn loc(locs: &[gl::types::GLint; LOCS.len()], name: &str) -> gl::types::GLint {
+    LOCS.iter().position(|n| *n == name).map_or(-1, |i| locs[i])
 }
 
 impl GamePass {
     pub fn new() -> Result<Self, GfxError> {
         let prog = crate::shaders::program(RECT_VERT, GAME_FRAG)?;
-        let game = crate::gl::texture(SRC_W, SRC_H, gl::NEAREST, gl::CLAMP_TO_EDGE, gl::BGRA, None);
-        let game_soft =
-            crate::gl::texture(SRC_W, SRC_H, gl::LINEAR, gl::CLAMP_TO_EDGE, gl::BGRA, None);
+        let ring: [(gl::types::GLuint, gl::types::GLuint); RING] = std::array::from_fn(|_| {
+            (
+                crate::gl::texture(SRC_W, SRC_H, gl::NEAREST, gl::CLAMP_TO_EDGE, gl::BGRA, None),
+                crate::gl::texture(SRC_W, SRC_H, gl::LINEAR, gl::CLAMP_TO_EDGE, gl::BGRA, None),
+            )
+        });
+        let (game, game_soft) = ring[0];
+        let lin_table = {
+            let mut t = Vec::with_capacity(256 * 4);
+            for k in 0..256u32 {
+                let v = (k as f64 / 255.0).powf(2.2);
+                // 24 bits: 1 + 1/255 + 1/65025 weights, the first byte the whole level.
+                let a = (v * 255.0).floor().min(255.0);
+                let r1 = v * 255.0 - a;
+                let b = (r1 * 255.0).floor().min(255.0);
+                let r2 = r1 * 255.0 - b;
+                let c = (r2 * 255.0).round().min(255.0);
+                t.extend_from_slice(&[a as u8, b as u8, c as u8, 255]);
+            }
+            crate::gl::texture(256, 1, gl::LINEAR, gl::CLAMP_TO_EDGE, gl::RGBA, Some(&t))
+        };
         let paper = crate::gl::texture(
             1,
             1,
@@ -120,37 +159,13 @@ impl GamePass {
             gl::RGBA,
             Some(&[0, 0, 0, 0]),
         );
-        let (
-            u_rect,
-            u_bright,
-            u_uv,
-            u_mode,
-            u_paper_size,
-            u_pic,
-            u_fbo,
-            u_bg,
-            u_picture_dim,
-            u_shadow,
-            u_tint,
-            u_saturation,
-            u_pale_opacity,
-            u_panel_fixed,
-            u_black_edge,
-            u_sharp,
-            u_lcd_mix,
-            u_grid_opacity,
-            u_pixel_transparency,
-            u_tv,
-            u_backlight,
-            u_lcd_overlay,
-            u_lcd_overlay_size,
-            u_origin,
-            u_src,
-        );
+        let u_src;
         unsafe {
             gl::UseProgram(prog);
             gl::Uniform1i(crate::gl::uniform_location(prog, "u_game"), 0);
             gl::Uniform1i(crate::gl::uniform_location(prog, "u_game_soft"), 3);
+            gl::Uniform1i(crate::gl::uniform_location(prog, "u_lin"), 5);
+            gl::Uniform1i(crate::gl::uniform_location(prog, "u_enc"), 6);
             u_src = crate::gl::uniform_location(prog, "u_src");
             gl::Uniform2f(u_src, SRC_W as f32, SRC_H as f32);
             gl::Uniform2f(
@@ -163,62 +178,18 @@ impl GamePass {
                 OUT_W as f32,
                 OUT_H as f32,
             );
-            u_rect = crate::gl::uniform_location(prog, "u_rect");
-            u_bright = crate::gl::uniform_location(prog, "u_bright");
-            u_uv = crate::gl::uniform_location(prog, "u_uv");
             gl::Uniform1i(crate::gl::uniform_location(prog, "u_paper"), 1);
-            u_mode = crate::gl::uniform_location(prog, "u_mode");
-            u_paper_size = crate::gl::uniform_location(prog, "u_paper_size");
-            u_fbo = crate::gl::uniform_location(prog, "u_fbo");
-            u_pic = crate::gl::uniform_location(prog, "u_pic");
-            u_origin = crate::gl::uniform_location(prog, "u_origin");
-            u_bg = crate::gl::uniform_location(prog, "u_bg");
-            u_picture_dim = crate::gl::uniform_location(prog, "u_picture_dim");
-            u_shadow = crate::gl::uniform_location(prog, "u_shadow");
-            u_tint = crate::gl::uniform_location(prog, "u_tint");
-            u_saturation = crate::gl::uniform_location(prog, "u_saturation");
-            u_pale_opacity = crate::gl::uniform_location(prog, "u_pale_opacity");
-            u_panel_fixed = crate::gl::uniform_location(prog, "u_panel_fixed");
-            u_black_edge = crate::gl::uniform_location(prog, "u_black_edge");
-            u_sharp = crate::gl::uniform_location(prog, "u_sharp");
-            u_lcd_mix = crate::gl::uniform_location(prog, "u_lcd_mix");
-            u_grid_opacity = crate::gl::uniform_location(prog, "u_grid_opacity");
-            u_pixel_transparency = crate::gl::uniform_location(prog, "u_pixel_transparency");
-            u_tv = crate::gl::uniform_location(prog, "u_tv");
-            u_backlight = crate::gl::uniform_location(prog, "u_backlight");
-            u_lcd_overlay = crate::gl::uniform_location(prog, "u_lcd_overlay");
-            u_lcd_overlay_size = crate::gl::uniform_location(prog, "u_lcd_overlay_size");
-            gl::Uniform1i(u_lcd_overlay, 2);
+            gl::Uniform1i(crate::gl::uniform_location(prog, "u_lcd_overlay"), 2);
         }
         Ok(GamePass {
             prog,
             game,
             game_soft,
-            u_rect,
-            u_bright,
-            u_uv,
-            u_mode,
-            u_paper_size,
-            u_fbo,
-            u_bg,
-            u_picture_dim,
-            u_shadow,
-            u_tint,
-            u_saturation,
-            u_pale_opacity,
-            u_panel_fixed,
-            u_black_edge,
-            u_sharp,
-            u_lcd_mix,
-            u_grid_opacity,
-            u_pixel_transparency,
-            u_tv,
-            u_backlight,
-            u_lcd_overlay_size,
+            ring,
+            ring_at: 0,
+            lin_table,
             fbo_scale: [1.0, 1.0],
-            u_origin,
             origin: [0.0, 0.0],
-            u_pic,
             pic: WHOLE_TEXTURE,
             u_src,
             canvas: (SRC_W, SRC_H),
@@ -232,6 +203,7 @@ impl GamePass {
             black_edge: false,
             sharp_pixels: true,
             fills_height: false,
+            tv_native: false,
             gba_shape: false,
             lcd_mix: [1.0, 1.0, 0.0],
             grid_opacity: 0.3,
@@ -250,8 +222,8 @@ impl GamePass {
             afterglow: 0,
             glow: Vec::new(),
             tv_lines: (false, false),
-            u_tv_colors: crate::gl::uniform_location(prog, "u_tv_colors"),
             tv_colors: TV_COLORS_OWN,
+            variants: std::cell::RefCell::new(Vec::new()),
         })
     }
 
@@ -268,6 +240,10 @@ impl GamePass {
 
     pub fn set_gba_shape(&mut self, on: bool) {
         self.gba_shape = on;
+    }
+
+    pub fn set_tv_native(&mut self, on: bool) {
+        self.tv_native = on;
     }
 
     pub fn set_fills_height(&mut self, on: bool) {
@@ -313,6 +289,27 @@ impl GamePass {
 
     pub fn set_sharp_pixels(&mut self, on: bool) {
         self.sharp_pixels = on;
+        self.apply_game_filter();
+    }
+
+    /// A TV console's picture fills its canvas edge to edge: Sharp Pixels' blend of the four
+    /// pixels round a screen pixel is then the GPU's own smooth filter at the same spot, one
+    /// texture read instead of five (all effects on cost SNES and PS games a third of their
+    /// speed, Roy). A handheld's picture sits inside its canvas and keeps the shader's blend,
+    /// which stops at the picture's edge.
+    fn hardware_sharp(&self) -> bool {
+        self.sharp_pixels && self.tv()
+    }
+
+    fn apply_game_filter(&self) {
+        let filter = if self.hardware_sharp() { gl::LINEAR } else { gl::NEAREST } as i32;
+        for (game, _) in self.ring {
+            unsafe {
+                gl::BindTexture(gl::TEXTURE_2D, game);
+                gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, filter);
+                gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, filter);
+            }
+        }
     }
 
     /// How opaque the palest pixels stay with Pixel Transparency on: the lower, the more of
@@ -337,6 +334,11 @@ impl GamePass {
         }
         self.sample_background = sample_background;
         self.picture_dim = dim.clamp(0.0, 1.0);
+    }
+
+    /// The Game Boy palette the player has chosen, by name.
+    pub fn set_gb_palette(&mut self, name: Option<&str>) {
+        self.shades.chosen(name);
     }
 
     pub fn set_grid_opacity(&mut self, opacity: f32) {
@@ -423,17 +425,28 @@ impl GamePass {
         if self.canvas == (w, h) || w == 0 || h == 0 {
             return;
         }
-        let game = crate::gl::texture(w, h, gl::NEAREST, gl::CLAMP_TO_EDGE, gl::BGRA, None);
-        let soft = crate::gl::texture(w, h, gl::LINEAR, gl::CLAMP_TO_EDGE, gl::BGRA, None);
+        let filter = if self.hardware_sharp() { gl::LINEAR } else { gl::NEAREST };
+        let ring: [(gl::types::GLuint, gl::types::GLuint); RING] = std::array::from_fn(|_| {
+            (
+                crate::gl::texture(w, h, filter, gl::CLAMP_TO_EDGE, gl::BGRA, None),
+                crate::gl::texture(w, h, gl::LINEAR, gl::CLAMP_TO_EDGE, gl::BGRA, None),
+            )
+        });
+        let (game, soft) = ring[0];
         unsafe {
-            gl::DeleteTextures(1, &self.game);
-            gl::DeleteTextures(1, &self.game_soft);
+            for (g, s) in self.ring {
+                gl::DeleteTextures(1, &g);
+                gl::DeleteTextures(1, &s);
+            }
             gl::UseProgram(self.prog);
             gl::Uniform2f(self.u_src, w as f32, h as f32);
         }
         self.game = game;
         self.game_soft = soft;
+        self.ring = ring;
+        self.ring_at = 0;
         self.canvas = (w, h);
+        self.apply_game_filter();
     }
 
     fn tv(&self) -> bool {
@@ -442,6 +455,15 @@ impl GamePass {
 
     pub fn set_source_rect(&mut self, rect: [f32; 4]) {
         self.src = rect;
+    }
+
+    /// A new game: nothing of the last one's picture stays, neither the texture nor the
+    /// afterglow the TV look keeps.
+    pub fn clear(&mut self) {
+        self.glow.clear();
+        let (cw, ch) = self.canvas;
+        let black = vec![0u8; (cw * ch * 4) as usize];
+        self.upload(&black);
     }
 
     pub fn upload(&mut self, xrgb8888: &[u8]) {
@@ -462,13 +484,19 @@ impl GamePass {
                 self.glow = xrgb8888[..n].to_vec();
             }
             let keep = self.afterglow;
+            // In 16 bits (255 x 256 fits): eight bytes at a time on the handheld's NEON.
+            let keep = keep.min(256) as u16;
             for (g, &c) in self.glow.iter_mut().zip(&xrgb8888[..n]) {
-                *g = c.max(((*g as u32 * keep) >> 8) as u8);
+                *g = c.max(((*g as u16 * keep) >> 8) as u8);
             }
             xrgb8888 = &self.glow;
         }
         // The smooth copy only while Pixel Transparency draws its soft shadow from it.
-        let soft = self.pixel_transparency && self.shadow[2] > 0.5;
+        let pt_mode = PT_MODE.load(std::sync::atomic::Ordering::Relaxed);
+        let soft = self.pixel_transparency && self.shadow[2] > 0.5 && pt_mode != 4 && pt_mode != 3;
+        let upload_at = std::time::Instant::now();
+        self.ring_at = (self.ring_at + 1) % RING;
+        (self.game, self.game_soft) = self.ring[self.ring_at];
         let textures = [Some(self.game), soft.then_some(self.game_soft)];
         for tex in textures.into_iter().flatten() {
             unsafe {
@@ -487,6 +515,7 @@ impl GamePass {
                 );
             }
         }
+        UPLOAD_NS.fetch_add(upload_at.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub fn draw(&self, quad: &Quad) {
@@ -510,7 +539,10 @@ impl GamePass {
         let (x, y, w, h, bright) = if self.fills {
             (0.0, 0.0, OUT_W as f32, OUT_H as f32, 1.0)
         } else if self.tv() {
-            let (x, y, w, h) = fullscreen_game_rect(self.power);
+            let (x, y, w, h) = match self.tv_native {
+                true => tv_native_game_rect(self.power),
+                false => fullscreen_game_rect(self.power),
+            };
             (x, y, w, h, screen_brightness(self.power))
         } else if src == WHOLE_TEXTURE && self.pic == WHOLE_TEXTURE {
             let k = (self.fbo_scale[0] / self.fbo_scale[1]).max(1.0);
@@ -552,6 +584,44 @@ impl GamePass {
         self.draw_quad(tex, quad, src, (x, y, w, h), bright);
     }
 
+    /// The game shader for these settings: built the first time they are drawn, with each of
+    /// them fixed, so the code for effects that are off is left out. The full shader stays
+    /// in use if a version cannot be built.
+    fn variant(&self, k: [u32; 7]) -> (gl::types::GLuint, [gl::types::GLint; LOCS.len()]) {
+        let key = k[0] | k[1] << 4 | k[2] << 5 | k[3] << 6 | k[4] << 8 | k[5] << 9 | k[6] << 10 | 1 << 14;
+        if let Some(v) = self.variants.borrow().iter().find(|v| v.0 == key) {
+            return (v.1, v.2);
+        }
+        let defines = format!(
+            "#define K_MODE\n#define u_mode {}.0\n#define K_PT\n#define u_pixel_transparency {}.0\n\
+             #define K_PANEL\n#define u_panel_fixed {}.0\n#define K_SHARP\n#define u_sharp {}.0\n\
+             #define K_EDGE\n#define u_black_edge {}.0\n#define K_LIGHT\n#define u_backlight {}.0\n\
+             #define SHADOW_SOFT {}.0\n#define K_PTM\n#define u_pt_mode {}.0\n",
+            k[0], k[1], k[2], k[3], k[4], k[5], k[6] & 1, k[6] >> 1,
+        );
+        let prog = match crate::shaders::program(RECT_VERT, &format!("{defines}{GAME_FRAG}")) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("slot: game shader version {key:#x} failed: {e:?}");
+                self.prog
+            }
+        };
+        let mut locs = [-1; LOCS.len()];
+        for (i, n) in LOCS.iter().enumerate() {
+            locs[i] = crate::gl::uniform_location(prog, n);
+        }
+        unsafe {
+            gl::UseProgram(prog);
+            for (n, unit) in [("u_game", 0), ("u_paper", 1), ("u_lcd_overlay", 2), ("u_game_soft", 3), ("u_lin", 5), ("u_enc", 6)] {
+                gl::Uniform1i(crate::gl::uniform_location(prog, n), unit);
+            }
+            gl::Uniform2f(crate::gl::uniform_location(prog, "u_target"), OUT_W as f32, OUT_H as f32);
+            gl::Uniform2f(crate::gl::uniform_location(prog, "u_output_size"), OUT_W as f32, OUT_H as f32);
+        }
+        self.variants.borrow_mut().push((key, prog, locs));
+        (prog, locs)
+    }
+
     fn draw_quad(
         &self,
         tex: gl::types::GLuint,
@@ -560,63 +630,78 @@ impl GamePass {
         (x, y, w, h): (f32, f32, f32, f32),
         bright: f32,
     ) {
+        let pt_mode = PT_MODE.load(std::sync::atomic::Ordering::Relaxed);
+        let sharp = match (self.sharp_pixels, self.hardware_sharp() && tex == self.game) {
+            (_, true) => 2.0,
+            (true, false) => 1.0,
+            (false, false) => 0.0,
+        };
+        let pt = self.pixel_transparency && pt_mode != 3;
+        let (prog, l) = self.variant([
+            self.effect.mode() as u32,
+            pt as u32,
+            self.panel.is_some() as u32,
+            sharp as u32,
+            self.black_edge as u32,
+            (self.backlight > 0.5) as u32,
+            (self.shadow[2] > 0.5) as u32 | (pt_mode.min(7)) << 1,
+        ]);
         unsafe {
-            gl::UseProgram(self.prog);
-            gl::Uniform4f(self.u_rect, x, y, w, h);
-            gl::Uniform4f(self.u_uv, src[0], src[1], src[2], src[3]);
-            gl::Uniform1f(self.u_bright, bright);
-            gl::Uniform1f(self.u_mode, self.effect.mode());
-            gl::Uniform1f(self.u_paper_size, self.paper_size);
-            gl::Uniform2f(self.u_fbo, self.fbo_scale[0], self.fbo_scale[1]);
-            gl::Uniform2f(self.u_origin, self.origin[0], self.origin[1]);
+            gl::UseProgram(prog);
+            gl::Uniform2f(crate::gl::uniform_location(prog, "u_src"), self.canvas.0 as f32, self.canvas.1 as f32);
+            gl::Uniform4f(loc(&l, "u_rect"), x, y, w, h);
+            gl::Uniform4f(loc(&l, "u_uv"), src[0], src[1], src[2], src[3]);
+            gl::Uniform1f(loc(&l, "u_bright"), bright);
+            gl::Uniform1f(loc(&l, "u_mode"), self.effect.mode());
+            gl::Uniform1f(loc(&l, "u_paper_size"), self.paper_size);
+            gl::Uniform2f(loc(&l, "u_fbo"), self.fbo_scale[0], self.fbo_scale[1]);
+            gl::Uniform2f(loc(&l, "u_origin"), self.origin[0], self.origin[1]);
             let bg = self.panel.unwrap_or(self.background);
-            gl::Uniform3f(self.u_bg, bg[0], bg[1], bg[2]);
-            gl::Uniform1f(self.u_picture_dim, self.picture_dim);
+            gl::Uniform3f(loc(&l, "u_bg"), bg[0], bg[1], bg[2]);
+            gl::Uniform1f(loc(&l, "u_picture_dim"), self.picture_dim);
             gl::Uniform3f(
-                self.u_shadow,
+                loc(&l, "u_shadow"),
                 self.shadow[0],
                 self.shadow[1],
                 self.shadow[2],
             );
-            gl::Uniform3f(self.u_tint, self.tint[0], self.tint[1], self.tint[2]);
-            gl::Uniform1f(self.u_saturation, self.saturation);
-            gl::Uniform1f(self.u_pale_opacity, self.pale_opacity);
+            gl::Uniform3f(loc(&l, "u_tint"), self.tint[0], self.tint[1], self.tint[2]);
+            gl::Uniform1f(loc(&l, "u_saturation"), self.saturation);
+            gl::Uniform1f(loc(&l, "u_pale_opacity"), self.pale_opacity);
             gl::Uniform1f(
-                self.u_panel_fixed,
+                loc(&l, "u_panel_fixed"),
                 if self.panel.is_some() { 1.0 } else { 0.0 },
             );
-            gl::Uniform1f(self.u_black_edge, if self.black_edge { 1.0 } else { 0.0 });
-            gl::Uniform1f(self.u_sharp, if self.sharp_pixels { 1.0 } else { 0.0 });
+            gl::Uniform1f(loc(&l, "u_black_edge"), if self.black_edge { 1.0 } else { 0.0 });
+            gl::Uniform1f(loc(&l, "u_sharp"), sharp);
             gl::Uniform3f(
-                self.u_lcd_mix,
+                loc(&l, "u_lcd_mix"),
                 self.lcd_mix[0],
                 self.lcd_mix[1],
                 self.lcd_mix[2],
             );
-            gl::Uniform1f(self.u_grid_opacity, self.grid_opacity);
-            gl::Uniform1f(
-                self.u_pixel_transparency,
-                if self.pixel_transparency { 1.0 } else { 0.0 },
-            );
+            gl::Uniform1f(loc(&l, "u_grid_opacity"), self.grid_opacity);
+            gl::Uniform1f(loc(&l, "u_pixel_transparency"), pt as u8 as f32);
+            gl::Uniform1f(loc(&l, "u_pt_mode"), pt_mode as f32);
             gl::Uniform2f(
-                self.u_tv,
+                loc(&l, "u_tv"),
                 self.tv_lines.0 as u8 as f32,
                 self.tv_lines.1 as u8 as f32,
             );
-            gl::Uniform1f(self.u_backlight, self.backlight);
+            gl::Uniform1f(loc(&l, "u_backlight"), self.backlight);
             let m = self.tv_colors;
             // Column by column, as GL takes a matrix.
             let cols = [
                 m[0][0], m[1][0], m[2][0], m[0][1], m[1][1], m[2][1], m[0][2], m[1][2], m[2][2],
             ];
-            gl::UniformMatrix3fv(self.u_tv_colors, 1, gl::FALSE, cols.as_ptr());
+            gl::UniformMatrix3fv(loc(&l, "u_tv_colors"), 1, gl::FALSE, cols.as_ptr());
             gl::Uniform2f(
-                self.u_lcd_overlay_size,
+                loc(&l, "u_lcd_overlay_size"),
                 self.lcd_overlay_size[0],
                 self.lcd_overlay_size[1],
             );
             gl::Uniform4f(
-                self.u_pic,
+                loc(&l, "u_pic"),
                 self.pic[0],
                 self.pic[1],
                 self.pic[2],
@@ -628,8 +713,10 @@ impl GamePass {
             gl::BindTexture(gl::TEXTURE_2D, self.lcd_overlay);
             // A state's photo blurs itself; the live game its smooth copy.
             gl::ActiveTexture(gl::TEXTURE3);
-            let soft = if tex == self.game { self.game_soft } else { tex };
+            let soft = if tex == self.game && PT_MODE.load(std::sync::atomic::Ordering::Relaxed) != 4 { self.game_soft } else { tex };
             gl::BindTexture(gl::TEXTURE_2D, soft);
+            gl::ActiveTexture(gl::TEXTURE5);
+            gl::BindTexture(gl::TEXTURE_2D, self.lin_table);
             gl::ActiveTexture(gl::TEXTURE0);
             gl::BindTexture(gl::TEXTURE_2D, tex);
         }
@@ -647,6 +734,10 @@ struct Shades {
     seen: Vec<(usize, [f32; 3])>,
     /// How many frames in a row have drawn two or more shades never seen.
     fresh: u32,
+    /// The palette last chosen, and frames left in which new shades are taken at once: the
+    /// player just switched, so the ground follows without a lag (Roy 19-nov).
+    palette: Option<String>,
+    switching: u32,
 }
 
 /// Frames in a row a new palette must hold before the old one's shades are let go: a fade
@@ -659,6 +750,17 @@ impl Shades {
         self.fresh = 0;
     }
 
+    /// The player chose `name`: for the next half second a new palette's shades replace the
+    /// old ones at once.
+    fn chosen(&mut self, name: Option<&str>) {
+        if self.palette.as_deref() != name {
+            if self.palette.is_some() {
+                self.switching = 30;
+            }
+            self.palette = name.map(str::to_string);
+        }
+    }
+
     fn top(&self) -> [f32; 3] {
         self.seen
             .iter()
@@ -668,6 +770,7 @@ impl Shades {
 
     /// The lightest shade of the palette, from this frame and the ones before it.
     fn lightest(&mut self, pixels: &[u8], pic: [f32; 4]) -> [f32; 3] {
+        self.switching = self.switching.saturating_sub(1);
         let drawn = frame_shades(pixels, pic);
         // A screen of one shade (a game going dark between scenes) says nothing about the
         // palette: the ground keeps the shades it had, it does not darken with the game.
@@ -686,7 +789,7 @@ impl Shades {
             // palette at once; a darker one has to hold first.
             let top = self.seen.iter().map(|s| luma(s.0)).fold(0.0, f32::max);
             let lighter = drawn.iter().any(|(k, _)| luma(*k) > top);
-            if !lighter && self.fresh < NEW_PALETTE_FRAMES {
+            if !lighter && self.fresh < NEW_PALETTE_FRAMES && self.switching == 0 {
                 return self.top();
             }
             self.seen.clear();
@@ -772,11 +875,19 @@ fn whole_scale(at: f32, len: f32, texels: f32, out: f32) -> (f32, f32) {
 impl Drop for GamePass {
     fn drop(&mut self) {
         unsafe {
-            gl::DeleteTextures(1, &self.game);
-            gl::DeleteTextures(1, &self.game_soft);
+            for (g, s) in self.ring {
+                gl::DeleteTextures(1, &g);
+                gl::DeleteTextures(1, &s);
+            }
             gl::DeleteTextures(1, &self.paper);
             gl::DeleteTextures(1, &self.lcd_overlay);
+            for v in self.variants.borrow().iter() {
+                if v.1 != self.prog {
+                    gl::DeleteProgram(v.1);
+                }
+            }
             gl::DeleteProgram(self.prog);
+            gl::DeleteTextures(1, &self.lin_table);
         }
     }
 }

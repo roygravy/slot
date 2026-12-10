@@ -96,37 +96,6 @@ fn the_led_is_written_once_per_change_not_once_per_tick() {
 }
 
 #[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn power_off_leaves_the_led_off_rather_than_lit_through_shutdown() {
-    let d = tmp_root_with_carts(&["Emerald"]);
-    let (mut a, charge, percent, led, _writes) = app_playing_with_led(d.path(), "Emerald");
-    charge.store(1, Ordering::Relaxed);
-    percent.store(50, Ordering::Relaxed);
-    a.tick_ms(2_000);
-    assert_ne!(
-        led.load(Ordering::Relaxed),
-        led_code(LedState::Off),
-        "the rig should start lit, or this test proves nothing"
-    );
-    a.apply(Action::PowerHold);
-    assert_ne!(
-        led.load(Ordering::Relaxed),
-        led_code(LedState::Off),
-        "the menu is a question, not a shutdown"
-    );
-
-    for _ in 0..PowerChoice::PowerOff.index() {
-        a.apply(Action::GbaDown(Btn::Down));
-    }
-    a.apply(Action::GbaDown(Btn::A));
-    assert_eq!(
-        led.load(Ordering::Relaxed),
-        led_code(LedState::Off),
-        "the LED was still reporting a running state after power_off"
-    );
-}
-
-#[test]
 fn a_doze_timeout_also_leaves_the_led_off_rather_than_lit_through_shutdown() {
     let d = tmp_root_with_carts(&["Emerald"]);
     let (mut a, charge, percent, led, _writes) = app_playing_with_led(d.path(), "Emerald");
@@ -160,28 +129,3 @@ fn the_slow_tick_actually_runs_the_power_off_policy_on_what_it_reads() {
     );
 }
 
-#[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn the_fast_tick_does_not_relight_the_case_through_a_shutdown() {
-    let d = tmp_root_with_carts(&["Emerald"]);
-    let (mut a, charge, percent, led, _writes) = app_playing_with_led(d.path(), "Emerald");
-    charge.store(1, Ordering::Relaxed);
-    percent.store(50, Ordering::Relaxed);
-    a.tick_ms(2_000);
-
-    a.apply(Action::PowerHold);
-    a.apply(Action::GbaDown(Btn::Down));
-    a.apply(Action::GbaDown(Btn::A));
-    assert_eq!(
-        led.load(Ordering::Relaxed),
-        led_code(LedState::Off),
-        "the choice darkens the case, or this test proves nothing"
-    );
-
-    a.tick_ms(3_000);
-    assert_eq!(
-        led.load(Ordering::Relaxed),
-        led_code(LedState::Off),
-        "the fast tick re-lit the case light on a device that is shutting down"
-    );
-}

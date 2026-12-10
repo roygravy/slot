@@ -116,68 +116,6 @@ fn alpha(face: &CartFace, x: u32, y: u32) -> u8 {
 }
 
 #[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn the_open_cart_starts_as_the_shelf_cart_and_lands_where_the_mockup_has_it() {
-    assert_eq!(
-        shelf_cart(Canvas::FRAMED),
-        Placed {
-            x: 180.0,
-            y: 134.0,
-            w: 360.0,
-            h: 212.0
-        }
-    );
-    assert_eq!(
-        board_at(Canvas::FRAMED, 0.0),
-        board_in(shelf_cart(Canvas::FRAMED))
-    );
-    assert_eq!(
-        board_at(Canvas::FRAMED, 0.0).x,
-        board_at(Canvas::FRAMED, 1.0).x,
-        "the board slid sideways while it opened"
-    );
-    assert_eq!(
-        board_at(Canvas::FRAMED, 1.0),
-        Placed {
-            x: 180.0,
-            y: 150.0,
-            w: CART_W as f32,
-            h: CART_H as f32,
-        }
-    );
-    assert_eq!(
-        board_at(Canvas::FRAMED, 1.7),
-        board_at(Canvas::FRAMED, 1.0),
-        "an overshoot kept growing"
-    );
-}
-
-#[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn the_lid_leaves_level_and_rests_turned() {
-    assert_eq!(
-        lid_at(Canvas::FRAMED, 0.0),
-        (shelf_cart(Canvas::FRAMED), 0.0)
-    );
-    let (rest, turn) = lid_at(Canvas::FRAMED, 1.0);
-    assert_eq!((rest.x, rest.w), (288.0, 144.0));
-    assert!(
-        (rest.h - 144.0 * CART_H as f32 / CART_W as f32).abs() < 1e-3,
-        "the lid is squashed on landing: {rest:?}"
-    );
-    assert!(
-        (rest.y + rest.h / 2.0 - 70.5).abs() < 1e-3,
-        "the lid moved: {rest:?}"
-    );
-    assert_eq!(turn, LID_TURN);
-    assert!(
-        (LID_TURN.to_degrees() + 5.0).abs() < 1e-4,
-        "{}",
-        LID_TURN.to_degrees()
-    );
-}
-
-#[test]
 fn the_beats_split_one_progress() {
     assert_eq!((slide_of(0.0), lift_of(0.0)), (0.0, 0.0));
     assert_eq!((slide_of(SLIDE_SHARE), lift_of(SLIDE_SHARE)), (1.0, 0.0));
@@ -255,14 +193,6 @@ fn the_lift_starts_where_the_slide_ends() {
     let (slid, _) = lid_at(Canvas::FRAMED, SLIDE_SHARE);
     let (next, _) = lid_at(Canvas::FRAMED, SLIDE_SHARE + 0.001);
     assert!((next.y - slid.y).abs() < 0.5 && (next.w - slid.w).abs() < 0.5);
-}
-
-#[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn board_units_land_on_the_panel_at_one_and_a_half_times() {
-    let board = board_at(Canvas::FRAMED, 1.0);
-    assert_eq!(on_board(board, 0.0, 0.0), (180.0, 150.0));
-    assert_eq!(on_board(board, 240.0, 135.0), (540.0, 362.0));
 }
 
 #[test]

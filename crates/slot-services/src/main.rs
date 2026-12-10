@@ -298,6 +298,7 @@ fn serve(root: &Path, run: &Path) -> std::io::Result<()> {
     let mut powered_down = false;
     let mut wps: Option<wifi::Wps> = None;
     let mut web: Option<web::Web> = None;
+    let mut web_try = Instant::now();
     unsafe {
         libc::signal(libc::SIGTERM, stop as *const () as libc::sighandler_t);
         libc::signal(libc::SIGINT, stop as *const () as libc::sighandler_t);
@@ -389,8 +390,8 @@ fn serve(root: &Path, run: &Path) -> std::io::Result<()> {
                             &mut stream,
                             0,
                             &format!(
-                                "home_enabled={} home_connected={} home_error={} link={} freq={:?} home_ssid={} home_state={} home_trying={} home_wrong={}",
-                                home.enabled, up, home.error, link.role, link.freq, ssid, state, hex(&home.trying), hex(&home.wrong_key)
+                                "home_enabled={} home_connected={} home_error={} link={} freq={:?} home_ssid={} home_state={} home_trying={} home_wrong={} web_active={}",
+                                home.enabled, up, home.error, link.role, link.freq, ssid, state, hex(&home.trying), hex(&home.wrong_key), web::active()
                             ),
                         );
                     }
@@ -425,7 +426,11 @@ fn serve(root: &Path, run: &Path) -> std::io::Result<()> {
                         respond(&mut stream, 0, "STOPPED");
                     }
                     ("web", "on") => {
-                        if web.as_ref().is_some_and(|w| w.owner != owner) {
+                        // The screen takes over the page that is already running.
+                        if let Some(w) = web.as_mut().filter(|w| w.ip_ok(home_lan_address(&home))) {
+                            w.owner = owner.into();
+                            w.unlock();
+                        } else {
                             web = None;
                         }
                         if web.is_none() {
@@ -444,7 +449,11 @@ fn serve(root: &Path, run: &Path) -> std::io::Result<()> {
                         }
                     }
                     ("web", "off") => {
-                        web = None;
+                        // With Wi-Fi connected the page stays up (same PIN); without it, it goes.
+                        match web.as_mut() {
+                            Some(w) if w.ip_ok(home_lan_address(&home)) => w.owner = web::AUTO.into(),
+                            _ => web = None,
+                        }
                         respond(&mut stream, 0, "STOPPED");
                     }
                     ("service", "stop") => {
@@ -494,12 +503,15 @@ fn serve(root: &Path, run: &Path) -> std::io::Result<()> {
                         powered_down = false;
                     }
                     ("bt", "on" | "off") => {
-                        bt.enable(action == "on");
-                        respond(
-                            &mut stream,
-                            if bt.error.is_empty() { 0 } else { 1 },
-                            if bt.error.is_empty() { "ACCEPTED" } else { bt.error },
-                        );
+                        // The radio takes seconds: it answers from its own thread, the loop goes on.
+                        let mut reply = stream;
+                        bt.enable(action == "on", move |error| {
+                            respond(
+                                &mut reply,
+                                if error.is_empty() { 0 } else { 1 },
+                                if error.is_empty() { "ACCEPTED" } else { error },
+                            );
+                        });
                     }
                     ("bt", "status") => respond(&mut stream, 0, &bt.status()),
                     ("bt", "scan") => match bt.scan() {
@@ -535,9 +547,20 @@ fn serve(root: &Path, run: &Path) -> std::io::Result<()> {
             if let Some(w) = &mut wps {
                 w.tick(&mut home, root);
             }
-            // The page lives as long as the screen that shows its PIN.
-            if web.as_ref().is_some_and(|w| !system::alive(&w.owner)) {
+            // The Manager is up as soon as Wi-Fi is connected and goes with the connection.
+            // A screen that closes without saying so hands its page back.
+            let lan = home_lan_address(&home);
+            if web.as_ref().is_some_and(|w| !w.ip_ok(lan)) {
                 web = None;
+            }
+            if let Some(w) = web.as_mut().filter(|w| w.owner != web::AUTO && !system::alive(&w.owner)) {
+                w.owner = web::AUTO.into();
+            }
+            if web.is_none() && now >= web_try {
+                if let Some(ip) = lan {
+                    web = web::Web::start(root, web::AUTO, ip).ok();
+                    web_try = now + Duration::from_secs(5);
+                }
             }
             let mut ours = home.interface.pids();
             ours.extend(link.interface.pids());

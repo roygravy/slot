@@ -24,50 +24,6 @@ fn a_cart_gpsp_cannot_link_says_there_is_no_link() {
 }
 
 #[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn the_banner_says_what_happened_and_never_what_is_on_screen() {
-    let all = Toast::all();
-    assert_eq!(
-        all[..19],
-        [
-            Toast::StateSaved,
-            Toast::StateLoaded,
-            Toast::NeedsGpsp,
-            Toast::NoLink,
-            Toast::LinkEnded,
-            Toast::PeerEnded,
-            Toast::BiosMismatch,
-            Toast::ShaderOff,
-            Toast::ShaderLcd3x,
-            Toast::ShaderGrid,
-            Toast::ShaderGbaLcd,
-            Toast::ShaderDot,
-            Toast::ShaderSimpletex,
-            Toast::CardUnwritable,
-            Toast::ScreenshotSaved,
-            Toast::GameReset,
-            Toast::ShaderGbcLcd,
-            Toast::EffectsOn,
-            Toast::EffectsOff,
-        ],
-        "a banner was added or dropped: every face is uploaded by its place in this list"
-    );
-    assert_eq!(
-        all[19..],
-        GbPalette::all().map(Toast::Palette).collect::<Vec<_>>()[..],
-        "the palette banners do not follow the fixed ones in palette order"
-    );
-    for (i, t) in all.iter().enumerate() {
-        assert_eq!(t.index(), i, "{t:?} does not answer to its own place");
-        let f = toast_face(*t);
-        assert!(
-            f.rgba.chunks(4).any(|p| p[3] > 0),
-            "{t:?} rastered to a blank banner"
-        );
-    }
-}
-
-#[test]
 fn no_toast_is_shrunk_to_fit_its_box() {
     let rows = |t: Toast| {
         let f = toast_face(t);

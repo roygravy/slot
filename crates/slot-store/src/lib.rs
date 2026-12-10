@@ -41,10 +41,10 @@ pub use core::{
 };
 pub use gb_palette::GbPalette;
 pub use gba::{header_clean, header_code, header_title, header_title_code, cached_code as gba_cached_code};
-pub use platform::{Platform, TV_CANVAS};
+pub use platform::{Platform, PSX_CANVAS, TV_CANVAS};
 pub use rename::{move_game, tidy_game_names};
 pub use ring::{StateEntry, StateRing, RING_MAX};
-pub use scan::{initial, is_hidden, listing, scan, sort_key, Cart, StoreError, SGB_STEM};
+pub use scan::{initial, disc_number, is_hidden, listing, scan, sibling_discs, sort_key, Cart, StoreError, SGB_STEM};
 pub use slot_state::{
     read_slot_state, write_slot_state, Appearance, BezelPick, FavoriteMark, NesColors, Recent, Shader, SlotState, TvCable,
     WallpaperPick, WallpaperTint, AUTO_SLEEP_DEFAULT_SECS, AUTO_SLEEP_OPTIONS_SECS, DEEP_SLEEP_DEFAULT_MINS, DEEP_SLEEP_OPTIONS_MINS, BLUE_LIGHT_MAX,

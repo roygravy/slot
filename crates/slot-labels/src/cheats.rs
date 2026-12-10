@@ -18,6 +18,7 @@ pub fn folder(platform: Platform) -> &'static str {
         Platform::Gba => "Nintendo - Game Boy Advance",
         Platform::Nes => "Nintendo - Nintendo Entertainment System",
         Platform::Snes => "Nintendo - Super Nintendo Entertainment System",
+        Platform::Psx => "Sony - PlayStation",
     }
 }
 

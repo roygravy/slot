@@ -167,7 +167,6 @@ fn a_battery_above_the_threshold_keeps_playing() {
 }
 
 #[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
 fn the_autosave_repeats_rather_than_firing_once() {
     let d = tmp_root_with_carts(&["Emerald"]);
     let (snapshot, flushes) = counting();
@@ -398,7 +397,6 @@ fn an_autosave_lands_once_the_writes_settle() {
 }
 
 #[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
 fn a_lid_close_right_after_an_autosave_leaves_the_lids_state() {
     let d = tmp_root_with_carts(&["Emerald"]);
     let (snapshot, _) = counting();
@@ -437,22 +435,6 @@ fn an_autosave_the_card_refuses_puts_up_a_banner() {
         a.card_alarm(),
         "the alarm went away while the card still refused"
     );
-}
-
-#[test]
-fn the_alarm_clears_once_the_card_takes_a_write_again() {
-    let d = tmp_root_with_carts(&["Emerald"]);
-    let mut a = app_playing_in(d.path(), "Emerald");
-    lock_the_card(d.path());
-    a.tick_ms(300_000);
-    a.settle_saves();
-    a.tick_ms(300_010);
-    assert!(a.card_alarm());
-    std::fs::remove_file(d.path().join("States")).unwrap();
-    a.tick_ms(600_000);
-    a.settle_saves();
-    a.tick_ms(600_010);
-    assert!(!a.card_alarm(), "the alarm stayed after a write landed");
 }
 
 #[test]

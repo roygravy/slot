@@ -9,6 +9,7 @@ vars:
   GAMBATTE_COMMIT: d9d6cd06382d1ced30de34d56d3609452323dab1
   FCEUMM_COMMIT: ac0d00a7fc01166f84c7bac01d1084ebfd2b865e
   SNES9X_COMMIT: fae2fea08f74180759ef540ee94259213f503480
+  PCSX_REARMED_COMMIT: 69dbebafa1bd71e873a054c1751636907044f0fe
   SLOT_IN_PROCESS: >-
     --test bios --test core --test core_options --test e2e --test emu --test gb_palette_recolour --test gpsp
     --test link_ui --test mgba_gb_link --test mgba_link --test render_colour_correction
@@ -440,6 +441,42 @@ tasks:
       - rm -f vendor/snes9x_libretro.so vendor/snes9x_libretro.so.meta vendor/snes9x-src.tar.gz vendor/snes9x-src.sha
       - task: core:snes9x
 
+  core:pcsx_rearmed:
+    desc: >-
+      Build the pinned aarch64 PCSX ReARMed core from its source archive (PCSX ReARMed's own licence:
+      free, non-commercial), which ships in the SD2 bundle beside the core
+    status:
+      - test -f vendor/pcsx_rearmed_libretro.so
+      - test -f vendor/pcsx_rearmed-src.tar.gz
+      - test -f vendor/pcsx_rearmed-COPYING.txt
+      - test "$(cat vendor/pcsx_rearmed-src.sha 2>/dev/null)" = "{{.PCSX_REARMED_COMMIT}}"
+      - test "$(cat vendor/pcsx_rearmed_libretro.so.meta 2>/dev/null)" = "$(sh cores/pcsx_rearmed/build.sh stamp {{.PCSX_REARMED_COMMIT}})"
+    cmds:
+      - |
+        set -euo pipefail
+        mkdir -p vendor
+        rm -f vendor/pcsx_rearmed_libretro.so vendor/pcsx_rearmed_libretro.so.meta \
+              vendor/pcsx_rearmed-src.tar.gz vendor/pcsx_rearmed-src.sha
+        curl -fsSL -o vendor/pcsx_rearmed-src.tar.gz \
+          "https://github.com/libretro/pcsx_rearmed/archive/{{.PCSX_REARMED_COMMIT}}.tar.gz"
+        tar -tzf vendor/pcsx_rearmed-src.tar.gz | grep "^pcsx_rearmed-{{.PCSX_REARMED_COMMIT}}/Makefile.libretro$" > /dev/null
+        tar -tzf vendor/pcsx_rearmed-src.tar.gz | grep "^pcsx_rearmed-{{.PCSX_REARMED_COMMIT}}/COPYING$" > /dev/null
+      - task: device:sh
+        vars:
+          CMD: >-
+            sh cores/pcsx_rearmed/build.sh build {{.PCSX_REARMED_COMMIT}} vendor/pcsx_rearmed-src.tar.gz
+            target-device/pcsx_rearmed vendor/pcsx_rearmed_libretro.so unix
+      - file vendor/pcsx_rearmed_libretro.so | grep -q aarch64
+      - echo "{{.PCSX_REARMED_COMMIT}}" > vendor/pcsx_rearmed-src.sha
+      - tar -xOzf vendor/pcsx_rearmed-src.tar.gz "pcsx_rearmed-{{.PCSX_REARMED_COMMIT}}/COPYING" > vendor/pcsx_rearmed-COPYING.txt
+      - 'echo "built vendor/pcsx_rearmed_libretro.so from vendor/pcsx_rearmed-src.tar.gz @ {{.PCSX_REARMED_COMMIT}}"'
+
+  core:pcsx_rearmed:update:
+    desc: Refetch PCSX ReARMed's pinned source archive and rebuild the core
+    cmds:
+      - rm -f vendor/pcsx_rearmed_libretro.so vendor/pcsx_rearmed_libretro.so.meta vendor/pcsx_rearmed-src.tar.gz vendor/pcsx_rearmed-src.sha
+      - task: core:pcsx_rearmed
+
   device:sh:
     desc: Run CMD on the box the device build wants, fetching one if this is not it
     internal: true
@@ -490,7 +527,7 @@ tasks:
 
   dist:device:
     desc: Build the SD2 tree for an H700 device, OUT defaults to ./dist-device
-    deps: ["core:device", "core:gpsp", "core:gambatte", "core:fceumm", "core:snes9x", "build:device"]
+    deps: ["core:device", "core:gpsp", "core:gambatte", "core:fceumm", "core:snes9x", "core:pcsx_rearmed", "build:device"]
     vars:
       OUT: '{{.OUT | default "dist-device"}}'
     cmds:
@@ -511,11 +548,13 @@ tasks:
       - file vendor/gambatte_libretro.so | grep -q aarch64
       - file vendor/fceumm_libretro.so | grep -q aarch64
       - file vendor/snes9x_libretro.so | grep -q aarch64
+      - file vendor/pcsx_rearmed_libretro.so | grep -q aarch64
       - cp vendor/mgba_libretro.so {{.OUT}}/System/
       - cp vendor/gpsp_libretro.so {{.OUT}}/System/
       - cp vendor/gambatte_libretro.so {{.OUT}}/System/
       - cp vendor/fceumm_libretro.so {{.OUT}}/System/
       - cp vendor/snes9x_libretro.so {{.OUT}}/System/
+      - cp vendor/pcsx_rearmed_libretro.so {{.OUT}}/System/
       - cp -r licenses {{.OUT}}/System/licenses
       - cp -r vendor/slot-net/licenses/. {{.OUT}}/System/licenses/
       - cp vendor/slot-net/versions.txt {{.OUT}}/System/licenses/slot-net.meta
@@ -545,7 +584,7 @@ tasks:
         done
       - |
         set -euo pipefail
-        for core in fceumm:GPL-2.0 snes9x:LICENSE; do
+        for core in fceumm:GPL-2.0 snes9x:LICENSE pcsx_rearmed:COPYING; do
           name="${core%%:*}" lic="${core#*:}"
           sha="$(cat vendor/${name}-src.sha)"
           cp "vendor/${name}-src.tar.gz" "{{.OUT}}/System/licenses/${name}-${sha}.tar.gz"
@@ -556,7 +595,7 @@ tasks:
 
   deploy:device:
     desc: Build and push onto a device over adb, then restart it. SD defaults to /mnt/sdcard
-    deps: ["core:device", "core:gpsp", "core:gambatte", "core:fceumm", "core:snes9x", "build:device"]
+    deps: ["core:device", "core:gpsp", "core:gambatte", "core:fceumm", "core:snes9x", "core:pcsx_rearmed", "build:device"]
     vars:
       SD: '{{.SD | default "/mnt/sdcard"}}'
     cmds:
@@ -566,6 +605,7 @@ tasks:
       - file vendor/gambatte_libretro.so | grep -q aarch64
       - file vendor/fceumm_libretro.so | grep -q aarch64
       - file vendor/snes9x_libretro.so | grep -q aarch64
+      - file vendor/pcsx_rearmed_libretro.so | grep -q aarch64
       - adb push target-device/device/slot '{{.SD}}/System/slot'
       - adb push target-device/device/slot-services '{{.SD}}/System/slot-services'
       - adb push network/wifi.toml.example '{{.SD}}/Config/'
@@ -577,6 +617,7 @@ tasks:
       - adb push vendor/gambatte_libretro.so '{{.SD}}/System/gambatte_libretro.so'
       - adb push vendor/fceumm_libretro.so '{{.SD}}/System/fceumm_libretro.so'
       - adb push vendor/snes9x_libretro.so '{{.SD}}/System/snes9x_libretro.so'
+      - adb push vendor/pcsx_rearmed_libretro.so '{{.SD}}/System/pcsx_rearmed_libretro.so'
       - adb push licenses '{{.SD}}/System/'
       - adb push vendor/slot-net/licenses/. '{{.SD}}/System/licenses/'
       - |
@@ -605,7 +646,7 @@ tasks:
         done
       - |
         set -euo pipefail
-        for core in fceumm:GPL-2.0 snes9x:LICENSE; do
+        for core in fceumm:GPL-2.0 snes9x:LICENSE pcsx_rearmed:COPYING; do
           name="${core%%:*}" lic="${core#*:}"
           sha="$(cat vendor/${name}-src.sha)"
           adb push "vendor/${name}-src.tar.gz" "{{.SD}}/System/licenses/${name}-${sha}.tar.gz"

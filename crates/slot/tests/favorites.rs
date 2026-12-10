@@ -58,26 +58,6 @@ fn names(a: &mut App) -> Vec<&'static str> {
 }
 
 #[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn y_on_the_shelf_stars_the_cart_and_saves_it_without_a_banner() {
-    let d = card();
-    let mut a = boot_with(d.path(), SlotState::default());
-    assert!(matches!(a.phase(), Phase::Shelf), "{:?}", a.phase());
-    let stem = a.selected_stem().unwrap().to_string();
-    press(&mut a, Btn::Y);
-    assert_eq!(
-        read_slot_state(d.path()).favorites,
-        [favorite(Platform::Gba, &stem)]
-    );
-    assert_eq!(a.toast(), None);
-    assert_eq!(
-        a.selected_stem(),
-        Some(stem.as_str()),
-        "starring moved the shelf"
-    );
-}
-
-#[test]
 fn the_favorites_shelf_only_shows_once_something_is_starred() {
     let d = card();
     let mut a = boot_with(d.path(), SlotState::default());

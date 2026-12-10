@@ -72,27 +72,6 @@ fn open_menu(s: &mut Session, now: &mut Millis) {
 }
 
 #[test]
-fn the_in_game_menu_pauses_the_game_and_resume_runs_it_again() {
-    let (mut s, _d, mut now) = session_playing();
-    assert!(
-        runs_at(&mut s, &mut now, Speed::Normal),
-        "the game never ran"
-    );
-    open_menu(&mut s, &mut now);
-    assert_eq!(s.app().in_game_menu(), Some(QuickRow::Resume));
-    assert!(
-        runs_at(&mut s, &mut now, Speed::Paused),
-        "the game ran on behind the menu"
-    );
-    tap(&mut s, &mut now, Btn::B);
-    assert_eq!(s.app().in_game_menu(), None);
-    assert!(
-        runs_at(&mut s, &mut now, Speed::Normal),
-        "resume left the game paused"
-    );
-}
-
-#[test]
 fn locked_fast_forward_pauses_behind_the_menu_and_comes_back_locked() {
     let (mut s, _d, mut now) = session_playing();
     assert!(

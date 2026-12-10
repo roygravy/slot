@@ -113,6 +113,10 @@ pub struct SlotChrome<'a> {
     /// The cart's drop shadow on the shelf (`drop_shadow_face`): an NES or SNES cart keeps it
     /// while it hangs over the console, until it sinks into the mouth (Roy 2026-11-12, sh7).
     pub drop: Option<TexId>,
+    /// The PlayStation's band: the body and lid atlases (`bitmaps::ps_atlas`).
+    pub ps: Option<[TexId; 2]>,
+    /// The band is drawn from the atlas at rest too: a colour other than the Original grey.
+    pub ps_rest: bool,
 }
 
 /// The original Game Boy's power switch: one piece of plastic, a knob on the console's top and
@@ -446,7 +450,33 @@ impl SlotChrome<'_> {
             out.push(Draw::Game);
         }
 
-        draw_slot_back(canvas, self.slot, slot_alpha, out);
+        let mould = crate::cart::mould_of(self.cart);
+        // The PlayStation's lid, in degrees, and the click that presses its band down.
+        let ps = match (self.ps, mould) {
+            (Some(ps), Mould::Disc) => {
+                let (sw, sh) = seated_box(mould);
+                tv_pose(mould, seat, self.ejecting, canvas.w / 2.0, (sw as f32, sh as f32))
+                    .map(|p| (ps, p.lid.unwrap_or(0.0), p.dy))
+            }
+            _ => None,
+        };
+        PS_HOP.store(ps.map_or(0.0, |p| p.2).to_bits(), std::sync::atomic::Ordering::Relaxed);
+        match ps {
+            Some((atlas, deg, dy)) if deg > 0.0 || dy != 0.0 || self.ps_rest => {
+                if deg > 0.0 || dy != 0.0 {
+                    // the PlayStation's middle block lies lower: no shadow of its top edge over the notch
+                    draw_console_shadow_gap(canvas, slot_alpha, Some(PS_NOTCH), out);
+                }
+                draw_ps_tiles(canvas, atlas[0], deg, dy, slot_alpha, true, out);
+            }
+            _ if self.ps_rest && self.ps.is_some() => {
+                // at rest: the colour's own band, its closed tile
+                if let Some(atlas) = self.ps {
+                    draw_ps_tiles(canvas, atlas[0], 0.0, 0.0, slot_alpha, true, out);
+                }
+            }
+            _ => draw_slot_back(canvas, self.slot, slot_alpha, out),
+        }
         if let Some(power) = self.power.filter(|p| !p.clear) {
             draw_power_hole(canvas, power, slot_alpha, out);
         }
@@ -464,7 +494,6 @@ impl SlotChrome<'_> {
             draw_power_tab_in(canvas, power, front_alpha, out);
         }
 
-        let mould = crate::cart::mould_of(self.cart);
         let (cw, ch) = cart_box(mould);
         let (cw, ch) = (cw as f32, ch as f32);
 
@@ -557,7 +586,7 @@ impl SlotChrome<'_> {
         }
         let tv = matches!(
             mould,
-            Mould::Nes | Mould::SnesNtsc | Mould::SnesPal | Mould::SgbNtsc | Mould::SgbPal
+            Mould::Nes | Mould::SnesNtsc | Mould::SnesPal | Mould::SgbNtsc | Mould::SgbPal | Mould::Disc
         );
         if let (Some(tex), true) = (self.drop, tv) {
             // Gone as the cart's foot goes down into the mouth.
@@ -648,6 +677,11 @@ impl SlotChrome<'_> {
         if let (Some(theta), Some(tex)) = (lid, self.lid) {
             draw_lid(canvas, tex, theta, self.light, front_alpha, out);
         }
+        if let Some((atlas, deg, dy)) = ps {
+            if deg > 0.0 {
+                draw_ps_tiles(canvas, atlas[1], deg, dy, front_alpha, false, out);
+            }
+        }
 
         if self.over && chrome < 1.0 && self.slot.is_none() {
             front_bands(canvas, |x, y, w, h, _| {
@@ -732,6 +766,73 @@ pub fn set_sgb_band(on: bool) {
     SGB_TALL.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+thread_local! {
+    static PS_SHADOW: std::cell::Cell<Option<TexId>> = const { std::cell::Cell::new(None) };
+}
+
+/// The PlayStation band's shadow on the ground, made once by `ps_shadow_face`.
+pub fn set_ps_shadow(tex: TexId) {
+    PS_SHADOW.with(|c| c.set(Some(tex)));
+}
+
+/// The PlayStation band's shadow on the ground as one picture, `SLOT_W` wide: the same soft
+/// falloff as the other consoles' shadow, but round the band's real outline: over the wings,
+/// round their rounded inner corners and down their sides into the notch, and over the lowered
+/// middle block (Roy). Black, its strength in the alpha.
+pub fn ps_shadow_face() -> (u32, u32, Vec<u8>) {
+    let w = crate::bitmaps::SLOT_W as usize;
+    let h = (CONSOLE_SHADOW + PS_NOTCH_DEPTH) as usize;
+    let top = CONSOLE_SHADOW; // the wings' top edge, rows from the picture's top
+    let (a, b) = (PS_NOTCH.0 + 1.0, PS_NOTCH.1 - 1.0); // the notch: first and past-last column
+    let rc = PS_WING_CORNER;
+    // How dark the shadow is `d` px from the housing: the stack of rects `draw_console_shadow`
+    // lays, composited.
+    const STEPS: usize = 8;
+    let step = CONSOLE_SHADOW / STEPS as f32;
+    let fall = |d: f32| -> f32 {
+        let mut clear = 1.0;
+        for k in 0..STEPS {
+            let t = (k as f32 + 1.0) / STEPS as f32;
+            let ak = CONSOLE_SHADOW_ALPHA * t * t / STEPS as f32 * 2.2;
+            // rect k reaches CONSOLE_SHADOW - k*step above the housing, soft over 1 px
+            let cover = (CONSOLE_SHADOW - k as f32 * step - d).clamp(0.0, 1.0);
+            clear *= 1.0 - ak * cover;
+        }
+        1.0 - clear
+    };
+    // distance from (x, y) to a wing reaching from `edge` outwards (dir -1 left, +1 right),
+    // its top at `top`, its inner top corner rounded by `rc`
+    let wing = |x: f32, y: f32, edge: f32, dir: f32| -> f32 {
+        let dx = (x - edge) * dir; // >= 0: inside the wing's columns
+        let cy = top + rc; // the corner circle's centre is (rc, cy) in (dx, y)
+        if dx < rc && y < cy {
+            ((dx - rc).powi(2) + (y - cy).powi(2)).sqrt() - rc
+        } else if dx >= 0.0 {
+            top - y // flat top (inside: negative, clamped below)
+        } else {
+            -dx // flat side
+        }
+        .max(0.0)
+    };
+    let mut rgba = vec![0u8; w * h * 4];
+    for r in 0..h {
+        for x in 0..w {
+            let (px, py) = (x as f32 + 0.5, r as f32 + 0.5);
+            let mid = h as f32 - py;
+            let d = mid.min(wing(px, py, a, -1.0)).min(wing(px, py, b, 1.0));
+            rgba[(r * w + x) * 4 + 3] = (fall(d) * 255.0).round() as u8;
+        }
+    }
+    (w as u32, h as u32, rgba)
+}
+
+static PS_BAND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the band being drawn is the PlayStation's: its notch gets no shadow from the band's top edge.
+pub fn set_ps_band(on: bool) {
+    PS_BAND.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub(crate) fn rise() -> f32 {
     match SGB_TALL.load(std::sync::atomic::Ordering::Relaxed) {
         true => SGB_RISE,
@@ -759,6 +860,14 @@ const CONSOLE_SHADOW_ALPHA: f32 = 0.18;
 /// and an eject sets it down.
 static REST_POSE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// How far the PlayStation's lid click presses its band down this frame, in px: the clock and
+/// the battery sit on the band and go with it.
+static PS_HOP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub fn ps_hop() -> f32 {
+    f32::from_bits(PS_HOP.load(std::sync::atomic::Ordering::Relaxed))
+}
+
 pub fn set_rest_pose(lift: f32, turn: f32) {
     let bits = (u64::from(lift.to_bits()) << 32) | u64::from(turn.to_bits());
     REST_POSE.store(bits, std::sync::atomic::Ordering::Relaxed);
@@ -781,10 +890,46 @@ pub fn set_light_ground(light: bool) {
     LIGHT_GROUND.store(light, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// The PlayStation band's notch between its wings, in the 720 px strip (the lowered middle block).
+const PS_NOTCH: (f32, f32) = (187.0, 530.0);
+/// How much lower the middle block's top edge lies than the wings' (4 mm of 270 on 720 px).
+const PS_NOTCH_DEPTH: f32 = 11.0;
+/// The wings' rounded inner top corners (2.5 mm, ps_slot.py).
+const PS_WING_CORNER: f32 = 2.5 * 720.0 / 270.0;
+
 fn draw_console_shadow(canvas: Canvas, alpha: f32, out: &mut Vec<Draw>) {
+    draw_console_shadow_gap(canvas, alpha, None, out);
+}
+
+fn draw_console_shadow_gap(canvas: Canvas, alpha: f32, gap: Option<(f32, f32)>, out: &mut Vec<Draw>) {
     let alpha = match LIGHT_GROUND.load(std::sync::atomic::Ordering::Relaxed) {
         true => alpha * 0.55,
         false => alpha,
+    };
+    if let (Some(_), Some(tex)) = (gap, PS_SHADOW.with(|c| c.get())) {
+        let sw = crate::bitmaps::SLOT_W as f32;
+        let w = canvas.w.min(sw);
+        out.push(Draw::Part {
+            x: canvas.centred(w),
+            y: BAND_Y - rise() - CONSOLE_SHADOW,
+            w,
+            h: CONSOLE_SHADOW + PS_NOTCH_DEPTH,
+            tex,
+            alpha,
+            uv: [(sw - w) / 2.0 / sw, 0.0, w / sw, 1.0],
+        });
+        return;
+    }
+    // (x0, x1, drop): the notch's piece lies lower, on the lowered middle block's top edge
+    let spans: Vec<(f32, f32, f32)> = match gap {
+        None => vec![(0.0, canvas.w, 0.0)],
+        Some((g0, g1)) => {
+            let sw = crate::bitmaps::SLOT_W as f32;
+            let w = canvas.w.min(sw);
+            let off = canvas.centred(w) - (sw - w) / 2.0;
+            let (a, b) = ((off + g0).clamp(0.0, canvas.w), (off + g1).clamp(0.0, canvas.w));
+            vec![(0.0, a, 0.0), (a, b, PS_NOTCH_DEPTH), (b, canvas.w, 0.0)]
+        }
     };
     const STEPS: usize = 8;
     let step = CONSOLE_SHADOW / STEPS as f32;
@@ -792,13 +937,15 @@ fn draw_console_shadow(canvas: Canvas, alpha: f32, out: &mut Vec<Draw>) {
         // Darkest against the housing, easing out to nothing.
         let t = (k as f32 + 1.0) / STEPS as f32;
         let a = CONSOLE_SHADOW_ALPHA * t * t / STEPS as f32 * 2.2;
-        out.push(Draw::Rect {
-            x: 0.0,
-            y: BAND_Y - rise() - CONSOLE_SHADOW + k as f32 * step,
-            w: canvas.w,
-            h: CONSOLE_SHADOW - k as f32 * step,
-            colour: [0.0, 0.0, 0.0, a * alpha],
-        });
+        for &(x0, x1, drop) in spans.iter().filter(|s| s.1 > s.0) {
+            out.push(Draw::Rect {
+                x: x0,
+                y: BAND_Y - rise() - CONSOLE_SHADOW + k as f32 * step + drop,
+                w: x1 - x0,
+                h: CONSOLE_SHADOW - k as f32 * step,
+                colour: [0.0, 0.0, 0.0, a * alpha],
+            });
+        }
     }
 }
 
@@ -855,7 +1002,10 @@ fn draw_slot_back(canvas: Canvas, slot: Option<(TexId, TexId)>, alpha: f32, out:
     if let Some((back, _)) = slot {
         // The Super Game Boy stands alone, no console around it to cast the shadow.
         match rise() == 0.0 {
-            true => draw_console_shadow(canvas, alpha, out),
+            true => match PS_BAND.load(std::sync::atomic::Ordering::Relaxed) {
+                true => draw_console_shadow_gap(canvas, alpha, Some(PS_NOTCH), out),
+                false => draw_console_shadow(canvas, alpha, out),
+            },
             // It still sits a little in the wallpaper: a soft shadow round its own outline
             // (Roy 2026-11-12, sh7).
             false => draw_sgb_shadow(canvas, back, alpha, out),
@@ -952,7 +1102,7 @@ fn shadowed(tex: TexId, x: f32, y: f32, w: f32, h: f32, ink: [f32; 4], alpha: f3
     // The shadow is a dozen stacked layers, so at half alpha it still looks nearly whole while
     // the words are half gone. Cubed, it fades out ahead of the words and comes in after
     // them: never a shadow without its text (Roy 2026-11-13). At full alpha nothing changes.
-    shadow_table(&SHELF_SHADOW, tex, x, y, w, h, ink, alpha.clamp(0.0, 1.0).powi(3), true, out);
+    shadow_table(&SHELF_SHADOW, tex, x, y, w, h, ink, alpha.clamp(0.0, 1.0).powi(3) * SHELF_SHADOW_STRENGTH, true, out);
     out.push(Draw::Tint {
         x,
         y,
@@ -1128,14 +1278,13 @@ const SHADOW: [(f32, f32, f32); 13] = [
     (0.0, 1.0, 0.45),
 ];
 
+/// How much of that shadow shows: Roy found it too dark (21-nov, v1.3.3).
+const SHELF_SHADOW_STRENGTH: f32 = 0.6;
+
 /// The shelf names' shadow: wider and softer than the menus', a ring of three steps out to
 /// four pixels round a dense core, so the words hold up over the bright deck spotlight (Roy
 /// 2026-11-21). (dx, dy, opacity), outer ring first.
-const SHELF_SHADOW: [(f32, f32, f32); 29] = [
-    (-4.0, 1.0, 0.05),
-    (4.0, 1.0, 0.05),
-    (0.0, -3.0, 0.05),
-    (0.0, 5.0, 0.05),
+const SHELF_SHADOW: [(f32, f32, f32); 25] = [
     (-3.0, -1.0, 0.06),
     (3.0, -1.0, 0.06),
     (-3.0, 3.0, 0.06),
@@ -1193,6 +1342,11 @@ pub fn draw_empty_slot(canvas: Canvas, slot: Option<(TexId, TexId)>, out: &mut V
 
 /// The empty slot with its power switch, off. On the clear slot the slider, the knob's stem and
 /// the tab sit behind the shell's plastic, so they go between its back and front (Roy).
+/// The PlayStation's band at rest in a colour of its own: the closed tile of its body atlas.
+pub fn draw_ps_rest(canvas: Canvas, body: TexId, out: &mut Vec<Draw>) {
+    draw_ps_tiles(canvas, body, 0.0, 0.0, 1.0, true, out);
+}
+
 pub fn draw_empty_slot_power(
     canvas: Canvas,
     slot: Option<(TexId, TexId)>,
@@ -1261,6 +1415,7 @@ pub fn ease(u: f32) -> f32 {
 pub fn insert_seconds(mould: Mould) -> Option<f32> {
     match mould {
         Mould::Nes => Some(NES_T),
+        Mould::Disc => Some(DISC_T),
         Mould::SnesNtsc | Mould::SnesPal | Mould::SgbNtsc | Mould::SgbPal => Some(SNES_T),
         _ => None,
     }
@@ -1270,6 +1425,7 @@ pub fn insert_seconds(mould: Mould) -> Option<f32> {
 pub fn click_at(mould: Mould) -> f32 {
     match mould {
         Mould::Nes => NES_CLICK / NES_STORY,
+        Mould::Disc => DISC_CLICK / DISC_STORY,
         Mould::SnesNtsc | Mould::SnesPal | Mould::SgbNtsc | Mould::SgbPal => SNES_CLICK / SNES_STORY,
         _ => GB_CLICK,
     }
@@ -1293,6 +1449,8 @@ struct TvPose {
     y: f32,
     leave: f32,
     lid: Option<f32>,
+    /// The whole PlayStation band pressed down and back by the lid's click, in px.
+    dy: f32,
 }
 
 fn tv_pose(
@@ -1314,7 +1472,7 @@ fn tv_pose(
             let lid = 90.0 * smooth(e / 0.30) * (1.0 - smooth((e - 0.70) / 0.30));
             let y = lerp(home, wait, smooth((e - 0.15) / 0.50));
             let leave = 1.0 - smooth((e - 0.60) / 0.40);
-            Some(TvPose { x, y, leave, lid: Some(lid) })
+            Some(TvPose { x, y, leave, lid: Some(lid), dy: 0.0 })
         }
         Mould::Nes => {
             let t = seat * NES_STORY;
@@ -1339,7 +1497,7 @@ fn tv_pose(
                     (1.0, home, 7.0 * (u * std::f32::consts::PI).sin())
                 }
             };
-            Some(TvPose { x, y, leave, lid: Some(lid) })
+            Some(TvPose { x, y, leave, lid: Some(lid), dy: 0.0 })
         }
         Mould::SnesNtsc | Mould::SnesPal | Mould::SgbNtsc | Mould::SgbPal => {
             let t = seat * SNES_STORY;
@@ -1365,11 +1523,62 @@ fn tv_pose(
                 t if t < 0.88 => (1.0, slid),
                 t => (1.0, lerp(slid, home, seat_push((t - 0.88) / 0.25))),
             };
-            Some(TvPose { x, y, leave, lid: None })
+            Some(TvPose { x, y, leave, lid: None, dy: 0.0 })
+        }
+        Mould::Disc if ejecting => {
+            // The lid opens, the cd rises out of the well to over the console and back to the
+            // shelf, and the lid falls shut behind it.
+            let e = 1.0 - seat;
+            let wait = BAND_Y - DISC_GAP - sh;
+            let home = BAND_Y + DISC_WELL - sh / 2.0;
+            let lid = 70.0 * smooth(e / 0.25) * (1.0 - smooth((e - 0.75) / 0.25));
+            let y = lerp(home, wait, smooth((e - 0.15) / 0.50));
+            let leave = 1.0 - smooth((e - 0.60) / 0.40);
+            Some(TvPose { x, y, leave, lid: Some(lid), dy: 0.0 })
+        }
+        Mould::Disc => {
+            let t = seat * DISC_STORY;
+            let wait = BAND_Y - DISC_GAP - sh;
+            let home = BAND_Y + DISC_WELL - sh / 2.0;
+            // The lid pops up on a spring and settles; the cd hops, drops straight into the well
+            // (no spin), the lid falls shut without a bounce and presses the console down
+            // 2 px, clicking back (Roy).
+            // The lid's tiles reach 71.5 degrees, so the whole swing is drawn inside them: it opens
+            // over about half a second with one soft overshoot (never clipped into a snap) and
+            // falls shut under its own weight, speeding up, over about half a second.
+            let spring = |u: f32| 1.0 - (-6.0 * u).exp() * (7.5 * u).cos();
+            let lid = match t {
+                t if t < 0.20 => 0.0,
+                t if t < 1.30 => 65.0 * spring((t - 0.20) / 0.65),
+                t if t < 1.75 => 65.0 * (1.0 - ((t - 1.30) / 0.45).powi(2)),
+                _ => 0.0,
+            };
+            let y = match t {
+                t if t < 0.40 => wait,
+                t if t < 0.60 => wait - 16.0 * ((t - 0.40) / 0.20 * std::f32::consts::FRAC_PI_2).sin(),
+                t if t < 1.25 => lerp(wait - 16.0, home, ((t - 0.60) / 0.65).powf(1.8)),
+                _ => home,
+            };
+            let dy = match t {
+                t if t < 1.75 => 0.0,
+                t if t < 1.85 => 2.0 * ((t - 1.75) / 0.05).min(1.0),
+                t if t < 1.92 => 2.0 - 3.0 * ((t - 1.85) / 0.04).min(1.0),
+                t if t < 2.05 => -(1.0 - (t - 1.92) / 0.13),
+                _ => 0.0,
+            };
+            Some(TvPose { x, y, leave: smooth(t / 0.40), lid: Some(lid), dy })
         }
         _ => None,
     }
 }
+
+/// The cd waits this far over the band, and its well's centre lies this far under the band's top
+/// edge (the lid's circle, from the photo).
+const DISC_GAP: f32 = 40.0;
+const DISC_WELL: f32 = 252.0;
+const DISC_STORY: f32 = 2.3;
+const DISC_T: f32 = 1.88;
+const DISC_CLICK: f32 = 1.75;
 
 fn smooth(u: f32) -> f32 {
     let u = u.clamp(0.0, 1.0);
@@ -1401,6 +1610,50 @@ fn seat_push(u: f32) -> f32 {
         let v = (u - 0.80) / 0.20;
         1.03 - 0.03 * (1.0 - (1.0 - v).powi(2))
     }
+}
+
+/// One or two neighbouring tiles of a PlayStation atlas for a lid angle, the second faded in by how
+/// far the angle is between them. Past the last tile the last one holds.
+fn draw_ps_tiles(canvas: Canvas, tex: TexId, deg: f32, dy: f32, alpha: f32, body: bool, out: &mut Vec<Draw>) {
+    use crate::bitmaps::{PS_ABOVE, PS_ATLAS_H, PS_ATLAS_W, PS_COLS, PS_FRAMES, PS_STEP, PS_TILE_H, SLOT_W};
+    let f = (deg / PS_STEP).clamp(0.0, (PS_FRAMES - 1) as f32);
+    let lo = f.floor() as usize;
+    let t = f - lo as f32;
+    let w = canvas.w.min(SLOT_W as f32);
+    let tile = |i: usize, a: f32, out: &mut Vec<Draw>| {
+        let (c, r) = ((i % PS_COLS) as f32, (i / PS_COLS) as f32);
+        out.push(Draw::Part {
+            x: canvas.centred(w),
+            y: BAND_Y - PS_ABOVE as f32 + dy,
+            w,
+            h: PS_TILE_H as f32,
+            tex,
+            alpha: a,
+            uv: [
+                (c * SLOT_W as f32 + (SLOT_W as f32 - w) / 2.0) / PS_ATLAS_W as f32,
+                r * PS_TILE_H as f32 / PS_ATLAS_H as f32,
+                w / PS_ATLAS_W as f32,
+                PS_TILE_H as f32 / PS_ATLAS_H as f32,
+            ],
+        });
+    };
+    // The click lifts the band off the screen's bottom edge for a moment: the strip it leaves
+    // is black, not the wallpaper (Roy 29-nov).
+    if dy < 0.0 {
+        out.push(Draw::Rect {
+            x: canvas.centred(w),
+            y: (BAND_Y + MOUTH_H + dy).floor(),
+            w,
+            h: OUT_H as f32 - (BAND_Y + MOUTH_H + dy).floor(),
+            colour: [0.0, 0.0, 0.0, alpha],
+        });
+    }
+    // The lid's first tile is empty: it comes in over the closed body's, not as a fade of its own.
+    tile(lo, alpha, out);
+    if t > 0.01 && lo + 1 < PS_FRAMES {
+        tile(lo + 1, alpha * t, out);
+    }
+    let _ = body;
 }
 
 /// The NES lid, seen from straight above: hinged on the screen's bottom edge, it swings up toward

@@ -9,6 +9,7 @@ pub const API_VERSION: c_uint = 1;
 pub const GET_CAN_DUPE: c_uint = 3;
 pub const GET_SYSTEM_DIRECTORY: c_uint = 9;
 pub const SET_PIXEL_FORMAT: c_uint = 10;
+pub const SET_DISK_CONTROL_INTERFACE: c_uint = 13;
 pub const GET_VARIABLE: c_uint = 15;
 pub const SET_VARIABLES: c_uint = 16;
 pub const GET_VARIABLE_UPDATE: c_uint = 17;
@@ -19,6 +20,19 @@ pub const GET_SAVE_DIRECTORY: c_uint = 31;
 pub const GET_AUDIO_VIDEO_ENABLE: c_uint = 47 | 0x10000;
 pub const SET_AUDIO_BUFFER_STATUS_CALLBACK: c_uint = 62;
 pub const SET_NETPACKET_INTERFACE: c_uint = 78;
+
+/// retro_disk_control_callback: how a multi-disc game's discs are swapped.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct DiskControl {
+    pub set_eject_state: unsafe extern "C" fn(bool) -> bool,
+    pub get_eject_state: unsafe extern "C" fn() -> bool,
+    pub get_image_index: unsafe extern "C" fn() -> c_uint,
+    pub set_image_index: unsafe extern "C" fn(c_uint) -> bool,
+    pub get_num_images: unsafe extern "C" fn() -> c_uint,
+    pub replace_image_index: usize,
+    pub add_image_index: usize,
+}
 
 pub const RUMBLE_STRONG: c_uint = 0;
 pub const RUMBLE_WEAK: c_uint = 1;

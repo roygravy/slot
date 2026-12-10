@@ -592,3 +592,21 @@ fn pokemon_ruby_goes_straight_to_its_own_page() {
         assert_eq!(crate::source::known_id(&t), Some(2241), "{stem} -> {t}");
     }
 }
+
+#[test]
+fn a_disc_picture_keeps_its_transparency_at_the_cd_size() {
+    let mut img = image::RgbaImage::new(500, 500);
+    for (x, y, p) in img.enumerate_pixels_mut() {
+        let (dx, dy) = (x as f32 - 250.0, y as f32 - 250.0);
+        let r = (dx * dx + dy * dy).sqrt();
+        *p = if r < 240.0 && r > 30.0 { image::Rgba([200, 30, 30, 255]) } else { image::Rgba([46, 46, 46, 0]) };
+    }
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+    let png = artwork::prepare(&out.into_inner(), Platform::Psx).unwrap();
+    let back = image::load_from_memory(&png).unwrap().to_rgba8();
+    assert_eq!(back.dimensions(), (360, 360));
+    assert_eq!(back.get_pixel(180, 180)[3], 0, "the hole");
+    assert_eq!(back.get_pixel(0, 0)[3], 0, "outside the disc");
+    assert_eq!(back.get_pixel(180, 60)[3], 255);
+}

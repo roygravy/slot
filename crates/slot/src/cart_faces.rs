@@ -58,6 +58,19 @@ impl CartFaces {
     }
 
     pub fn sync(&mut self, app: &mut App, compositor: &mut Compositor) {
+        if let Some(root) = app.root().map(|p| p.to_path_buf()) {
+            for (i, platform, stem) in app.recents_photo_wants() {
+                let newest = slot_store::Core::ALL
+                    .iter()
+                    .flat_map(|core| slot_store::StateRing::new(&root, platform, *core, &stem).list().unwrap_or_default())
+                    .filter(|e| e.thumb.exists())
+                    .max_by(|a, b| a.stamp.cmp(&b.stamp));
+                let photo = newest.and_then(|e| slot_ui::polaroid_face(&e.thumb)).map(|f| {
+                    (compositor.create_texture(f.w, f.h, &f.rgba), f.h as f32 / f.w as f32)
+                });
+                app.set_recents_photo(i, photo);
+            }
+        }
         self.free.extend(app.shed_faces());
         while let Ok(built) = self.built.try_recv() {
             self.place(app, compositor, built);

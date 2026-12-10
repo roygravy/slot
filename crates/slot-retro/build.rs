@@ -4,7 +4,7 @@ fn main() {
         .file("ntsc/snes_ntsc.c")
         .file("ntsc/slot_ntsc.c")
         .include("ntsc")
-        .opt_level(2)
+        .opt_level(3)
         .warnings(false)
         .compile("slot_ntsc");
 }

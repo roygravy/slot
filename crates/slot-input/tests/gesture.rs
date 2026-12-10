@@ -540,39 +540,17 @@ fn x_under_select_reaches_the_game() {
 }
 
 #[test]
-fn select_and_either_volume_key_mutes_for_a_volume_wheel_with_no_chord() {
-    for vol in [VolUp, VolDown] {
-        let mut g = Gestures::new();
-        assert!(g.feed(Down(Select), 0).is_empty());
-        assert_eq!(g.feed(Down(vol), 100), vec![MuteToggle], "{vol:?}");
-        assert!(
-            g.tick(100 + VOLUME_REPEAT_DELAY_MS * 3).is_empty(),
-            "{vol:?} ramped the volume under SELECT"
-        );
-        assert!(g.feed(Up(vol), 900).is_empty(), "{vol:?}");
-        assert!(
-            g.feed(Up(Select), 950).is_empty(),
-            "the mute chord's SELECT reached the game"
-        );
-    }
-}
-
-#[test]
-fn select_and_either_volume_key_still_mutes_with_menu_dpad_display_enabled() {
-    for vol in [VolUp, VolDown] {
-        let mut g = Gestures::new();
-        g.set_menu_dpad_display(true);
-        assert!(g.feed(Down(Select), 0).is_empty());
-        assert_eq!(g.feed(Down(vol), 100), vec![MuteToggle], "{vol:?}");
-        assert!(
-            g.tick(100 + VOLUME_REPEAT_DELAY_MS * 3).is_empty(),
-            "{vol:?} ramped the volume under SELECT"
-        );
-        assert!(g.feed(Up(vol), 900).is_empty(), "{vol:?}");
-        assert!(
-            g.feed(Up(Select), 950).is_empty(),
-            "the mute chord's SELECT reached the game"
-        );
+fn select_and_either_volume_key_mutes() {
+    for dpad in [false, true] {
+        for vol in [VolUp, VolDown] {
+            let mut g = Gestures::new();
+            g.set_menu_dpad_display(dpad);
+            assert!(g.feed(Down(Select), 0).is_empty());
+            assert_eq!(g.feed(Down(vol), 100), vec![MuteToggle], "{vol:?}");
+            assert!(g.tick(100 + VOLUME_REPEAT_DELAY_MS * 3).is_empty(), "{vol:?} ramped the volume");
+            assert!(g.feed(Up(vol), 900).is_empty(), "{vol:?}");
+            assert!(g.feed(Up(Select), 950).is_empty(), "the mute chord's SELECT reached the game");
+        }
     }
 }
 
@@ -680,3 +658,28 @@ fn a_reset_with_start_first_lets_start_go_and_never_taps_select() {
     assert!(!after.contains(&GbaDown(Select)), "SELECT tapped the game: {after:?}");
 }
 
+
+#[test]
+fn the_playstations_triggers_are_the_games_own() {
+    let mut g = Gestures::new();
+    g.set_triggers_to_game(true);
+    assert_eq!(g.feed(Down(L2), 0), vec![GbaDown(L2)]);
+    assert_eq!(g.feed(Up(L2), 50), vec![GbaUp(L2)]);
+    assert_eq!(g.feed(Down(R2), 100), vec![GbaDown(R2)]);
+    assert_eq!(g.feed(Up(R2), 150), vec![GbaUp(R2)]);
+}
+
+#[test]
+fn a_held_brightness_chord_keeps_stepping_until_let_go() {
+    let mut g = Gestures::new();
+    g.feed(Down(Select), 0);
+    assert_eq!(g.feed(Down(Btn::Left), 100), vec![BlueLightDown]);
+    assert!(g.tick(100 + VOLUME_REPEAT_DELAY_MS - 1).is_empty());
+    assert_eq!(g.tick(100 + VOLUME_REPEAT_DELAY_MS), vec![BlueLightDown]);
+    assert_eq!(
+        g.tick(100 + VOLUME_REPEAT_DELAY_MS + VOLUME_REPEAT_MS),
+        vec![BlueLightDown]
+    );
+    g.feed(Up(Btn::Left), 1_000);
+    assert!(g.tick(3_000).is_empty());
+}

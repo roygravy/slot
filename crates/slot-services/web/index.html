@@ -2,149 +2,377 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>GRAVY Manager</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="GRAVY">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Gravy Manager</title>
 <style>
-:root { --bg: #0b0e11; --panel: #14181d; --line: #262c33; --fg: #eef0f4; --dim: #8a929c; }
-:root[data-theme="light"] { --bg: #f3f3f0; --panel: #ffffff; --line: #d6d8dc; --fg: #14171b; --dim: #6c737c; }
+/* slot. x GRAVY Manager: an iOS web app. Liquid-glass surfaces over a soft ambient backdrop, SF type,
+   springy motion (transform and opacity only), light and dark by the system unless the switch is used. */
+:root {
+  color-scheme: dark;
+  --bg: #000; --fg: #fff; --dim: rgba(235,235,245,.6); --faint: rgba(235,235,245,.3);
+  --fill: rgba(120,120,128,.24); --sep: rgba(255,255,255,.09);
+  --acc: #0a84ff; --onacc: #fff; --danger: #ff453a;
+  --glass: rgba(44,44,50,.52); --glass-strong: rgba(32,32,36,.74); --glass-edge: rgba(255,255,255,.14);
+  --glass-hi: inset 0 1px 0 rgba(255,255,255,.22), inset 0 -1px 0 rgba(255,255,255,.04);
+  --glass-sh: 0 10px 40px rgba(0,0,0,.45); --blur: blur(28px) saturate(180%);
+  --pill: rgba(255,255,255,.16); --card: #1c1c1e; --seg: #636366;
+  --ease-out: cubic-bezier(.2,.8,.2,1); --ease-in: cubic-bezier(.4,0,.2,1);
+  --spring: cubic-bezier(.2,.9,.15,1); --bounce: cubic-bezier(.2,1.1,.3,1);
+  --d-press: .12s; --d1: .16s; --d2: .26s; --d3: .34s; --d4: .42s;
+  --top: max(env(safe-area-inset-top), 0px);
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f2f2f7; --fg: #000; --dim: rgba(60,60,67,.62); --faint: rgba(60,60,67,.3);
+  --fill: rgba(120,120,128,.12); --sep: rgba(60,60,67,.12);
+  --acc: #007aff; --danger: #ff3b30;
+  --glass: rgba(255,255,255,.58); --glass-strong: rgba(255,255,255,.82); --glass-edge: rgba(255,255,255,.9);
+  --glass-hi: inset 0 1px 0 rgba(255,255,255,.95), inset 0 -1px 0 rgba(255,255,255,.3);
+  --glass-sh: 0 8px 32px rgba(40,50,80,.12), 0 1px 3px rgba(40,50,80,.06);
+  --pill: rgba(255,255,255,.95); --card: #fff; --seg: #fff;
+}
 :root[data-theme="light"] .logo { filter: invert(1); }
-/* The menu's own switch: an outlined pill when off, a filled one with the knob cut out when on. */
-.theme { position: absolute; top: 16px; right: 16px; background: none; border: 0; padding: 4px; color: var(--fg); cursor: pointer; line-height: 0; }
-.theme .on, :root[data-theme="light"] .theme .off { display: none; }
-:root[data-theme="light"] .theme .on { display: inline; }
-* { box-sizing: border-box; }
-body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
-main { position: relative; max-width: 760px; margin: 0 auto; padding: 32px 16px 64px; }
-.logo { display: block; margin: 0 auto; height: 34px; width: auto; }
-header { text-align: center; margin-bottom: 26px; }
-.sub { font-size: 11px; letter-spacing: .3em; color: var(--dim); margin-top: 10px; text-transform: uppercase; }
-#msg { min-height: 20px; margin: -8px 0 4px; text-align: center; font-size: 13px; color: var(--dim); }
-/* Two rows of tabs, every tab the same width: the games, then the card's other folders and the
-   console's own pages. On a phone the second row folds into two rows of three. */
-nav { border-bottom: 1px solid var(--line); }
-nav .row { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
-nav .row + .row { border-top: 1px solid var(--line); }
-nav button { position: relative; background: none; border: 0; color: var(--dim); font: inherit; font-size: 12px; font-weight: 600; letter-spacing: .07em;
-  text-transform: uppercase; white-space: nowrap; padding: 11px 4px 9px; border-bottom: 2px solid transparent; cursor: pointer; }
-.drop[hidden] { display: none; }
-/* Screenshots as a gallery like the phone's own photos: the picture edge to edge, its game and
-   time under it, and two small round buttons beside them that never wrap. */
-ul.shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 18px 14px; margin-top: 20px; }
-ul.shots li { display: block; min-width: 0; padding: 0; border: 0; }
-ul.shots li img.thumb { display: block; width: 100%; height: auto; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 8px; }
-ul.shots .cap { display: flex; align-items: flex-start; gap: 4px; margin-top: 8px; }
-ul.shots .cap div { flex: 1; min-width: 0; }
-ul.shots .cap .size { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-ul.shots .cap .name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; white-space: normal; overflow-wrap: anywhere; font-size: 14px; font-weight: 600; line-height: 1.25; }
-ul.shots .cap .size { font-size: 12px; }
-li button.ico { flex: none; width: 30px; height: 30px; padding: 0; border-radius: 50%; display: grid; place-items: center; color: var(--fg); }
-button.ico svg { pointer-events: none; }
-ul.shots li.none { grid-column: 1 / -1; }
-nav button.on { color: var(--fg); border-bottom-color: var(--fg); }
-.drop { display: block; margin: 20px 0; border: 1px dashed var(--line); border-radius: 10px; padding: 22px; text-align: center; color: var(--dim); cursor: pointer; }
-.drop b { color: var(--fg); font-weight: 600; }
-.drop.over { border-color: var(--fg); color: var(--fg); }
-.bar { height: 3px; background: var(--line); border-radius: 2px; margin-top: 12px; overflow: hidden; }
-.bar i { display: block; height: 100%; background: var(--fg); }
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html { background: var(--bg); touch-action: manipulation; -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: transparent; color: var(--fg); min-height: 100vh;
+  font: 17px/1.35 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif; letter-spacing: -.01em; -webkit-font-smoothing: antialiased; }
+button { font: inherit; color: inherit; }
+[hidden] { display: none !important; }
+
+/* Glass only on what floats above the page (bars, buttons, menus, toast, sheets), as in iOS.
+   The content itself sits on plain grouped cards. */
+.glass, .nav-glass, .morebtn, .menu, #msg:not(:empty), .pin .card, .theme {
+  background: var(--glass); -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur);
+  border: 1px solid var(--glass-edge); box-shadow: var(--glass-hi), var(--glass-sh);
+}
+.drop, ul#list:not(.shots), .update, .news { background: var(--card); }
+.sort { background: var(--fill); }
+
+/* Layout: a floating glass sidebar on wide screens, a floating tab bar on phones. */
+main { position: relative; max-width: 1040px; margin: 0 auto; padding: 36px 28px 72px;
+  display: grid; grid-template-columns: 224px minmax(0, 1fr); column-gap: 36px; align-items: start; }
+header { grid-column: 1; grid-row: 1; padding: 4px 8px 0; }
+.logo { display: block; width: 100%; max-width: 190px; height: auto; cursor: default; user-select: none; -webkit-user-drag: none; }
+.sub { margin-top: 8px; font-size: 13px; font-weight: 500; color: var(--dim); letter-spacing: 0; }
+nav { grid-column: 1; grid-row: 2 / span 14; position: sticky; top: 28px; margin-top: 18px; padding: 8px; border-radius: 26px; }
+nav .track { position: relative; display: flex; flex-direction: column; }
+nav { max-height: calc(100vh - 56px); overflow-y: auto; scrollbar-width: none; }
+nav::-webkit-scrollbar { display: none; }
+nav .row { display: flex; flex-direction: column; }
+nav .row + .row { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--sep); }
+nav .pill { position: absolute; z-index: 0; left: 0; right: 0; top: 0; height: 0; border-radius: 18px; background: var(--acc); opacity: 0;
+  transform: translateY(var(--y, 0)); transition: transform var(--d3) var(--bounce), height var(--d3) var(--bounce), opacity var(--d2); box-shadow: 0 4px 16px color-mix(in srgb, var(--acc) 45%, transparent); }
+nav .pill.ready { opacity: 1; }
+nav button { position: relative; z-index: 1; display: flex; align-items: center; gap: 12px; height: 42px; padding: 0 14px; border: 0; background: none; border-radius: 18px;
+  color: var(--fg); font-size: 14px; font-weight: 600; letter-spacing: .035em; text-transform: uppercase; cursor: pointer; text-align: left; transition: color var(--d2) ease-out; }
+nav button svg { flex: none; width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; transition: transform var(--d2) var(--bounce); }
+nav button span { position: relative; white-space: nowrap; }
+nav button.on { color: var(--onacc); }
+nav button:active svg { transform: scale(.84); transition-duration: var(--d-press); }
+@media (hover: hover) { nav button:not(.on):hover { background: var(--fill); } }
+nav button.new span::after { content: ""; position: absolute; left: 100%; top: 50%; width: 7px; height: 7px; margin: -3.5px 0 0 8px; border-radius: 50%; background: var(--danger); animation: pop var(--d3) var(--bounce) both; }
+nav button.new.on span::after { background: #fff; }
+@keyframes pop { from { transform: scale(0); } }
+.theme { position: fixed; left: max(28px, calc(50% - 492px)); bottom: 26px; z-index: 5; width: 46px; height: 46px; border-radius: 50%; padding: 0; display: grid; place-items: center; color: var(--fg); cursor: pointer; line-height: 0; }
+.theme svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; transition: transform var(--d3) var(--bounce), opacity var(--d2); }
+.theme:active svg { transform: scale(.8) rotate(-20deg); transition-duration: var(--d-press); }
+.stage { grid-column: 2; grid-row: 1 / span 15; min-width: 0; }
+.stage.in > * { animation: rise var(--d4) var(--spring) both; }
+@keyframes rise { from { opacity: 0; transform: translateY(14px) scale(.985); } }
+.title { margin: 0 0 18px; padding: 0 4px; font-size: 34px; line-height: 1.1; font-weight: 700; letter-spacing: -.025em; }
+
+/* Cards */
+.drop { display: block; margin: 0 0 18px; border-radius: 22px; padding: 26px 22px; text-align: center; color: var(--dim); font-size: 15px; cursor: pointer; transition: transform var(--d3) var(--bounce); }
+.drop b { color: var(--acc); font-weight: 600; }
+.drop:active { transform: scale(.985); transition-duration: var(--d-press); }
+.drop.over { transform: scale(1.015); outline: 2px solid var(--acc); outline-offset: -2px; }
+.drop svg { display: block; margin: 0 auto 8px; width: 28px; height: 28px; fill: none; stroke: var(--acc); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.bar { height: 4px; background: var(--fill); border-radius: 2px; margin-top: 12px; overflow: hidden; }
+.bar i { display: block; height: 100%; background: var(--acc); border-radius: 2px; transition: width var(--d3) var(--ease-out); }
 ul { list-style: none; margin: 0; padding: 0; }
-li { display: flex; align-items: center; gap: 12px; padding: 11px 4px; border-bottom: 1px solid var(--line); }
+ul#list:not(.shots) { border-radius: 22px; overflow: hidden; }
+li { position: relative; display: flex; align-items: center; gap: 12px; padding: 12px 16px; transition: background var(--d2); }
+li + li::before { content: ""; position: absolute; top: 0; left: 16px; right: 0; height: 1px; background: var(--sep); }
 li .txt { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 12px; }
-li .txt .name { flex: 1; }
-li .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+li .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 17px; font-weight: 500; }
 li .size { color: var(--dim); font-size: 13px; white-space: nowrap; }
-li button { background: none; border: 1px solid var(--line); color: var(--fg); border-radius: 6px; font: inherit; font-size: 13px; padding: 4px 10px; cursor: pointer; }
-li button:hover { border-color: var(--fg); }
-li input { flex: 1; background: var(--panel); border: 1px solid var(--fg); color: var(--fg); font: inherit; font-size: 16px; padding: 4px 8px; border-radius: 6px; }
-footer { margin-top: 18px; color: var(--dim); font-size: 12px; display: flex; justify-content: space-between; }
-#free { margin-left: auto; }
-li.label .lthumb { height: 44px; width: auto; max-width: 72px; border-radius: 4px; object-fit: contain; flex: none; }
-/* Sorting the games: four words in a row, the chosen one a filled pill; tapped again it turns
-   round (newest or oldest, most or least played, with or without a label first). */
-.sort { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 4px 0 6px; }
-.sort[hidden] { display: none; }
-.sort span { color: var(--dim); font-size: 11px; font-weight: 600; letter-spacing: .07em; text-transform: uppercase; margin-right: 4px; }
-.sort button { background: none; border: 0; border-radius: 999px; color: var(--dim); font: inherit; font-size: 12px; font-weight: 600; letter-spacing: .05em;
-  text-transform: uppercase; padding: 5px 11px; cursor: pointer; white-space: nowrap; }
-.sort button.on { background: var(--fg); color: var(--bg); }
-/* On a phone the four fit on one line: the word Sort goes, the pills come closer. */
-@media (max-width: 520px) { .sort { flex-wrap: nowrap; gap: 2px; } .sort span { display: none; } .sort button { font-size: 11px; letter-spacing: .04em; padding: 5px 9px; } }
-.pin { position: fixed; inset: 0; background: var(--bg); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; }
-.pin .keep { color: var(--dim); font-size: 14px; display: flex; align-items: center; gap: 8px; cursor: pointer; }
-.pin .keep input { width: 18px; height: 18px; padding: 0; letter-spacing: 0; accent-color: var(--fg); }
-.pin input#pin { width: 150px; text-align: center; font: 600 30px system-ui; letter-spacing: .4em; background: var(--panel); color: var(--fg); border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
-@media (max-width: 520px) { main { padding-top: 56px; } .theme { top: 12px; } nav .row.more { grid-auto-flow: row; grid-template-columns: repeat(6, minmax(0, 1fr)); } nav .row.more button { grid-column: span 2; } nav .row.more button:nth-child(n+4) { grid-column: span 3; } nav .row.more:has(> :nth-child(6)) button { grid-column: span 2; } nav button { font-size: 11px; letter-spacing: .05em; padding: 11px 2px 9px; } li { gap: 8px; } li:has(input) { flex-wrap: wrap; } li:has(input) input { flex-basis: 100%; } li .txt { flex-direction: column; align-items: stretch; gap: 2px; } li .txt .size { font-size: 12px; } ul.shots { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 12px; } }
-.pin[hidden], .viewer[hidden], ul[hidden] { display: none; }
-li img.thumb { width: 80px; height: 60px; object-fit: cover; border-radius: 4px; background: var(--panel); border: 1px solid var(--line); cursor: zoom-in; flex: none; }
-.viewer { position: fixed; inset: 0; background: rgba(0, 0, 0, .85); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 16px; cursor: zoom-out; z-index: 2; }
-.viewer img { max-width: min(100%, 960px); max-height: 80vh; border-radius: 6px; }
-.viewer p { margin: 0; color: #eef0f4; font-size: 13px; }
-.pin p { color: var(--dim); margin: 0; font-size: 13px; }
-.update { margin: 28px 0 8px; text-align: center; }
-.update[hidden] { display: none; }
-.update h2 { margin: 0 0 4px; font-size: 22px; font-weight: 600; }
-.update p { margin: 0 0 18px; color: var(--dim); font-size: 13px; }
-.update button { background: var(--fg); color: var(--bg); border: 0; border-radius: 8px; font: inherit; font-weight: 600; padding: 10px 22px; cursor: pointer; }
+/* A game's label: its icon, see-through when there is none. */
+li .has { display: inline-flex; vertical-align: -2px; margin-left: 8px; color: var(--dim); }
+li .has svg { width: 14px; height: 14px; }
+li .has.no { opacity: .3; }
+@media (hover: hover) { ul#list:not(.shots) li:hover { background: var(--fill); } }
+li button.ico, button.ico { flex: none; width: 34px; height: 34px; padding: 0; border: 0; border-radius: 50%; display: grid; place-items: center; background: var(--fill); color: var(--fg); cursor: pointer; transition: transform var(--d3) var(--bounce), background var(--d2); }
+button.ico svg { pointer-events: none; transition: transform var(--d2) var(--bounce); }
+button.ico:active { transform: scale(.88); transition-duration: var(--d-press); }
+@media (hover: hover) { button.ico:hover { background: var(--pill); } }
+li input { flex: 1; min-width: 0; background: var(--fill); border: 0; outline: 2px solid var(--acc); outline-offset: -2px; color: var(--fg); font: inherit; font-size: 16px; padding: 8px 12px; border-radius: 12px; }
+li img.thumb { width: 80px; height: 60px; object-fit: cover; border-radius: 10px; background: var(--fill); cursor: zoom-in; flex: none; transition: transform var(--d3) var(--bounce); }
+li img.thumb:active { transform: scale(.95); transition-duration: var(--d-press); }
+li.label .lthumb { height: 44px; width: auto; max-width: 72px; border-radius: 8px; object-fit: contain; flex: none; }
+.stage.in ul#list > li { animation: rise var(--d4) var(--spring) both; }
+.stage.in ul#list > li:nth-child(2) { animation-delay: .03s; } .stage.in ul#list > li:nth-child(3) { animation-delay: .06s; } .stage.in ul#list > li:nth-child(4) { animation-delay: .09s; }
+.stage.in ul#list > li:nth-child(5) { animation-delay: .12s; } .stage.in ul#list > li:nth-child(n+6) { animation-delay: .15s; }
+.stage.in > ul#list { animation: none; }
+
+/* Screenshots: the phone's photo grid, on glass-free tiles. */
+ul.shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 20px 16px; }
+ul.shots li { display: block; min-width: 0; padding: 0; }
+ul.shots li::before { display: none; }
+ul.shots li img.thumb { display: block; width: 100%; height: auto; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 18px; box-shadow: var(--glass-sh); }
+ul.shots .cap { display: flex; align-items: flex-start; gap: 6px; margin-top: 10px; padding: 0 2px; }
+ul.shots .cap div { flex: 1; min-width: 0; }
+ul.shots .cap .size { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+ul.shots .cap .name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; white-space: normal; overflow-wrap: anywhere; font-size: 14px; font-weight: 600; line-height: 1.25; }
+ul.shots li.none { grid-column: 1 / -1; }
+ul.shots button.ico { width: 30px; height: 30px; }
+
+/* Search: an iOS search field above the list. */
+.find { position: relative; margin: 0 0 12px; }
+.find svg { position: absolute; left: 12px; top: 50%; width: 18px; height: 18px; margin-top: -9px; fill: none; stroke: var(--dim); stroke-width: 1.8; stroke-linecap: round; pointer-events: none; }
+.find input { width: 100%; box-sizing: border-box; height: 38px; padding: 0 38px 0 38px; border: 0; border-radius: 999px; background: var(--fill); color: var(--fg); font: inherit; font-size: 16px; outline: none; -webkit-appearance: none; appearance: none; }
+.find input::placeholder { color: var(--dim); }
+.find input::-webkit-search-cancel-button { display: none; }
+.find button { position: absolute; right: 7px; top: 50%; width: 24px; height: 24px; margin-top: -12px; padding: 0; border: 0; border-radius: 50%; background: var(--faint); color: var(--bg); font-size: 15px; line-height: 24px; cursor: pointer; }
+.find button[hidden] { display: none; }
+
+/* Sort: a segmented control, the chosen segment a sliding glass pill. */
+.sort { position: relative; isolation: isolate; display: grid; grid-template-columns: repeat(4, 1fr); margin: 0 0 14px; padding: 3px; border-radius: 999px; }
+.sort::before { content: ""; position: absolute; z-index: -1; top: 3px; bottom: 3px; left: 3px; width: calc((100% - 6px) / 4); border-radius: 999px; background: var(--seg);
+  box-shadow: 0 3px 8px rgba(0,0,0,.12), 0 3px 1px rgba(0,0,0,.04); transform: translateX(calc(var(--i, 0) * 100%)); transition: transform var(--d3) var(--bounce); }
+.sort button { background: none; border: 0; border-radius: 999px; padding: 8px 4px; font-size: 13px; font-weight: 500; color: var(--dim); cursor: pointer; white-space: nowrap; transition: color var(--d2) ease-out, transform var(--d3) var(--bounce); }
+.sort button.on { color: var(--fg); font-weight: 600; }
+.sort button:active { transform: scale(.94); transition-duration: var(--d-press); }
+footer { margin-top: 16px; display: flex; justify-content: center; gap: 14px; color: var(--dim); font-size: 13px; }
+#free { margin-left: 0; }
+
+/* Toast: a glass pill that drops in from the top. */
+#msg { position: fixed; z-index: 30; top: calc(var(--top) + 14px); left: 50%; transform: translateX(-50%); max-width: min(520px, calc(100% - 32px)); padding: 11px 20px; border-radius: 999px; font-size: 14px; font-weight: 500; text-align: center; animation: toast-in var(--d3) var(--bounce) both; }
+#msg:empty { display: none; }
+#msg.out { animation: toast-out .2s var(--ease-in) both; }
+@keyframes toast-in { from { opacity: 0; transform: translate(-50%, -18px) scale(.9); } }
+@keyframes toast-out { to { opacity: 0; transform: translate(-50%, -10px) scale(.96); } }
+
+/* News bar and the Update tab */
+.news { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 16px; padding: 10px 10px 10px 18px; border-radius: 999px; font-size: 15px; animation: rise var(--d4) var(--spring) both; }
+.news span { color: var(--dim); } .news b { color: var(--fg); font-weight: 600; }
+.update { margin: 0 0 16px; padding: 30px 22px; border-radius: 26px; text-align: center; }
+.update h2 { margin: 0 0 4px; font-size: 22px; font-weight: 700; letter-spacing: -.02em; }
+.update p { margin: 0 0 18px; color: var(--dim); font-size: 15px; }
+.update button, .news button { background: var(--acc); color: var(--onacc); border: 0; border-radius: 999px; font-size: 15px; font-weight: 600; padding: 10px 22px; cursor: pointer; flex: none; transition: transform var(--d3) var(--bounce), opacity var(--d2); }
+.news button { padding: 8px 18px; font-size: 14px; }
+.update button:active, .news button:active { transform: scale(.94); transition-duration: var(--d-press); }
 .update button[disabled] { opacity: .4; cursor: default; }
-.update input { display: block; width: 100%; max-width: 320px; box-sizing: border-box; margin: 0 auto 10px; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line); background: transparent; color: var(--fg); font: inherit; }
+.update input { display: block; width: 100%; max-width: 320px; margin: 0 auto 10px; padding: 11px 14px; border-radius: 14px; border: 0; background: var(--fill); color: var(--fg); font: inherit; outline: none; }
+.update input:focus { outline: 2px solid var(--acc); outline-offset: -2px; }
 .update .bar { max-width: 320px; margin: 0 auto 18px; }
-/* BaseOS's card under the release notes, a line apart from slot. x GRAVY's. */
-.update .base { max-width: 520px; margin: 30px auto 0; border-top: 1px solid var(--line); padding-top: 26px; }
-.notes { max-width: 520px; margin: 26px auto 0; text-align: left; border-top: 1px solid var(--line); padding-top: 18px; font-size: 14px; line-height: 1.5; }
-.notes h3 { margin: 18px 0 6px; font-size: 13px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--dim); }
+.update .base { max-width: 520px; margin: 30px auto 0; border-top: 1px solid var(--sep); padding-top: 26px; }
+.update .btns { display: flex; justify-content: center; gap: 10px; margin-top: 4px; }
+.update .btns button.alt { background: var(--fill); color: var(--fg); }
+#after.update { background: none; border: 0; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; padding: 0 4px; }
+.notes { max-width: 520px; margin: 8px auto 0; text-align: left; padding: 18px 4px 0; font-size: 14px; line-height: 1.5; }
+.notes h3 { margin: 18px 0 6px; font-size: 13px; font-weight: 600; color: var(--dim); }
 .notes h3:first-child { margin-top: 0; }
 .notes p { margin: 0 0 10px; color: inherit; font-size: 14px; }
 .notes ul { margin: 0 0 10px; padding: 0 0 0 20px; list-style: disc; }
-.notes li { display: list-item; margin: 0 0 6px; padding: 0; border: 0; }
+.notes li { display: list-item; margin: 0 0 6px; padding: 0; } .notes li::before { display: none; }
 .notes code { font-size: 12px; }
-.notes a, .update .gh { color: inherit; }
-/* The update dot hangs beside the word, so the tab keeps its width and the word its centre. */
-nav button.new span { position: relative; }
-nav button.new span::after { content: ""; position: absolute; left: 100%; top: 50%; width: 6px; height: 6px; margin: -3px 0 0 5px; border-radius: 50%; background: var(--fg); }
-.news { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 14px; padding: 10px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; font-size: 14px; }
-.news[hidden] { display: none; }
-.news span { color: var(--dim); }
-.news b { color: var(--fg); font-weight: 600; }
-.news button { background: var(--fg); color: var(--bg); border: 0; border-radius: 8px; font: inherit; font-size: 13px; font-weight: 600; padding: 6px 14px; cursor: pointer; flex: none; }
+.notes a, .update .gh, .update p a { color: inherit; }
 .update .gh { display: inline-block; margin-top: 14px; font-size: 13px; color: var(--dim); }
-/* Achievements tab (Roy, ra4): the buttons side by side on one line, the logo grey at the foot. */
-.update p a { color: inherit; }
-.update .btns { display: flex; justify-content: center; gap: 10px; margin-top: 4px; }
-.update .btns button.alt { background: none; color: var(--fg); border: 1px solid var(--line); }
 .update a.ra { display: inline-flex; flex-direction: column; align-items: center; gap: 8px; margin-top: 34px; color: var(--dim); font-size: 12px; text-decoration: none; }
 .update a.ra i { width: 46px; height: 26px; background: var(--dim); -webkit-mask: url(data:image/png;base64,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) center / contain no-repeat; mask: url(data:image/png;base64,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) center / contain no-repeat; }
+
+/* Lock screen and picture viewer */
+.pin { position: fixed; inset: 0; z-index: 40; display: flex; align-items: center; justify-content: center; padding: 24px; background: color-mix(in srgb, var(--bg) 55%, transparent); -webkit-backdrop-filter: blur(40px) saturate(160%); backdrop-filter: blur(40px) saturate(160%); animation: fade .3s ease-out both; }
+.pin .card { width: min(340px, 100%); padding: 34px 24px 26px; border-radius: 32px; display: flex; flex-direction: column; align-items: center; gap: 16px; animation: rise var(--d4) var(--spring) both; }
+.pin .card.shake { animation: shake .42s var(--ease-out); }
+@keyframes shake { 20% { transform: translateX(-10px); } 40% { transform: translateX(9px); } 60% { transform: translateX(-6px); } 80% { transform: translateX(3px); } }
+@keyframes fade { from { opacity: 0; } }
+.pin.off { z-index: 60; }
+/* Console gone while the page is open: the last list stays readable (search and sort work), changes wait. */
+#ro { position: fixed; z-index: 50; top: max(10px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); padding: 8px 16px; border-radius: 999px; font-size: 13px; font-weight: 600; white-space: nowrap; color: var(--fg); background: var(--pill); -webkit-backdrop-filter: blur(24px) saturate(160%); backdrop-filter: blur(24px) saturate(160%); box-shadow: 0 4px 16px rgba(0,0,0,.18); animation: rise var(--d4) var(--spring) both; }
+#ro[hidden] { display: none; }
+#ro i { display: inline-block; width: 8px; height: 8px; margin-right: 8px; border-radius: 50%; background: #ff9f0a; }
+body.ro .ico, body.ro .drop, body.ro .update, body.ro .news, body.ro #ra { pointer-events: none; opacity: .4; }
+body.ro ul#list .name { opacity: 1; }
+.pin .sub { display: block !important; }
+.off .ico { width: 56px; height: 56px; border-radius: 50%; display: grid; place-items: center; background: var(--fill); color: var(--dim); }
+.off .ico svg { width: 30px; height: 30px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.off .try { display: flex; align-items: center; gap: 8px; color: var(--dim); font-size: 13px; }
+.off .spin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--fill); border-top-color: var(--dim); animation: spin .9s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.pin .sub { margin: 0; font-size: 20px; font-weight: 600; color: var(--fg); }
+.pin p { margin: 0; color: var(--dim); font-size: 13px; text-align: center; }
+.pin .keep { color: var(--dim); font-size: 14px; display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.pin .keep input { width: 18px; height: 18px; accent-color: var(--acc); }
+.pin input#pin { width: 100%; text-align: center; font: 600 32px -apple-system, system-ui; letter-spacing: .4em; padding: 12px 0 12px .4em; border: 0; border-radius: 18px; background: var(--fill); color: var(--fg); outline: none; }
+.pin input#pin:focus { outline: 2px solid var(--acc); outline-offset: -2px; }
+.viewer { position: fixed; inset: 0; z-index: 50; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 16px; cursor: zoom-out; touch-action: none; user-select: none; -webkit-user-select: none; overflow: hidden; background: rgba(0,0,0,.55); -webkit-backdrop-filter: blur(24px); backdrop-filter: blur(24px); animation: fade var(--d2) ease-out both; }
+.viewer img { max-width: min(100%, 960px); max-height: 80vh; border-radius: 18px; box-shadow: 0 20px 60px rgba(0,0,0,.5); animation: zoom var(--d4) var(--spring) both; }
+.viewer img { transition: transform var(--d3) var(--ease-out), opacity var(--d2); }
+.viewer img.drag { transition: none; }
+.viewer p { margin: 0; padding: 7px 16px; border-radius: 999px; color: #fff; font-size: 13px; background: rgba(255,255,255,.14); }
+.viewer.out { opacity: 0; transition: opacity var(--d1) ease-in; pointer-events: none; }
+.viewer.out img { transform: scale(.94); transition: transform var(--d1) ease-in; animation: none; }
+@keyframes zoom { from { opacity: 0; transform: scale(.88); } }
+/* Saves: a glass sheet over the blurred page, the game's battery save and save states on grouped cards. */
+.sheet { position: fixed; inset: 0; z-index: 45; display: flex; align-items: center; justify-content: center; padding: 16px; background: color-mix(in srgb, var(--bg) 45%, transparent); -webkit-backdrop-filter: blur(24px); backdrop-filter: blur(24px); animation: fade var(--d2) ease-out both; }
+.sheet .card { position: relative; width: min(440px, 100%); max-height: min(640px, calc(100vh - 32px)); overflow: auto; padding: 22px 16px 16px; border-radius: 32px; background: var(--glass-strong); -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur); border: 1px solid var(--glass-edge); box-shadow: var(--glass-hi), var(--glass-sh); animation: rise var(--d4) var(--spring) both; }
+.sheet.out { opacity: 0; transition: opacity var(--d1) ease-in; pointer-events: none; }
+.sheet h2 { margin: 0 44px 16px 4px; font-size: 22px; font-weight: 700; letter-spacing: -.02em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sheet h3 { margin: 18px 4px 6px; font-size: 13px; font-weight: 400; color: var(--dim); text-transform: uppercase; letter-spacing: .02em; }
+.sheet .x { position: absolute; top: 18px; right: 16px; }
+.sheet ul { background: var(--card); border-radius: 18px; overflow: hidden; }
+.sheet li { padding: 10px 12px; }
+.sheet li .txt { flex-direction: column; gap: 1px; }
+.sheet li .name { font-size: 16px; }
+.sheet li img, .sheet li .noimg { width: 64px; height: 48px; border-radius: 8px; object-fit: cover; background: var(--fill); flex: none; }
+.sheet li.empty { color: var(--dim); font-size: 15px; }
+.sheet .add { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; margin-top: 8px; height: 44px; border: 0; border-radius: 14px; background: var(--card); color: var(--acc); font-size: 16px; cursor: pointer; transition: transform var(--d3) var(--bounce); }
+.sheet .add:active { transform: scale(.97); transition-duration: var(--d-press); }
+
+/* Phones: large title, a glass tab bar floating at the bottom, a blurred top edge. */
+.morebtn { display: none; position: absolute; z-index: 5; top: calc(var(--top) + 14px); right: 16px; width: 40px; height: 40px; border-radius: 50%; padding: 0; place-items: center; color: var(--fg); cursor: pointer; line-height: 0; transition: background var(--d2), color var(--d2); }
+.morebtn svg { width: 22px; height: 22px; fill: currentColor; transition: transform var(--d3) var(--bounce); }
+.morebtn:active svg { transform: scale(.82); transition-duration: var(--d-press); }
+.morebtn.on { background: var(--acc); color: var(--onacc); border-color: transparent; }
+.morebtn.new::after { content: ""; position: absolute; top: 0; right: 0; width: 10px; height: 10px; border-radius: 50%; background: var(--danger); box-shadow: 0 0 0 2px var(--bg); animation: pop var(--d3) var(--bounce) both; }
+.morebtn.on.new::after { box-shadow: 0 0 0 2px var(--bg); }
+/* The menu: a glass popover that grows out of its button and shrinks back into it. */
+.scrim { position: fixed; inset: 0; z-index: 25; }
+/* A game's own actions: the same glass menu, grown out of its ⋯ button. */
+.menu.rowmenu { right: auto; width: 220px; }
+.menu.rowmenu.up { transform-origin: bottom right; }
+.menu button.danger { color: var(--danger); }
+.menu { position: fixed; z-index: 26; top: calc(var(--top) + 62px); right: 16px; width: 248px; padding: 6px; border-radius: 24px; display: flex; flex-direction: column;
+  background: var(--glass-strong); transform-origin: top right; animation: menu-in var(--d3) var(--bounce) both; }
+.menu.out { animation: menu-out var(--d1) ease-in both; pointer-events: none; }
+@keyframes menu-in { from { opacity: 0; transform: scale(.5); } }
+@keyframes menu-out { to { opacity: 0; transform: scale(.85); } }
+.menu button { position: relative; display: flex; align-items: center; gap: 14px; height: 48px; padding: 0 14px; border: 0; background: none; border-radius: 18px; color: var(--fg);
+  font-size: 17px; font-weight: 400; letter-spacing: -.01em; text-align: left; cursor: pointer; transition: background var(--d2), transform var(--d3) var(--bounce); }
+.menu button + button::before { content: ""; position: absolute; top: 0; left: 50px; right: 14px; height: 1px; background: var(--sep); }
+.menu button:active { background: var(--fill); transform: scale(.97); transition-duration: var(--d-press); }
+.menu button svg { flex: none; width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.menu button.on { color: var(--acc); }
+.menu button.on::after { content: ""; margin-left: auto; width: 12px; height: 7px; border: solid currentColor; border-width: 0 0 2px 2px; transform: translateY(-2px) rotate(-45deg); }
+.menu button span { position: relative; }
+.menu button.new span::after { content: ""; position: absolute; left: 100%; top: 50%; width: 7px; height: 7px; margin: -3.5px 0 0 8px; border-radius: 50%; background: var(--danger); }
+/* Appearance: light/dark/auto and the accent colour, in a popover on the theme button. */
+.menu.look { top: auto; right: auto; bottom: 26px; left: calc(max(28px, calc(50% - 492px)) + 58px); width: min(284px, calc(100vw - 32px)); padding: 14px; gap: 14px; transform-origin: bottom left;
+  background: color-mix(in srgb, var(--bg) 80%, transparent) !important; }
+.look h3 { margin: 0 4px; font-size: 13px; font-weight: 600; color: var(--dim); }
+.look .seg { position: relative; isolation: isolate; display: grid; grid-template-columns: repeat(3, 1fr); padding: 3px; border-radius: 999px; background: var(--fill); }
+.look .seg::before { content: ""; position: absolute; z-index: -1; top: 3px; bottom: 3px; left: 3px; width: calc((100% - 6px) / 3); border-radius: 999px; background: var(--seg);
+  box-shadow: 0 3px 8px rgba(0,0,0,.12), 0 3px 1px rgba(0,0,0,.04); transform: translateX(calc(var(--i, 0) * 100%)); transition: transform var(--d3) var(--bounce); }
+.look .seg button { height: 32px; padding: 0; justify-content: center; font-size: 14px; font-weight: 500; color: var(--dim); }
+.look .seg button.on { color: var(--fg); font-weight: 600; }
+.look .seg button::before, .look .seg button::after, .look .dots button::before, .look .dots button::after { display: none !important; }
+.look .dots { display: grid; grid-template-columns: repeat(8, 1fr); gap: 2px; justify-items: center; padding: 4px 0; }
+.look .dots button { width: 26px; height: 26px; padding: 0; border-radius: 50%; background: var(--c); box-shadow: 0 0 0 0 var(--c); }
+.look .dots button.on { box-shadow: 0 0 0 2px var(--glass-strong), 0 0 0 4px var(--c); }
+.look .dots button:active { background: var(--c); transform: scale(.85); }
+/* Home Screen app: header starts below the status bar. */
+@media (display-mode: standalone) and (max-width: 760px) { :root { --top: calc(env(safe-area-inset-top) + 20px); } }
+/* iOS Home Screen apps do not always match display-mode: navigator.standalone marks them too. */
+@media (max-width: 760px) { :root.app { --top: calc(env(safe-area-inset-top) + 20px); } }
+@media (max-width: 760px) {
+  main { display: block; padding: calc(var(--top) + 18px) 16px calc(112px + env(safe-area-inset-bottom)); }
+  header { padding: 6px 4px 18px; text-align: center; }
+  .logo { margin: 0 auto; max-width: 168px; }
+  .sub { display: none; }
+  .title { font-size: 32px; margin-top: 12px; }
+  nav { position: fixed; z-index: 20; left: 12px; right: 12px; bottom: calc(10px + env(safe-area-inset-bottom)); top: auto; margin: 0; padding: 5px; border-radius: 999px; display: block; overflow: hidden; animation: bar-in var(--d4) var(--spring) both; }
+  /* The bar holds the six consoles and scrolls sideways when they do not fit; the other pages live in the menu top right. */
+  nav { max-height: none; overflow-y: hidden; }
+  nav .row.games { flex: 1 0 auto; }
+  nav .row.games button { flex: 1 0 auto; min-width: 62px; padding: 0 6px; }
+  nav .track { flex-direction: row; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+  nav .track .row.more { display: none; }
+  .morebtn { display: grid; }
+  nav .track::-webkit-scrollbar { display: none; }
+  nav .row, nav .row + .row { display: flex; flex-direction: row; margin: 0; padding: 0; border: 0; }
+  nav .pill { top: 0; bottom: 0; height: auto; left: 0; right: auto; width: var(--w, 0); transform: translateX(var(--x, 0)); background: var(--pill); border-radius: 999px; box-shadow: inset 0 1px 0 rgba(255,255,255,.28), 0 1px 4px rgba(0,0,0,.2); transition: transform var(--d3) var(--bounce), width var(--d3) var(--bounce), opacity var(--d2); }
+  nav button { flex: none; flex-direction: column; justify-content: center; gap: 3px; min-width: 70px; width: auto; height: 56px; padding: 0 11px; border-radius: 999px; font-size: 9.5px; letter-spacing: .04em; text-align: center; }
+  nav button.on { color: var(--acc); }
+  nav button svg { width: 24px; height: 24px; }
+  nav button.new span::after { left: calc(50% + 8px); right: auto; top: -29px; margin: 0; }
+  nav button.new.on span::after { background: var(--acc); }
+  .theme { position: absolute; top: calc(var(--top) + 14px); left: 16px; right: auto; bottom: auto; width: 40px; height: 40px; }
+  .menu.look { top: calc(var(--top) + 62px); bottom: auto; left: 16px; transform-origin: top left; }
+  #msg { top: calc(var(--top) + 8px); }
+  /* Offline: the pill floats just above the tab bar, out of the blurred status bar area. */
+  #ro { top: auto; bottom: calc(86px + env(safe-area-inset-bottom)); }
+  li { padding: 12px 14px; gap: 8px; }
+  li .txt { flex-direction: column; align-items: stretch; gap: 1px; }
+  li .name { font-size: 16px; } li .size { font-size: 12.5px; }
+  li:has(input) { flex-wrap: wrap; } li:has(input) input { flex-basis: 100%; }
+  ul.shots { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 12px; }
+  .sort button { font-size: 12.5px; letter-spacing: -.02em; padding: 8px 0; }
+  footer { margin-bottom: 8px; }
+}
+@keyframes bar-in { from { opacity: 0; transform: translateY(40px) scale(.96); } }
+@media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; } }
 </style>
 </head>
 <body>
 <main>
-  <button class="theme" id="theme" aria-label="Light" title="Light"><svg width="46" height="26" viewBox="0 0 46 26">
-    <g class="off"><rect x="1" y="1" width="44" height="24" rx="12" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="13" cy="13" r="6.5" fill="currentColor"/></g>
-    <g class="on"><mask id="cut"><rect width="46" height="26" fill="#fff"/><circle cx="33" cy="13" r="8" fill="#000"/></mask><rect x="1" y="1" width="44" height="24" rx="12" fill="currentColor" mask="url(#cut)"/></g>
-  </svg></button>
   <header>
     <img class="logo" src="logo.png" alt="slot. x GRAVY">
     <div class="sub">Manager</div>
+    <div id="ro" hidden><i></i>Offline · last list, read only</div>
   </header>
-  <div class="news" id="news" hidden><span><b id="newsv"></b> is out</span><button id="newsgo">Update</button></div>
-  <nav id="tabs"></nav>
-  <div class="update" id="update" hidden></div>
-  <input type="file" accept="image/*" hidden id="labelpick">
-  <label class="drop" id="drop"><b>Drop files here</b> or tap to choose<input type="file" multiple hidden id="pick">
-    <div id="up"></div></label>
-  <div class="update" id="after" hidden></div>
-  <div class="update" id="ra" hidden></div>
+  <nav id="tabs" class="nav-glass"></nav>
+  <div class="stage" id="stage">
+    <h1 class="title" id="title"></h1>
+    <div class="news" id="news" hidden><span><b id="newsv"></b> is out</span><button id="newsgo">Update</button></div>
+    <div class="update" id="update" hidden></div>
+    <input type="file" accept="image/*" hidden id="labelpick">
+    <label class="drop" id="drop"><svg viewBox="0 0 24 24"><path d="M12 15.5V4M7.5 8.5 12 4l4.5 4.5M4.5 14v3.5A2.5 2.5 0 0 0 7 20h10a2.5 2.5 0 0 0 2.5-2.5V14"/></svg><b>Drop files here</b> or tap to choose<input type="file" multiple hidden id="pick">
+      <div id="up"></div></label>
+    <div class="update" id="after" hidden></div>
+    <div class="update" id="ra" hidden></div>
+    <div class="find" id="find" hidden><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></svg><input id="q" type="search" placeholder="Search" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" aria-label="Search"><button id="qx" hidden aria-label="Clear" title="Clear">&times;</button></div>
+    <div class="sort" id="sort" hidden></div>
+    <ul id="list"></ul>
+    <footer><span id="count"></span><span id="free"></span></footer>
+  </div>
   <div id="msg"></div>
-  <div class="sort" id="sort" hidden></div>
-  <ul id="list"></ul>
-  <footer><span id="count"></span><span id="free"></span></footer>
+  <button class="theme" id="theme" aria-label="Appearance" title="Appearance"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor"/></svg></button>
+  <button class="morebtn" id="morebtn" aria-label="More" title="More"><svg viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="18.5" cy="12" r="2"/></svg></button>
 </main>
+<div class="scrim" id="scrim" hidden></div>
+<div class="menu" id="menu" hidden></div>
+<div class="menu rowmenu" id="rowmenu" hidden></div>
+<div class="menu look" id="look" hidden>
+  <h3>Appearance</h3>
+  <div class="seg" id="mode"><button data-m="light">Light</button><button data-m="dark">Dark</button><button data-m="auto">Auto</button></div>
+  <h3>Accent colour</h3>
+  <div class="dots" id="dots"></div>
+</div>
 <div class="viewer" id="viewer" hidden><img id="big" alt=""><p id="bigname"></p></div>
-<div class="pin" id="lock" hidden>
+<div class="sheet" id="sheet" hidden><div class="card" id="sheetcard"></div><input type="file" hidden id="savepick"></div>
+<div class="pin" id="lock" hidden><div class="card" id="pincard">
   <div class="sub">Enter PIN</div>
   <input id="pin" inputmode="numeric" maxlength="4" autocomplete="off">
   <label class="keep"><input type="checkbox" id="keep"> Remember this phone</label>
-  <p id="pinwhy">Shown on your console under Network › GRAVY Manager</p>
-</div>
+  <p id="pinwhy">Shown on your console under Gravy Manager</p>
+</div></div>
+<div class="pin off" id="off" hidden><div class="card">
+  <div class="ico"><svg viewBox="0 0 24 24"><path d="M2.5 8.8a14 14 0 0 1 19 0M5.6 12.2a9.5 9.5 0 0 1 12.8 0M8.7 15.5a5 5 0 0 1 6.6 0"/><circle cx="12" cy="19" r="1" fill="currentColor" stroke="none"/><path d="M3.5 3.5l17 17"/></svg></div>
+  <div class="sub" id="offt">No connection</div>
+  <p id="offp"></p>
+  <div class="try"><span class="spin"></span>Reconnecting...</div>
+</div></div>
 <script>
+if (navigator.standalone) document.documentElement.classList.add("app");
+addEventListener("gesturestart", e => e.preventDefault());
+
 // Light or dark, remembered on this browser only.
 function theme(light) {
   document.documentElement.dataset.theme = light ? "light" : "dark";
@@ -158,20 +386,39 @@ const ICON = {
   no: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>',
   lbl: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3" width="11" height="10" rx="1.5"/><path d="M2.5 11l3.5-3.5 3 3 1.5-1.5 3 3"/><circle cx="10.5" cy="6" r=".9"/></svg>',
   del: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4"/></svg>',
+  sav: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 2.5h8l2.5 2.5v8.5H3z"/><path d="M5.5 2.5v3h4.5v-3M5.5 13.5V10h5v3.5"/></svg>',
+  more: '<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><circle cx="3.5" cy="8" r="1.3"/><circle cx="8" cy="8" r="1.3"/><circle cx="12.5" cy="8" r="1.3"/></svg>',
+  up: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 10.5v-8M4.5 6 8 2.5 11.5 6M3 13.5h10"/></svg>',
 };
-const SYS = ["GB", "GBC", "GBA", "NES", "SNES", "BIOS", "WALLPAPERS", "SCREENSHOTS", "RA", "UPDATE"];
+const SYS = ["GB", "GBC", "GBA", "NES", "SNES", "PSX", "BIOS", "WALLPAPERS", "SCREENSHOTS", "RA", "UPDATE"];
 const UPDATE = s => s == "UPDATE";
 const RA = s => s == "RA";
 const SHOTS = s => s == "SCREENSHOTS";
 const PICTURES = s => s == "WALLPAPERS" || s == "SCREENSHOTS";
 const LOGS = s => s == "LOGS";
-const NAME = { RA: "Achievements" };
+const NAME = { RA: "Achievements", PSX: "PSX" };
+const TITLE = { GB: "Game Boy", GBC: "Game Boy Color", GBA: "Game Boy Advance", NES: "NES", SNES: "Super NES", PSX: "PSX", BIOS: "BIOS", WALLPAPERS: "Wallpapers", SCREENSHOTS: "Screenshots", RA: "Achievements", UPDATE: "Update", LOGS: "Logs" };
+// Tab glyphs in the style of SF Symbols: 24 grid, 1.7 stroke, drawn in the text colour.
+const TABICON = {
+  GB: '<path d="M7.5 2.5h9a2 2 0 0 1 2 2V16a5.5 5.5 0 0 1-5.5 5.5H7.5a2 2 0 0 1-2-2v-15a2 2 0 0 1 2-2z"/><path d="M9.4 5.2h5.2a1 1 0 0 1 1 1v2.9a2.2 2.2 0 0 1-2.2 2.1H9.4a1 1 0 0 1-1-1V6.2a1 1 0 0 1 1-1z"/><path d="M9.4 15.03v2.94M7.93 16.5h2.94"/><g fill="currentColor" stroke="none"><circle cx="15.9" cy="15.5" r=".82"/><circle cx="13.9" cy="17.7" r=".82"/></g>',
+  GBC: '<path d="M7.5 2.5h9a2 2 0 0 1 2 2V18.5a3 3 0 0 1-3 3H8.5a3 3 0 0 1-3-3V4.5a2 2 0 0 1 2-2z"/><rect x="8.4" y="5.2" width="7.2" height="6" rx="1"/><path d="M9.4 15.03v2.94M7.93 16.5h2.94"/><g fill="currentColor" stroke="none"><circle cx="15.9" cy="15.5" r=".82"/><circle cx="13.9" cy="17.7" r=".82"/></g>',
+  GBA: '<path d="M7.34 6.3H 16.66L 20.48 7Q 22.18 7.3 22.28 8.9L 22.6 14.6Q 22.71 16.4 20.9 16.9C 17.6 17.8 14.6 18 12 18C 9.4 18 6.4 17.8 3.1 16.9Q 1.29 16.4 1.4 14.6L 1.72 8.9Q 1.82 7.3 3.52 7Z"/><rect x="8.8" y="8.9" width="6.4" height="5.6" rx="1.1"/><path d="M5.4 10.23v2.94M3.93 11.7h2.94"/><g fill="currentColor" stroke="none"><circle cx="17.5" cy="12.6" r=".82"/><circle cx="19.5" cy="10.8" r=".82"/></g>',
+  NES: '<rect x="2" y="7.2" width="20" height="9.6" rx="2"/><path d="M6.5 10.53v2.94M5.03 12h2.94"/><g fill="currentColor" stroke="none"><circle cx="16.8" cy="12.5" r=".82"/><circle cx="19.3" cy="12.5" r=".82"/></g>',
+  SNES: '<g transform="translate(2 -16.67) scale(.02167)" stroke-width="69"><path d="M222 1137H701A203 203 0 1 1 580 1497Q560 1477 540 1477H385Q365 1477 345 1497A203 203 0 1 1 222 1137Z"/><path d="M135 1124Q170 1105 215 1105M708 1105Q752 1105 790 1124"/><path d="M211 1255v136M143 1323h136"/><g fill="currentColor" stroke="none"><circle cx="702" cy="1243" r="38"/><circle cx="620" cy="1325" r="38"/><circle cx="784" cy="1325" r="38"/><circle cx="702" cy="1407" r="38"/></g></g>',
+  PSX: '<g transform="translate(.1 1.2)" stroke-width="1.15"><path d="M7.7 5.84H16.1A3.7 3.7 0 0 1 21.77 8.97C21.9 11 22.4 13 22.3 14.6C22.2 16.5 21.2 17.6 20 17.6C19.1 17.6 18.5 17.1 18 16.2L15.9 11.9H7.9L5.8 16.2C5.3 17.1 4.7 17.6 3.8 17.6C2.6 17.6 1.6 16.5 1.5 14.6C1.4 13 1.9 11 2.03 8.97A3.7 3.7 0 0 1 7.7 5.84Z"/><path d="M4.3 5.56V4.6Q4.3 3.9 5 3.9H6.4Q7.1 3.9 7.1 4.6V5.53M19.5 5.56V4.6Q19.5 3.9 18.8 3.9H17.4Q16.7 3.9 16.7 4.6V5.53"/><circle cx="5.73" cy="8.97" r="3.7"/><circle cx="18.07" cy="8.97" r="3.7"/><path d="M5.73 7.5v2.94M4.26 8.97h2.94"/><g fill="currentColor" stroke="none"><circle cx="18.07" cy="7.72" r=".7"/><circle cx="18.07" cy="10.22" r=".7"/><circle cx="16.82" cy="8.97" r=".7"/><circle cx="19.32" cy="8.97" r=".7"/></g></g>',
+  BIOS: '<rect x="6" y="6" width="12" height="12" rx="2.5"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><path d="M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3"/>',
+  WALLPAPERS: '<rect x="3" y="4.5" width="18" height="15" rx="3"/><circle cx="9" cy="10" r="1.6"/><path d="M3.5 17l5-4.5 4 3.5 3-2.5 5 4"/>',
+  SCREENSHOTS: '<path d="M4 8V6.5A2.5 2.5 0 0 1 6.5 4H8M16 4h1.5A2.5 2.5 0 0 1 20 6.5V8M20 16v1.5a2.5 2.5 0 0 1-2.5 2.5H16M8 20H6.5A2.5 2.5 0 0 1 4 17.5V16"/><circle cx="12" cy="12" r="3.2"/>',
+  RA: '<path d="M8 4h8v5a4 4 0 0 1-8 0zM8 6H5v1.5A3 3 0 0 0 8 10.5M16 6h3v1.5a3 3 0 0 1-3 3M12 13v4M8.5 20h7M10 17h4"/>',
+  UPDATE: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v8M8.5 12l3.5 3.5 3.5-3.5"/>',
+  LOGS: '<path d="M7 3.5h7l4 4V19a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 6 19V5a1.5 1.5 0 0 1 1-1.5zM13.5 3.5V8H18M8.5 12h7M8.5 15.5h7"/>',
+};
 // A hidden Logs tab for the maker: five taps on the logo turn it on or off, remembered on this
 // browser. The PIN still guards it, like everything else here.
 try { if (localStorage.getItem("logs") == "1") SYS.push("LOGS"); } catch (e) {}
-const GAMES = s => SYS.indexOf(s) < 5;
-const EXT = { gb: "GB", gbc: "GBC", gba: "GBA", nes: "NES", sfc: "SNES", smc: "SNES", bin: "BIOS", png: "WALLPAPERS" };
-let sys = "GB", data = null, pin = "", key = "", renaming = null, labeling = null;
+const GAMES = s => SYS.indexOf(s) < 6;
+const EXT = { gb: "GB", gbc: "GBC", gba: "GBA", nes: "NES", sfc: "SNES", smc: "SNES", cue: "PSX", chd: "PSX", pbp: "PSX", iso: "PSX", img: "PSX", m3u: "PSX", bin: "BIOS", png: "WALLPAPERS" };
+let q = "", sys = "GB", data = null, pin = "", key = "", renaming = null, labeling = null;
 // How the games are sorted, remembered on this browser: A-Z, added, played or label, and
 // whether turned round (Z-A, oldest, least played, no label first).
 let sortBy = "az", sortBack = false;
@@ -205,10 +452,40 @@ const $ = id => document.getElementById(id);
 const esc = t => t.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 const size = n => n < 1048576 ? Math.round(n / 1024) + " KB" : (n / 1048576).toFixed(1) + " MB";
 const url = (s, n) => "/api/games/" + s + "/" + encodeURIComponent(n);
-function say(t) { $("msg").textContent = t || ""; }
+let sayTimer;
+function say(t) {
+  const m = $("msg");
+  clearTimeout(sayTimer); m.classList.remove("out");
+  m.textContent = t || "";
+  if (t) sayTimer = setTimeout(() => { m.classList.add("out"); sayTimer = setTimeout(() => { m.textContent = ""; m.classList.remove("out"); }, 200); }, 6000);
+}
 
+// Lost the console (restart, sleep, other Wi-Fi): cover the page so it never looks usable,
+// knock until it answers, then load the page fresh (after an update: the new version).
+let offTimer = null;
+async function reachable() {
+  const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 3000);
+  try { return (await fetch("/api/name", { cache: "no-store", signal: ctl.signal })).ok; } catch (e) { return false; } finally { clearTimeout(t); }
+}
+function offline(restarting) {
+  // With a list on screen the page stays usable to read; a restart or a lock still covers it.
+  const keep = !restarting && data && $("lock").hidden && !RA(sys) && !UPDATE(sys);
+  document.body.classList.toggle("ro", !!keep); $("ro").hidden = !keep;
+  if (keep) { closeMenu(); if (!offTimer) { const knock = async () => { if (await reachable()) location.reload(); else offTimer = setTimeout(knock, 2000); }; offTimer = setTimeout(knock, 2000); } return; }
+  $("offt").textContent = restarting ? "Console restarting" : "No connection";
+  $("offp").textContent = restarting ? "The page comes back by itself when the console has started." : "The console is off, asleep or on another Wi-Fi. This page comes back by itself.";
+  if (!$("off").hidden) return;
+  $("off").hidden = false; closeMenu();
+  // A restart first has to go down: wait a bit so the old version doesn't answer.
+  const knock = async () => { if (await reachable()) location.reload(); else offTimer = setTimeout(knock, 2000); };
+  clearTimeout(offTimer); offTimer = setTimeout(knock, restarting ? 6000 : 2000);
+}
+setInterval(async () => { if (document.visibilityState == "visible" && $("off").hidden && !(await reachable())) offline(false); }, 5000);
+document.addEventListener("visibilitychange", async () => { if (document.visibilityState == "visible" && $("off").hidden && !(await reachable())) offline(false); });
 async function api(method, path, body) {
-  const r = await fetch(path, { method, body, headers: { "X-Pin": pin, "X-Key": key } });
+  let r;
+  try { r = await fetch(path, { method, body, headers: { "X-Pin": pin, "X-Key": key } }); }
+  catch (e) { if (!(await reachable())) { offline(false); throw new Error(""); } throw e; }
   if (r.status == 401 || r.status == 403) { locked(await r.text()); throw new Error(""); }
   if (!r.ok) throw new Error(await r.text());
   return r;
@@ -234,7 +511,7 @@ $("pin").oninput = async () => {
       try { key = await (await api("POST", "/api/remember")).text(); localStorage.setItem("key", key); } catch (e) {}
     }
   }
-  catch (e) { $("pinwhy").textContent = "Wrong PIN, try again"; }
+  catch (e) { $("pinwhy").textContent = "Wrong PIN, try again"; const c = $("pincard"); c.classList.remove("shake"); void c.offsetWidth; c.classList.add("shake"); }
 };
 
 async function load() {
@@ -243,6 +520,16 @@ async function load() {
   SYS.filter(GAMES).forEach(s => (data.systems[s] || []).forEach((g, i) => g[5] = i));
   render();
 }
+// Search: every word typed must be in the name (capitals and accents ignored). Rows keep their place in the full list.
+const fold = t => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+function vis(games, fn) {
+  const w = fold(q).split(/\s+/).filter(Boolean);
+  const out = games.map((g, i) => [g, i]).filter(([g]) => { const n = fold(g[0]); return w.every(x => n.includes(x)); }).map(([g, i]) => fn(g, i));
+  shown = out.length;
+  return out.length || !games.length ? out : [`<li class="none"><span class="name" style="color:var(--dim)">No results for “${esc(q)}”</span></li>`];
+}
+let shown = 0;
+const counted = (n, one) => (q ? shown + " of " + n : n) + one;
 function sortGames(games) {
   const az = (a, b) => a[5] - b[5];
   const by = { az, added: (a, b) => b[3] - a[3], played: (a, b) => b[4] - a[4], label: (a, b) => b[2] - a[2] }[sortBy] || az;
@@ -253,15 +540,51 @@ function played(secs) {
   const m = Math.round(secs / 60);
   return m < 60 ? m + " min" : Math.floor(m / 60) + " h" + (m % 60 ? " " + (m % 60) + " min" : "");
 }
+// The selection pill: under the chosen tab, down the sidebar or along the phone's tab bar.
+function movePill() {
+  const nav = $("tabs"), pill = nav.querySelector(".pill"), on = nav.querySelector("button.on");
+  if (!pill || !on) return;
+  if (!on.offsetWidth) { pill.classList.remove("ready"); return; }
+  // Layout offsets inside the track (not screen rects: the bar may still be animating in).
+  pill.style.setProperty("--y", on.offsetTop + "px");
+  pill.style.setProperty("--x", on.offsetLeft + "px");
+  pill.style.setProperty("--w", on.offsetWidth + "px");
+  pill.style.height = window.matchMedia("(max-width: 760px)").matches ? "" : on.offsetHeight + "px";
+  if (!pill.classList.contains("ready")) { pill.style.transition = "none"; void pill.offsetWidth; pill.style.transition = ""; }
+  pill.classList.add("ready");
+  const track = pill.parentNode;
+}
+addEventListener("resize", movePill);
+// Anything that changes a tab's size (fonts arriving, the update dot) moves the pill with it.
+const watchTabs = new ResizeObserver(() => movePill());
+if (document.fonts) document.fonts.ready.then(movePill);
+// A tab change plays the page's arrival again.
+function arrive() { const st = $("stage"); st.classList.remove("in"); void st.offsetWidth; st.classList.add("in"); }
 function render() {
-  // The games on the first row, everything else on the second.
-  $("tabs").innerHTML = [SYS.slice(0, 5), SYS.slice(5)].map((row, i) => `<div class="row ${i ? "more" : "games"}">` +
-    row.map(s => `<button class="${s == sys ? "on" : ""}" data-s="${s}"><span>${NAME[s] || s}</span></button>`).join("") + "</div>").join("");
+  // Tabs are built once (again when the Logs tab comes or goes), so the selection pill can glide between them.
+  const tabs = $("tabs");
+  if (tabs.dataset.n != SYS.length) {
+    tabs.dataset.n = SYS.length;
+    tabs.innerHTML = `<div class="track"><i class="pill"></i>` + [SYS.slice(0, 6), SYS.slice(6)].map((row, i) => `<div class="row ${i ? "more" : "games"}">` +
+      row.map(s => `<button data-s="${s}"><svg viewBox="0 0 24 24">${TABICON[s] || ""}</svg><span>${NAME[s] || s}</span></button>`).join("") + "</div>").join("") + "</div>";
+    $("menu").innerHTML = SYS.slice(6).map(s => `<button data-s="${s}"><svg viewBox="0 0 24 24">${TABICON[s] || ""}</svg><span>${TITLE[s] || s}</span></button>`).join("");
+  }
+  document.querySelectorAll("#tabs button, #menu button").forEach(b => b.classList.toggle("on", b.dataset.s == sys));
+  $("morebtn").classList.toggle("on", SYS.indexOf(sys) >= 6);
+  movePill();
+  { const on = tabs.querySelector("button.on"); if (on && on.closest(".games")) on.scrollIntoView({ inline: "center", block: "nearest", behavior: "smooth" }); }
+  watchTabs.disconnect(); tabs.querySelectorAll("button").forEach(b => watchTabs.observe(b));
+  $("title").textContent = TITLE[sys] || sys;
   const games = data && data.systems[sys] || [];
   $("sort").hidden = !GAMES(sys) || games.length < 2;
+  $("find").hidden = RA(sys) || UPDATE(sys) || games.length < 2;
+  if ($("find").hidden) q = "";
+  if ($("q").value != q) $("q").value = q;
+  $("qx").hidden = !q;
   if (GAMES(sys)) {
     sortGames(games);
-    $("sort").innerHTML = "<span>Sort</span>" + SORTS.map(([k, a, z]) =>
+    $("sort").style.setProperty("--i", Math.max(0, SORTS.findIndex(x => x[0] == sortBy)));
+    $("sort").innerHTML = SORTS.map(([k, a, z]) =>
       `<button class="${k == sortBy ? "on" : ""}" data-sort="${k}">${k == sortBy && sortBack ? z : a}</button>`).join("");
   }
   $("drop").hidden = SHOTS(sys) || RA(sys) || LOGS(sys);
@@ -276,19 +599,19 @@ function render() {
   if (UPDATE(sys)) { updated(); return; }
   $("list").className = SHOTS(sys) ? "shots" : "";
   if (LOGS(sys)) {
-    $("list").innerHTML = games.length ? games.map(([n, b], i) => `<li><div class="txt"><span class="name">${esc(n)}</span><span class="size">${size(b)}</span></div>` +
+    $("list").innerHTML = games.length ? vis(games, ([n, b], i) => `<li><div class="txt"><span class="name">${esc(n)}</span><span class="size">${size(b)}</span></div>` +
       `<button class="ico" data-get="${i}" aria-label="Download" title="Download">${ICON.get}</button></li>`).join("")
       : `<li><span class="name" style="color:var(--dim)">No logs yet</span></li>`;
-    $("count").textContent = games.length + " log" + (games.length == 1 ? "" : "s");
+    $("count").textContent = counted(games.length, " log" + (games.length == 1 ? "" : "s"));
     $("free").textContent = "";
     return;
   }
-  if (SHOTS(sys)) $("list").innerHTML = games.length ? games.map(([n, b], i) => {
+  if (SHOTS(sys)) $("list").innerHTML = games.length ? vis(games, ([n, b], i) => {
     const [game, when] = caption(n);
     return `<li><img class="thumb" data-view="${i}" alt=""><div class="cap"><div><span class="name">${esc(game)}</span><span class="size">${when}</span></div>` +
       `<button class="ico" data-get="${i}" aria-label="Download" title="Download">${ICON.get}</button><button class="ico" data-del="${i}" aria-label="Delete" title="Delete">${ICON.del}</button></div></li>`;
   }).join("") : `<li class="none"><span class="name" style="color:var(--dim)">No screenshots yet</span></li>`;
-  else $("list").innerHTML = games.length ? games.map((g, i) => { const [n, b, l] = g; return labeling == n
+  else $("list").innerHTML = games.length ? vis(games, (g, i) => { const [n, b, l] = g; return labeling == n
     ? `<li class="label"><img class="lthumb" data-lthumb="${i}" alt="" ${l ? "" : "hidden"}><div class="txt"><span class="name">${esc(n.replace(/\.[^.]*$/, ""))}</span>` +
       `<span class="size">${l ? "Replace or remove" : "Add your own"}</span></div>` +
       `<button class="ico" data-pickl="${i}" aria-label="Choose picture" title="Choose picture">${ICON.lbl}</button>` +
@@ -296,12 +619,12 @@ function render() {
       `<button class="ico" data-cancel aria-label="Close" title="Close">${ICON.no}</button></li>`
     : renaming == n
     ? `<li><input id="to" value="${esc(n)}"><button class="ico" data-save="${i}" aria-label="Save" title="Save">${ICON.ok}</button><button class="ico" data-cancel aria-label="Cancel" title="Cancel">${ICON.no}</button></li>`
-    : `<li>${PICTURES(sys) ? `<img class="thumb" data-view="${i}" alt="">` : ""}<div class="txt"><span class="name">${esc(n)}</span><span class="size">${size(b)}${GAMES(sys) ? (l ? " · Label" : " · No label") + extra(g) : ""}</span></div>` +
-      (GAMES(sys) ? `<button class="ico" data-lbl="${i}" aria-label="Label" title="Your own label">${ICON.lbl}</button>` : "") +
-      `<button class="ico" data-ren="${i}" aria-label="Rename" title="Rename">${ICON.ren}</button><button class="ico" data-del="${i}" aria-label="Delete" title="Delete">${ICON.del}</button></li>`; }).join("")
+    : `<li>${PICTURES(sys) ? `<img class="thumb" data-view="${i}" alt="">` : ""}<div class="txt"><span class="name">${esc(n)}</span><span class="size">${size(b)}${GAMES(sys) ? extra(g) + `<span class="has${l ? "" : " no"}" title="${l ? "Label" : "No label"}">${ICON.lbl}</span>` : ""}</span></div>` +
+      (GAMES(sys) ? `<button class="ico" data-more="${i}" aria-label="More" title="More">${ICON.more}</button></li>`
+        : `<button class="ico" data-ren="${i}" aria-label="Rename" title="Rename">${ICON.ren}</button><button class="ico" data-del="${i}" aria-label="Delete" title="Delete">${ICON.del}</button></li>`); }).join("")
     : `<li><span class="name" style="color:var(--dim)">Nothing here yet</span></li>`;
   const what = GAMES(sys) ? " game" : SHOTS(sys) ? " screenshot" : " file";
-  $("count").textContent = games.length + what + (games.length == 1 ? "" : "s");
+  $("count").textContent = counted(games.length, what + (games.length == 1 && !q ? "" : "s"));
   $("free").textContent = data ? (data.free / 1073741824).toFixed(1) + " GB free on SD card" : "";
   if (PICTURES(sys)) thumbs(games);
   const lt = $("list").querySelector("img.lthumb:not([hidden])");
@@ -317,6 +640,9 @@ function extra(g) {
   if (sortBy == "played") return g[4] >= 60 ? " · " + played(g[4]) : " · Not played";
   return "";
 }
+$("q").oninput = () => { q = $("q").value; renaming = labeling = null; render(); };
+$("q").onkeydown = e => { if (e.key == "Escape") { q = ""; render(); } if (e.key == "Enter") $("q").blur(); };
+$("qx").onclick = () => { q = ""; render(); $("q").focus(); };
 $("sort").onclick = e => {
   const k = e.target.dataset.sort;
   if (!k) return;
@@ -354,11 +680,33 @@ function thumbs(games) {
     picture(n, b).then(src => img.src = src).catch(() => {});
   });
 }
-async function view(i) {
-  const [n, b] = data.systems[sys][i];
-  $("big").src = await picture(n, b);
-  $("bigname").textContent = SHOTS(sys) ? caption(n).filter(Boolean).join(" · ") : n;
+let vi = -1;
+async function view(i, dir = 0) {
+  const list = data.systems[sys];
+  if (i < 0 || i >= list.length) return;
+  const [n, b] = list[i], img = $("big");
+  const src = await picture(n, b);
+  vi = i;
+  if (dir) { img.classList.remove("drag"); img.style.transition = "none"; img.style.transform = `translateX(${dir * 60}px)`; img.style.opacity = 0; img.getBoundingClientRect(); img.style.transition = ""; }
+  img.src = src;
+  img.style.transform = ""; img.style.opacity = "";
+  const name = SHOTS(sys) ? caption(n).filter(Boolean).join(" · ") : n;
+  $("bigname").textContent = list.length > 1 ? `${name} · ${i + 1}/${list.length}` : name;
+  if (!dir) { img.style.animation = ""; }
   $("viewer").hidden = false;
+}
+{
+  const v = $("viewer"), img = $("big"); let x0 = null, dx = 0, moved = false;
+  v.addEventListener("pointerdown", e => { x0 = e.clientX; dx = 0; moved = false; img.classList.add("drag"); });
+  v.addEventListener("pointermove", e => { if (x0 == null) return; dx = e.clientX - x0; if (Math.abs(dx) > 8) moved = true; if (moved) { img.style.animation = "none"; img.style.transform = `translateX(${dx}px)`; } });
+  const end = () => {
+    if (x0 == null) return; const d = dx; x0 = null; img.classList.remove("drag");
+    if (Math.abs(d) > 50) { const to = vi + (d < 0 ? 1 : -1); if (to >= 0 && to < data.systems[sys].length) { view(to, d < 0 ? 1 : -1); return; } }
+    img.style.transform = "";
+  };
+  v.addEventListener("pointerup", e => { const tap = !moved; end(); if (tap) closeViewer(); });
+  v.addEventListener("pointercancel", end);
+  addEventListener("keydown", e => { if (v.hidden) return; if (e.key == "ArrowRight") view(vi + 1, 1); else if (e.key == "ArrowLeft") view(vi - 1, -1); else if (e.key == "Escape") closeViewer(); });
 }
 // A game's own label: any picture from the phone, sent to the console as a PNG no larger than
 // it needs. The console fits it to the cart's sticker.
@@ -384,7 +732,7 @@ $("labelpick").onchange = async () => {
     say("New label for " + game.replace(/\.[^.]*$/, "")); await load();
   } catch (e) { if (e.message) say(e.message); else if (!pin) return; else say("That picture can't be used"); }
 };
-$("viewer").onclick = () => $("viewer").hidden = true;
+function closeViewer() { const v = $("viewer"); if (v.hidden) return; v.classList.add("out"); setTimeout(() => { v.hidden = true; v.classList.remove("out"); }, 170); }
 let logoTaps = [];
 document.querySelector(".logo").onclick = () => {
   const now = Date.now();
@@ -398,11 +746,114 @@ document.querySelector(".logo").onclick = () => {
   say(on ? "Logs tab on" : "Logs tab off");
   if (data) render();
 };
-document.addEventListener("keydown", e => { if (e.key == "Escape") $("viewer").hidden = true; });
-$("tabs").onclick = e => {
-  const s = e.target.closest("button")?.dataset.s;
+document.addEventListener("keydown", e => { if (e.key == "Escape") { closeViewer(); closeMenu(); closeSaves(); } });
+
+// A game's actions under one ⋯ button, one below the other, as in iOS.
+function rowMenu(btn, i) {
+  const m = $("rowmenu"), r = btn.getBoundingClientRect();
+  m.innerHTML = [["lbl", "Label", ICON.lbl], ["sav", "Saves", ICON.sav], ["ren", "Rename", ICON.ren], ["del", "Delete", ICON.del]]
+    .map(([k, t, ic]) => `<button data-${k}="${i}"${k == "del" ? ' class="danger"' : ""}>${ic}<span>${t}</span></button>`).join("");
+  // Opens below the button, or above it near the bottom of the screen.
+  const up = r.bottom + 220 > innerHeight;
+  m.classList.toggle("up", up);
+  m.style.left = Math.max(16, r.right - 220) + "px";
+  m.style.top = up ? "auto" : r.bottom + 8 + "px";
+  m.style.bottom = up ? innerHeight - r.top + 8 + "px" : "auto";
+  openMenu("rowmenu");
+}
+addEventListener("scroll", () => { if (!$("rowmenu").hidden) closeMenu(); }, { passive: true });
+$("rowmenu").onclick = e => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  closeMenu();
+  $("list").onclick({ target: b });
+};
+
+// A game's saves: the battery save and the save states, to download and to add from the phone.
+let saving = null; // [system, game file name]
+const bare = n => n.replace(/\.[^.]*$/, "");
+const two = n => String(n).padStart(2, "0");
+const when = t => new Date(t).toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+// A state's stamp is the console's own clock: 2026-11-28_12-01-30.
+const stampTime = s => { const [d, t] = s.split("_"); const [y, m, dd] = d.split("-"), [h, mi, se] = t.split("-"); return new Date(y, m - 1, dd, h, mi, se); };
+const stampNow = () => { const d = new Date(); return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}_${two(d.getHours())}-${two(d.getMinutes())}-${two(d.getSeconds())}`; };
+const CORE = { gambatte: "Gambatte", mgba: "mGBA", gpsp: "gpSP", fceumm: "FCEUmm", snes9x: "Snes9x" };
+const savePath = (what, ...rest) => "/api/" + what + "/" + saving[0] + "/" + [saving[1], ...rest].map(encodeURIComponent).join("/");
+async function openSaves(game) {
+  saving = [sys, game];
+  const s = await (await api("GET", savePath("saves"))).json();
+  if (!saving || saving[1] != game) return;
+  const c = $("sheetcard");
+  c.innerHTML = `<h2>${esc(bare(game))}</h2><button class="ico x" data-close aria-label="Close" title="Close">${ICON.no}</button>` +
+    `<h3>Save</h3><ul>` + (s.sav
+      ? `<li><div class="txt"><span class="name">${when(s.sav[1] * 1000)}</span><span class="size">${size(s.sav[0])}</span></div><button class="ico" data-gsav aria-label="Download" title="Download">${ICON.get}</button></li>`
+      : `<li class="empty">No save</li>`) + `</ul>` +
+    `<button class="add" data-psav>${ICON.up}<span>${s.sav ? "Replace Save" : "Add Save"}</span></button>` +
+    `<h3>Save States</h3><ul>` + (s.states.length
+      ? s.states.map(([core, st, b, pic]) => `<li>${pic ? `<img data-pic="${core}/${st}" alt="">` : `<span class="noimg"></span>`}<div class="txt"><span class="name">${when(stampTime(st))}</span><span class="size">${size(b)} · ${CORE[core] || core}</span></div>` +
+        `<button class="ico" data-gst="${core}/${st}" aria-label="Download" title="Download">${ICON.get}</button></li>`).join("")
+      : `<li class="empty">No save states</li>`) + `</ul>` +
+    `<button class="add" data-pst>${ICON.up}<span>Add Save State</span></button>`;
+  c.querySelectorAll("img[data-pic]").forEach(img => {
+    const [core, st] = img.dataset.pic.split("/");
+    api("GET", savePath("statepic", core, st)).then(r => r.blob()).then(b => img.src = URL.createObjectURL(b)).catch(() => {});
+  });
+  $("sheet").hidden = false;
+}
+function closeSaves() { const v = $("sheet"); if (v.hidden) return; saving = null; v.classList.add("out"); setTimeout(() => { v.hidden = true; v.classList.remove("out"); }, 170); }
+async function fetchTo(path, name) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(await (await api("GET", path)).blob());
+  a.download = name; a.click();
+}
+let picking = null;
+$("sheet").onclick = async e => {
+  if (e.target == $("sheet")) return closeSaves();
+  const d = e.target.closest("button")?.dataset;
+  if (!d || !saving) return;
+  try {
+    if ("close" in d) return closeSaves();
+    if ("gsav" in d) return fetchTo(savePath("save"), bare(saving[1]) + ".sav");
+    if (d.gst) { const [core, st] = d.gst.split("/"); return fetchTo(savePath("state", core, st), bare(saving[1]) + " " + st + ".state"); }
+    if ("psav" in d || "pst" in d) {
+      picking = "psav" in d ? "save" : "state";
+      const p = $("savepick"); p.accept = picking == "save" ? ".sav,.srm" : ".state"; p.value = ""; p.click();
+    }
+  } catch (err) { if (err.message) say(err.message); }
+};
+$("savepick").onchange = async () => {
+  const f = $("savepick").files[0];
+  if (!f || !saving) return;
+  const game = bare(saving[1]);
+  try {
+    if (picking == "save") {
+      if (!confirm("Replace the save of " + game + " with " + f.name + "?\nThe current save stays on the card as a .bak file.")) return;
+      await api("PUT", savePath("save"), f);
+      say("Save replaced");
+    } else {
+      await api("PUT", savePath("state", stampNow()), f);
+      say("Save state added");
+    }
+    await openSaves(saving[1]);
+  } catch (err) { if (err.message) say(err.message); }
+};
+// Phones: the menu top right holds the pages after the consoles.
+function openMenu(id = "menu") { $("scrim").hidden = $(id).hidden = false; $(id).classList.remove("out"); }
+function closeMenu() {
+  for (const m of [$("menu"), $("look"), $("rowmenu")]) {
+    if (m.hidden) continue;
+    $("scrim").hidden = true; m.classList.add("out");
+    setTimeout(() => { m.hidden = true; m.classList.remove("out"); }, 160);
+  }
+}
+$("morebtn").onclick = () => $("menu").hidden ? openMenu() : closeMenu();
+$("scrim").onclick = closeMenu;
+$("menu").onclick = e => { const s = e.target.closest("button")?.dataset.s; if (!s) return; closeMenu(); pick(s); };
+$("tabs").onclick = e => pick(e.target.closest("button")?.dataset.s);
+function pick(s) {
   if (!s) return;
-  sys = s; renaming = labeling = null; say();
+  if (s != sys) arrive();
+  sys = s; renaming = labeling = null; q = ""; say();
   try { sessionStorage.setItem("sys", s); } catch (e) {}
   render();
   if (UPDATE(s)) checkUpdate();
@@ -410,8 +861,10 @@ $("tabs").onclick = e => {
 $("list").onclick = async e => {
   const d = e.target.dataset, games = data.systems[sys];
   try {
-    if (d.view) return view(d.view);
+    if (d.view) return view(+d.view);
     if (d.get) return download(d.get);
+    if (d.more) return rowMenu(e.target, d.more);
+    if (d.sav) return openSaves(games[d.sav][0]);
     if (d.lbl) { labeling = games[d.lbl][0]; renaming = null; return render(); }
     if (d.pickl) { labelFor = games[d.pickl][0]; $("labelpick").value = ""; return $("labelpick").click(); }
     if (d.rmlbl) {
@@ -541,6 +994,7 @@ function updated() {
         if (!confirm("Install " + (u.version || "the update") + "? The console restarts.")) return;
         await api("POST", "/api/update/install");
         $("update").innerHTML = "<h2>Restarting...</h2><p>The console starts the new version in a moment. This page closes with it.</p>";
+        offline(true);
         return;
       } else await api("POST", "/api/update/check");
     } catch (err) { if (err.message) say(err.message); }
@@ -581,6 +1035,7 @@ function baseosButton() {
         await api("POST", "/api/update/baseos/install");
         $("update").innerHTML = "<h2>Restarting...</h2><p>BaseOS installs while the console starts. This can take a few minutes; this page closes with it.</p>";
         $("after").innerHTML = "";
+        offline(true);
         return;
       }
       await api("POST", "/api/update/baseos/" + (b.state == "available" ? "download" : "check"));
@@ -609,6 +1064,8 @@ function badge() {
   const u = update || {}, news = ["available", "downloading", "ready"].includes(u.state);
   const tab = $("tabs").querySelector('[data-s="UPDATE"]');
   if (tab) tab.classList.toggle("new", news);
+  $("menu").querySelector('[data-s="UPDATE"]')?.classList.toggle("new", news);
+  $("morebtn").classList.toggle("new", news);
   $("news").hidden = !news || UPDATE(sys);
   $("newsv").textContent = "slot. x GRAVY " + (u.version || "");
 }
@@ -652,12 +1109,12 @@ async function add(files) {
     // A packed game never plays: say so at once, without sending it first.
     if (/^(zip|7z|rar|gz|tar)$/.test(ext)) { wrong = f.name + ": unzip it first, the console can't open ." + ext + " files"; continue; }
     // A .gb on the GBC tab and a Super Game Boy .sfc on the BIOS tab stay where they are dropped.
-    const stays = (sys == "GBC" && ext == "gb") || (sys == "BIOS" && (ext == "sfc" || ext == "smc"));
+    const stays = (sys == "GBC" && ext == "gb") || (sys == "BIOS" && (ext == "sfc" || ext == "smc")) || (sys == "PSX" && ext == "bin");
     const to = EXT[ext] && !stays ? EXT[ext] : sys;
     try { await send(f, to); added++; last = to; one = f.name; } catch (err) { say(err.message); }
   }
   $("up").innerHTML = "";
-  if (added) { sys = last; say(added == 1 ? "Added " + one : "Added " + added + " files"); }
+  if (added) { sys = last; q = ""; say(added == 1 ? "Added " + one : "Added " + added + " files"); }
   if (wrong) say(wrong);
   await load().catch(() => {});
 }
@@ -668,14 +1125,31 @@ drop.ondragleave = () => drop.classList.remove("over");
 drop.ondrop = e => { e.preventDefault(); drop.classList.remove("over"); add([...e.dataTransfer.files]); };
 
 
-let light = false;
-try { light = localStorage.getItem("theme") == "light"; } catch (e) {}
-theme(light);
-$("theme").onclick = () => {
-  light = !light;
+// Appearance: the system's light or dark unless this browser chose one, and an accent colour
+// from Apple's system colours (dark and light shade each), remembered on this browser only.
+const ACCENTS = { blue: ["#0a84ff", "#007aff"], purple: ["#bf5af2", "#af52de"], pink: ["#ff375f", "#ff2d55"], orange: ["#ff9f0a", "#ff9500"],
+  yellow: ["#ffd60a", "#ffcc00"], green: ["#30d158", "#34c759"], cyan: ["#64d2ff", "#32ade6"], graphite: ["#98989d", "#8e8e93"] };
+const sysLight = matchMedia("(prefers-color-scheme: light)");
+let mode = "auto", accent = "blue";
+try { mode = localStorage.getItem("theme") || "auto"; accent = localStorage.getItem("accent") || "blue"; } catch (e) {}
+if (!ACCENTS[accent]) accent = "blue";
+function look() {
+  const light = mode == "auto" ? sysLight.matches : mode == "light";
   theme(light);
-  try { localStorage.setItem("theme", light ? "light" : "dark"); } catch (e) {}
-};
+  const r = document.documentElement.style, c = ACCENTS[accent][light ? 1 : 0];
+  r.setProperty("--acc", c);
+  r.setProperty("--onacc", accent == "yellow" || (accent == "cyan" && !light) ? "#000" : "#fff");
+  const modes = [...$("mode").children];
+  modes.forEach((b, i) => { b.classList.toggle("on", b.dataset.m == mode); if (b.dataset.m == mode) $("mode").style.setProperty("--i", i); });
+  [...$("dots").children].forEach(b => b.classList.toggle("on", b.dataset.a == accent));
+}
+$("dots").innerHTML = Object.keys(ACCENTS).map(a => `<button data-a="${a}" aria-label="${a}" title="${a[0].toUpperCase() + a.slice(1)}" style="--c:${ACCENTS[a][1]}"></button>`).join("");
+sysLight.onchange = () => { if (mode == "auto") look(); };
+$("theme").onclick = () => $("look").hidden ? openMenu("look") : closeMenu();
+$("mode").onclick = e => { const m = e.target.closest("button")?.dataset.m; if (!m) return; mode = m; try { localStorage.setItem("theme", m); } catch (e) {} look(); };
+$("dots").onclick = e => { const a = e.target.closest("button")?.dataset.a; if (!a) return; accent = a; try { localStorage.setItem("accent", a); } catch (e) {} look(); };
+look();
+arrive();
 render();
 load().then(lookOnce).catch(() => {});
 </script>

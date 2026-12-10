@@ -41,23 +41,3 @@ fn the_slot_strip_on_a_native_canvas_is_the_centre_of_its_bitmap() {
     assert_eq!(strip, Some((0.0, 640.0, NATIVE.window(SLOT_W as f32))));
 }
 
-#[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn the_framed_canvas_draws_the_slot_strip_whole_as_today() {
-    let mut out = Vec::new();
-    let back = TexId::from_raw(1);
-    draw_empty_slot(Canvas::FRAMED, Some((back, TexId::from_raw(2))), &mut out);
-    assert!(out.iter().any(|d| matches!(*d,
-        Draw::Part { x, w, tex, uv, .. }
-            if tex == back && x == 0.0 && w == 720.0 && uv == [0.0, 0.0, 1.0, 1.0])));
-}
-
-#[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn a_native_wallpaper_is_the_centre_of_the_framed_one() {
-    let mut out = Vec::new();
-    let ground = TexId::from_raw(3);
-    slot_ui::draw_ground(NATIVE, Some(ground), &mut out);
-    assert!(out.iter().any(|d| matches!(*d,
-        Draw::Part { w, tex, uv, .. } if tex == ground && w == 640.0 && uv == NATIVE.window(720.0))));
-}

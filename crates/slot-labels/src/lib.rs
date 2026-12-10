@@ -4,6 +4,7 @@
 //! filename. No ROM data leaves the device.
 mod artwork;
 mod catalog;
+mod manual;
 pub mod cheats;
 mod pack;
 mod source;
@@ -60,6 +61,8 @@ pub fn label_size(platform: Platform) -> (u32, u32) {
         Platform::Nes => (141, 228),
         Platform::Snes => (224, 102),
         Platform::Gbc => (223, 199),
+        // A cd label is square, the cd's own size.
+        Platform::Psx => (360, 360),
     }
 }
 
@@ -75,7 +78,7 @@ impl Transport for Http {
         // Gallery IDs redirect to canonical titles. Follow a bounded number of redirects,
         // validating every destination and sharing one timeout across the whole transfer.
         for _ in 0..3 {
-            if !source::allowed_url(&url) {
+            if !source::allowed_url(&url) && !manual::allowed_url(&url) {
                 return Err(Error::Unavailable("unsupported artwork URL".into()));
             }
             let remaining = deadline
@@ -89,9 +92,9 @@ impl Transport for Http {
                 .build()
                 .call()
                 .map_err(|e| match e {
-                    ureq::Error::StatusCode(code)
-                        if (400..500).contains(&code) && code != 408 && code != 429 =>
-                    {
+                    // Only a page that is really gone counts as "not there"; any other
+                    // refusal may pass, so it is tried again later.
+                    ureq::Error::StatusCode(code) if code == 404 || code == 410 => {
                         Error::Unavailable(e.to_string())
                     }
                     _ => Error::Network(e.to_string()),
@@ -122,6 +125,61 @@ impl Transport for Http {
                 .map_err(|e| Error::Network(e.to_string()));
         }
         Err(Error::Unavailable("too many artwork redirects".into()))
+    }
+}
+
+impl Http {
+    /// Part of a file: `range` as in the Range header ("bytes=0-99", "bytes=-4096"), with the
+    /// whole file's size. The manuals are large; a cover is a small part of one.
+    fn range(&mut self, url: &str, range: &str) -> Result<(Vec<u8>, u64), Error> {
+        let mut url = url.to_owned();
+        let mut response = None;
+        // archive.org sends a download on to one of its file servers.
+        for _ in 0..3 {
+            if !manual::allowed_url(&url) {
+                return Err(Error::Unavailable("unsupported manual URL".into()));
+            }
+            let r = self
+                .0
+                .get(&url)
+                .header("Range", range)
+                .config()
+                .timeout_global(Some(Duration::from_secs(20)))
+                .build()
+                .call()
+                .map_err(|e| match e {
+                    ureq::Error::StatusCode(code) if (400..500).contains(&code) && code != 408 && code != 429 => {
+                        Error::Unavailable(e.to_string())
+                    }
+                    _ => Error::Network(e.to_string()),
+                })?;
+            if r.status().is_redirection() {
+                let Some(next) = r.headers().get("location").and_then(|v| v.to_str().ok()) else {
+                    return Err(Error::Unavailable("manual redirect has no location".into()));
+                };
+                url = next.to_owned();
+                continue;
+            }
+            response = Some(r);
+            break;
+        }
+        let Some(mut response) = response else { return Err(Error::Unavailable("too many manual redirects".into())) };
+        let total = response
+            .headers()
+            .get("content-range")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.rsplit('/').next())
+            .and_then(|v| v.trim().parse().ok());
+        let Some(total) = total else {
+            return Err(Error::Unavailable("manual host sends no parts".into()));
+        };
+        let body = response
+            .body_mut()
+            .with_config()
+            .limit(13 * 1024 * 1024)
+            .read_to_vec()
+            .map_err(|e| Error::Network(e.to_string()))?;
+        Ok((body, total))
     }
 }
 
@@ -182,6 +240,245 @@ impl Downloader {
         cut(&mut self.http, cart, fronts)
     }
 
+    /// The game's booklet cover (Roy 19-nov): its clear logo from LaunchBox on the box's
+    /// colour, beside the console's `band`, with `text` (INSTRUCTION BOOKLET, white on clear)
+    /// under it; kept in System/Cache/Booklet. Blocking; call only on a worker.
+    pub fn booklet_cover(
+        &mut self,
+        root: &Path,
+        cart: &Cart,
+        band: Option<&[u8]>,
+        text: &[u8],
+        size: (u32, u32),
+        chosen: Option<&[u8]>,
+    ) -> Result<PathBuf, Error> {
+        let target = booklet_path(root, cart);
+        if target.try_exists()? {
+            return Ok(target);
+        }
+        // The real booklet's cover, where a scan of it is kept (Roy 19-nov).
+        // The SNES booklet wears the cart's label instead (Roy 19-nov): the scans stand upright.
+        let found = if cart.platform == Platform::Snes { Ok(None) } else { self.manual_cover(root, cart) };
+        match found {
+            Ok(Some(scan)) => {
+                if let Some(dir) = std::env::var_os("SLOT_DUMP_SCAN") {
+                    let _ = std::fs::write(Path::new(&dir).join(format!("{}.scan", cart.stem)), &scan);
+                }
+                // GB, GBC and GBA covers wear our own band and corner; the Pokémon Trainer's
+                // Guides (Red and Blue's leather one too) have none of their own and fill the page.
+                let name = cart.stem.to_lowercase();
+                let bandless = name.starts_with("pokemon - ") && cart.platform != Platform::Gba;
+                // A square scan (some Game Boy manuals) is the PlayStation's square page, whole;
+                // so is a booklet with no strip of its own (the Pokémon ones). Roy 7-dec.
+                let square = band.is_some() && artwork::scan_is_square(&scan, size);
+                let size = if square { (size.1, size.1) } else { size };
+                let png = match band {
+                    Some(_) if square || bandless => artwork::booklet_scan(&scan, size, cart.platform),
+                    Some(band) => {
+                        let leg = if cart.platform == Platform::Gb { 0.075 } else { 0.055 };
+                        artwork::booklet_scan_band(&scan, size, band, !bandless, cart.platform == Platform::Gba, cart.platform == Platform::Gbc, booklet_corner(&cart.stem), leg)
+                    }
+                    _ => artwork::booklet_scan(&scan, size, cart.platform),
+                };
+                if let Ok(png) = png {
+                    publish(&target, &png)?;
+                    return Ok(target);
+                }
+            }
+            Ok(None) => {}
+            Err(e @ Error::Network(_)) => return Err(e),
+            Err(e) => {
+                if std::env::var_os("SLOT_DEBUG_MANUAL").is_some() {
+                    eprintln!("manual {}: {e}", cart.stem);
+                }
+            }
+        }
+        if cart.platform == Platform::Snes {
+            // The SNES booklet wears the cart's label (Roy 19-nov): the very version the cart
+            // wears, found again in full size; with none chosen, the wide PAL one.
+            let urls = source::pal_fronts(&mut self.http, cart)?;
+            let mut scans = Vec::new();
+            for url in urls.into_iter().take(if chosen.is_some() { VERSIONS } else { 3 }) {
+                match self.http.get(&url) {
+                    Ok(scan) => scans.push(scan),
+                    Err(e @ Error::Network(_)) if scans.is_empty() => return Err(e),
+                    Err(_) => {}
+                }
+                if chosen.is_none() && !scans.is_empty() {
+                    break;
+                }
+            }
+            if let Some(chosen) = chosen {
+                scans.sort_by_key(|scan| artwork::unlike(scan, chosen, cart.platform).unwrap_or(u64::MAX));
+            }
+            let mut last = Error::Unavailable("no cartridge artwork".into());
+            for scan in scans {
+                match artwork::booklet_label(&scan, text, size, cart.platform) {
+                    Ok(png) => {
+                        publish(&target, &png)?;
+                        return Ok(target);
+                    }
+                    Err(e) => last = e,
+                }
+            }
+            return Err(last);
+        }
+        let (logo, boxart) = source::booklet_urls(&mut self.http, cart)?;
+        let Some(logo) = logo else {
+            return Err(Error::Unavailable("no clear logo".into()));
+        };
+        let logo = self.http.get(&logo)?;
+        let boxart = match boxart {
+            Some(url) => self.http.get(&url).ok(),
+            None => None,
+        };
+        let leg = if cart.platform == Platform::Gb { 0.075 } else { 0.055 };
+        let png = artwork::booklet(Some(&logo), boxart.as_deref(), band, text, size, booklet_corner(&cart.stem), leg, cart.platform == Platform::Nes)?;
+        publish(&target, &png)?;
+        Ok(target)
+    }
+
+    /// The achievements booklet's cover and page art (Roy 26-nov), made from the game's clear
+    /// logo and picture on LaunchBox and kept in System/Cache/Achievements. Blocking.
+    pub fn achievement_art(&mut self, root: &Path, cart: &Cart, base: &[u8], band: u32, text: &[u8], page: (u32, u32)) -> Result<(Option<PathBuf>, Option<PathBuf>), Error> {
+        let (cover, art) = achievement_paths(root, cart);
+        let none = cover.with_extension("none");
+        if cover.try_exists()? || none.try_exists()? {
+            return Ok((cover.is_file().then_some(cover), art.is_file().then_some(art)));
+        }
+        let (logo, picture) = source::achievement_urls(&mut self.http, cart)?;
+        let had_logo = logo.is_some();
+        let picture = match picture {
+            Some(url) => self.http.get(&url).ok(),
+            None => None,
+        };
+        if let Some(bytes) = &picture {
+            if let Ok(png) = artwork::achievement_page(bytes, page) {
+                publish(&art, &png)?;
+            }
+        }
+        if let Some(url) = logo {
+            let logo = self.http.get(&url)?;
+            let png = artwork::achievement_cover(base, band, &logo, picture.as_deref(), text)?;
+            publish(&cover, &png)?;
+        }
+        // Looked for and nothing to make a cover of: remember, so it is not asked again.
+        if !had_logo {
+            publish(&none, b"")?;
+        }
+        Ok((cover.is_file().then_some(cover), art.is_file().then_some(art)))
+    }
+
+    /// Where the game's manual is kept. A Game Boy Color game that also runs on the Game Boy
+    /// (Pokémon Yellow) has its manual in the Game Boy's list, and the other way round (Roy 7-dec).
+    fn manual_url(&mut self, root: &Path, cart: &Cart) -> Result<Option<String>, Error> {
+        let names = self.manual_names(root, cart.platform)?;
+        if let Some(url) = manual::find(&names, &cart.stem).and_then(|n| manual::url(cart.platform, &n)) {
+            return Ok(Some(url));
+        }
+        let other = match cart.platform {
+            Platform::Gbc => Platform::Gb,
+            Platform::Gb => Platform::Gbc,
+            _ => return Ok(None),
+        };
+        let names = self.manual_names(root, other).unwrap_or_default();
+        Ok(manual::find(&names, &cart.stem).and_then(|n| manual::url(other, &n)))
+    }
+
+    /// The scanned cover of the game's real manual, if one is kept: None when there is none.
+    fn manual_cover(&mut self, root: &Path, cart: &Cart) -> Result<Option<Vec<u8>>, Error> {
+        let Some(url) = self.manual_url(root, cart)? else {
+            return Ok(None);
+        };
+        let mut pdf = manual::Pdf::open(&mut self.http, &url)?;
+        let pages = pdf.pages()?;
+        write_count(root, cart, views(&mut pdf, &pages, cart.platform).len());
+        let first = pages.first().ok_or_else(|| Error::Unavailable("manual has no pages".into()))?;
+        Ok(Some(pdf.page_image(first)?))
+    }
+
+    /// Pages of the real manual for the game booklet's Instructions: each of `wanted` (0 is
+    /// the cover) is kept as a PNG in the cache, one after the other, `done(page, count, file)`
+    /// called as each lands, so the first can show while the next is fetched. Returns the
+    /// page count. Blocking: on a worker.
+    pub fn manual_pages(
+        &mut self,
+        root: &Path,
+        cart: &Cart,
+        wanted: &[usize],
+        fit: (u32, u32),
+        mut done: impl FnMut(usize, usize, PathBuf) -> bool,
+    ) -> Result<usize, Error> {
+        let Some(url) = self.manual_url(root, cart)? else {
+            return Err(Error::Unavailable("no manual for this game".into()));
+        };
+        // A page kept in another shape than wanted now (made before the cover showed the booklet
+        // is square) goes: it is cut again.
+        for n in 0..manual_count(root, cart).unwrap_or(0) {
+            let path = manual_page_path(root, cart, n);
+            if path.is_file() && png_width(&path).is_some_and(|w| w != fit.0) {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+        // Pages already on the card need no network at all.
+        let kept = manual_count(root, cart);
+        if let Some(count) = kept {
+            if wanted.iter().all(|n| *n >= count || manual_page_path(root, cart, *n).is_file()) {
+                for &n in wanted.iter().filter(|n| **n < count) {
+                    if !done(n, count, manual_page_path(root, cart, n)) {
+                        break;
+                    }
+                }
+                return Ok(count);
+            }
+        }
+        let mut pdf = manual::Pdf::open(&mut self.http, &url)?;
+        let pages = pdf.pages()?;
+        let seen = views(&mut pdf, &pages, cart.platform);
+        let count = seen.len();
+        write_count(root, cart, count);
+        let mut last: Option<(usize, Vec<u8>)> = None;
+        for &n in wanted {
+            let Some(&(index, half)) = seen.get(n) else { continue };
+            let target = manual_page_path(root, cart, n);
+            if !target.is_file() {
+                if last.as_ref().is_none_or(|(i, _)| *i != index) {
+                    last = Some((index, pdf.page_image(&pages[index])?));
+                }
+                let scan = &last.as_ref().ok_or_else(|| Error::Unavailable("manual page".into()))?.1;
+                publish(&target, &artwork::manual_page(scan, fit, half, cart.platform)?)?;
+            }
+            // (false: the reader has turned on, what it wants now comes first)
+            if !done(n, count, target) {
+                break;
+            }
+        }
+        Ok(count)
+    }
+
+    /// The names of the kept manuals for a console, cached on the card for 30 days.
+    fn manual_names(&mut self, root: &Path, platform: Platform) -> Result<Vec<String>, Error> {
+        let cache = root.join("System/Cache/Booklet").join(format!("manuals2-{}.txt", platform.dir_name()));
+        let fresh = std::fs::metadata(&cache)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age < Duration::from_secs(30 * 24 * 3600));
+        if fresh {
+            if let Ok(text) = std::fs::read_to_string(&cache) {
+                return Ok(text.lines().map(str::to_owned).collect());
+            }
+        }
+        let names = manual::index(&mut self.http, platform)?;
+        if !names.is_empty() {
+            if let Some(dir) = cache.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            std::fs::write(&cache, names.join("\n"))?;
+        }
+        Ok(names)
+    }
+
     /// Blocking; call only on a background worker. Existing files are never replaced.
     pub fn prepare(&mut self, root: &Path, cart: &Cart) -> Result<PathBuf, Error> {
         self.prepare_identified(root, cart, None)
@@ -228,7 +525,8 @@ fn prepare(
     let urls = match sources.get(&key) {
         Some(urls) => urls.clone(),
         None => {
-            let crc = catalog::crc32(&cart.rom).ok();
+            // A cd image is hundreds of MB and not in the cartridge index: found by title.
+            let crc = if cart.platform == Platform::Psx { None } else { catalog::crc32(&cart.rom).ok() };
             if let Some(png) = crc.and_then(|crc| from_pack(root, crc, cart.platform)) {
                 publish(&target, &png)?;
                 return Ok(target);
@@ -264,7 +562,8 @@ fn versions(http: &mut impl Transport, cart: &Cart) -> Result<Vec<Version>, Erro
         Ok(fronts) => fronts,
         // A title LaunchBox does not know may still have its checksum in slot's index.
         Err(Error::Unavailable(e)) => {
-            let crc = catalog::crc32(&cart.rom).ok();
+            // A cd image is hundreds of MB and not in the cartridge index: found by title.
+            let crc = if cart.platform == Platform::Psx { None } else { catalog::crc32(&cart.rom).ok() };
             let urls = crc.map(|crc| catalog::lookup(catalog::INDEX, crc));
             match urls.filter(|u| !u.is_empty()) {
                 Some(urls) => urls
@@ -306,6 +605,142 @@ fn cut(
     } else {
         Ok(found)
     }
+}
+
+/// The layout of the cached covers and pages: a new one empties the cache once (Roy 21-nov), so
+/// pages cut the old way are fetched again.
+const BOOKLET_CACHE_VERSION: &str = "6";
+
+/// Forget every kept cover, manual page and manual list (Settings > Clear Cache).
+pub fn clear_booklet_cache(root: &Path) {
+    let dir = root.join("System/Cache/Booklet");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(dir.join("version"), BOOKLET_CACHE_VERSION);
+}
+
+/// The kept booklet files are of an older layout: they go, once.
+pub fn check_booklet_cache(root: &Path) {
+    let dir = root.join("System/Cache/Booklet");
+    if !dir.is_dir() {
+        return;
+    }
+    match std::fs::read_to_string(dir.join("version")) {
+        Ok(v) if v.trim() == BOOKLET_CACHE_VERSION => {}
+        _ => clear_booklet_cache(root),
+    }
+}
+
+/// Where a game's booklet cover is kept.
+/// Where the achievements booklet's cover and page art are kept.
+pub fn achievement_paths(root: &Path, cart: &Cart) -> (PathBuf, PathBuf) {
+    let dir = root.join("System/Cache/Achievements").join(cart.platform.dir_name());
+    (dir.join(format!("{}.cover.png", cart.stem)), dir.join(format!("{}.page.png", cart.stem)))
+}
+
+pub fn booklet_path(root: &Path, cart: &Cart) -> PathBuf {
+    root.join("System/Cache/Booklet")
+        .join(cart.platform.dir_name())
+        .join(format!("{}.png", cart.stem))
+}
+
+/// Whether a game's booklet is square: the PlayStation's always, a handheld's when its cover
+/// was made square (the cover PNG is as wide as it is tall).
+pub fn booklet_square(root: &Path, cart: &Cart) -> bool {
+    if cart.platform == Platform::Psx {
+        return true;
+    }
+    use std::io::Read;
+    let mut head = [0u8; 24];
+    std::fs::File::open(booklet_path(root, cart))
+        .and_then(|mut f| f.read_exact(&mut head))
+        .map(|_| {
+            head.starts_with(b"\x89PNG")
+                && u32::from_be_bytes([head[16], head[17], head[18], head[19]]) == u32::from_be_bytes([head[20], head[21], head[22], head[23]])
+        })
+        .unwrap_or(false)
+}
+
+fn png_width(path: &Path) -> Option<u32> {
+    use std::io::Read;
+    let mut head = [0u8; 24];
+    std::fs::File::open(path).ok()?.read_exact(&mut head).ok()?;
+    head.starts_with(b"\x89PNG").then(|| u32::from_be_bytes([head[16], head[17], head[18], head[19]]))
+}
+
+/// Where one page of a game's manual is kept (0 is the cover).
+pub fn manual_page_path(root: &Path, cart: &Cart, n: usize) -> PathBuf {
+    root.join("System/Cache/Booklet")
+        .join(cart.platform.dir_name())
+        .join(format!("{}.i{n}.png", cart.stem))
+}
+
+fn count_path(root: &Path, cart: &Cart) -> PathBuf {
+    root.join("System/Cache/Booklet")
+        .join(cart.platform.dir_name())
+        .join(format!("{}.pages", cart.stem))
+}
+
+fn write_count(root: &Path, cart: &Cart, count: usize) {
+    let path = count_path(root, cart);
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(path, count.to_string());
+}
+
+/// How many pages the game's manual has, once the booklet has looked.
+pub fn manual_count(root: &Path, cart: &Cart) -> Option<usize> {
+    std::fs::read_to_string(count_path(root, cart)).ok()?.trim().parse().ok().filter(|n| *n > 0)
+}
+
+/// What a manual shows, one view each: a whole page, or one half of a spread (two pages scanned
+/// side by side, the NES's). The first spread is the jacket, back and front: only its front.
+/// The SNES's upright pages are shown two at a time by the booklet itself.
+fn views(pdf: &mut manual::Pdf, pages: &[manual::Obj], platform: Platform) -> Vec<(usize, Option<bool>)> {
+    let mut out = Vec::new();
+    for (i, page) in pages.iter().enumerate() {
+        if platform != Platform::Snes && pdf.page_wide(page) {
+            if i > 0 {
+                out.push((i, Some(false)));
+            }
+            out.push((i, Some(true)));
+        } else {
+            out.push((i, None));
+        }
+    }
+    out
+}
+
+/// Whether a manual is kept for the game: its page count is known, or the cached list of
+/// manuals names it. Nothing is fetched.
+pub fn manual_known(root: &Path, cart: &Cart) -> bool {
+    if manual_count(root, cart).is_some() {
+        return true;
+    }
+    let listed = |platform: Platform| {
+        let cache = root.join("System/Cache/Booklet").join(format!("manuals2-{}.txt", platform.dir_name()));
+        std::fs::read_to_string(cache)
+            .map(|t| {
+                let names: Vec<String> = t.lines().map(str::to_owned).collect();
+                manual::find(&names, &cart.stem).is_some()
+            })
+            .unwrap_or(false)
+    };
+    listed(cart.platform)
+        || match cart.platform {
+            Platform::Gbc => listed(Platform::Gb),
+            Platform::Gb => listed(Platform::Gbc),
+            _ => false,
+        }
+}
+
+/// The coloured corner at the foot of the band: green, orange or grey, as on the real
+/// booklets, the same for a game every time (from its name).
+pub fn booklet_corner(stem: &str) -> [u8; 3] {
+    const CORNERS: [[u8; 3]; 3] = [[46, 160, 90], [236, 120, 40], [150, 152, 156]];
+    let h = stem.bytes().fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
+    CORNERS[(h % 3) as usize]
 }
 
 /// Where a cart's label is kept: the file it already wears, else one named after its ROM.

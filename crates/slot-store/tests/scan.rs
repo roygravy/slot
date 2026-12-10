@@ -123,39 +123,3 @@ fn a_gba_rom_in_the_game_boy_folder_does_not_appear() {
     assert!(scan(d.path()).unwrap().is_empty());
 }
 
-#[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn an_unreadable_platform_folder_does_not_take_the_rest_of_the_library_with_it() {
-    let d = tmp_root();
-    write_rom(&d, "GBA/Metroid Fusion.gba", "METROID");
-    std::fs::write(d.path().join("Games/GB/Tetris.gb"), vec![0u8; 0x150]).unwrap();
-    std::fs::remove_dir(d.path().join("Games/GBC")).unwrap();
-    std::fs::write(d.path().join("Games/GBC"), b"not a directory").unwrap();
-
-    let carts = scan(d.path()).expect("one bad folder must not fail the whole scan");
-
-    assert_eq!(carts.len(), 2, "the readable shelves were lost too");
-    assert!(carts.iter().any(|c| c.stem == "Metroid Fusion"));
-    assert!(carts.iter().any(|c| c.stem == "Tetris"));
-}
-
-#[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn the_same_stem_on_two_platforms_is_two_carts_with_two_labels() {
-    let d = tmp_root();
-    write_rom(&d, "GBA/Tetris.gba", "TETRIS");
-    std::fs::write(d.path().join("Games/GB/Tetris.gb"), vec![0u8; 0x150]).unwrap();
-    std::fs::create_dir_all(d.path().join("Labels/GB")).unwrap();
-    std::fs::write(d.path().join("Labels/GB/Tetris.png"), b"\x89PNG\r\n\x1a\n").unwrap();
-
-    let carts = scan(d.path()).unwrap();
-
-    assert_eq!(carts.len(), 2);
-    let gb = carts.iter().find(|c| c.platform == Platform::Gb).unwrap();
-    let gba = carts.iter().find(|c| c.platform == Platform::Gba).unwrap();
-    assert!(gb.label.is_some(), "the Game Boy label was not found");
-    assert!(
-        gba.label.is_none(),
-        "the GBA cart borrowed the Game Boy label"
-    );
-}

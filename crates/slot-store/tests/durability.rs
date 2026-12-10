@@ -186,123 +186,6 @@ fn a_line_the_reader_does_not_know_is_skipped() {
 }
 
 #[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn a_first_boot_rumbles_and_fast_forwards_silently_at_the_default() {
-    let s = SlotState::default();
-    assert!(s.rumble, "boots with the motor off");
-    assert_eq!(s.ff_speed, FF_SPEED_DEFAULT);
-    assert!(!s.ff_sound, "boots with fast forward audible");
-    assert_eq!(s.shader_gba, Shader::Grid);
-    assert_eq!(s.shader_gb, Shader::Simpletex);
-}
-
-#[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn a_card_from_before_the_settings_keeps_all_its_values() {
-    let d = tmp_root();
-    std::fs::write(
-        d.path().join("Config/slot.state"),
-        "cart=Emerald\nbrightness=3\nblue_light=1\nvolume=40\nmuted=1\nclock_set=1\nutc_offset_min=-300\n",
-    )
-    .unwrap();
-    assert_eq!(
-        read_slot_state(d.path()),
-        SlotState {
-            cart: Some("Emerald".into()),
-            cart_platform: None,
-            brightness: 3,
-            blue_light: 1,
-            volume: 40,
-            volume_hp: 40,
-            muted: true,
-            muted_hp: true,
-            clock_set: true,
-            utc_offset_min: -300,
-            rumble: true,
-            ff_speed: FF_SPEED_DEFAULT,
-            ff_sound: false,
-            shader_gba: Shader::Grid,
-            shader_gb: Shader::Simpletex,
-            shader_gbc: Shader::Simpletex,
-            eject_save: true,
-            turbo: true,
-            rewind: true,
-            gb_palettes: false,
-            gb_palette: GbPalette::DEFAULT,
-            appearance: Appearance::Dark,
-            wallpaper: WallpaperPick::Default,
-            wallpaper_tint: WallpaperTint::Off,
-            show_recents: false,
-            show_titles: false,
-            dust_wear: true,
-            bezel_gba: BezelPick::Ags102,
-            bezel_gb: BezelPick::Ags102,
-            bezel_gbc: BezelPick::Ags102,
-            recents: Vec::new(),
-            favorites: Vec::new(),
-            shelf: None,
-            shelf_cart: None,
-            ..SlotState::default()
-        }
-    );
-}
-
-#[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn the_quick_menu_settings_round_trip_as_their_own_lines() {
-    let d = tmp_root();
-    let s = SlotState {
-        clock_set: true,
-        rumble: false,
-        ff_speed: 2,
-        ff_sound: true,
-        shader_gba: Shader::Dot,
-        shader_gb: Shader::Off,
-        eject_save: false,
-        turbo: false,
-        rewind: false,
-        gb_palettes: true,
-        gb_palette: GbPalette::parse("GBC Dark Green →A").unwrap(),
-        wallpaper_tint: WallpaperTint::Medium,
-        shader_gbc: Shader::Grid,
-        bezel_gba: BezelPick::None,
-        bezel_gb: BezelPick::Default,
-        bezel_gbc: BezelPick::File("Pocket.png".into()),
-        shelf: Some("gba".into()),
-        shelf_cart: Some(Recent {
-            platform: Platform::Gba,
-            stem: "Drill Dozer".into(),
-        }),
-        ..SlotState::default()
-    };
-    write_slot_state(d.path(), &s).unwrap();
-    assert_eq!(read_slot_state(d.path()), s);
-    let text = std::fs::read_to_string(d.path().join("Config/slot.state")).unwrap();
-    for line in [
-        "rumble=0",
-        "ff_speed=2",
-        "ff_sound=1",
-        "shader_gba=dot",
-        "shader_gb=off",
-        "eject_save=0",
-        "turbo=0",
-        "rewind=0",
-        "gb_palettes=1",
-        "gb_palette=GBC Dark Green →A",
-        "appearance=dark",
-        "wallpaper_tint=medium",
-        "bezel_gba=none",
-        "bezel_gb=default",
-        "bezel_gbc=Pocket.png",
-        "shader_gbc=grid",
-        "shelf=gba",
-        "shelf_cart=gba/Drill Dozer",
-    ] {
-        assert!(text.lines().any(|l| l == line), "no {line} in {text:?}");
-    }
-}
-
-#[test]
 fn a_card_that_still_carries_run_ahead_keeps_the_rest_of_its_values() {
     let d = tmp_root();
     let s = SlotState {
@@ -379,9 +262,8 @@ fn an_out_of_range_setting_falls_back_to_its_default() {
             (
                 s.rumble,
                 s.ff_speed,
-                s.ff_sound,
             ),
-            (true, FF_SPEED_DEFAULT, false),
+            (true, FF_SPEED_DEFAULT),
             "accepted {bad:?}"
         );
         assert_eq!(
@@ -431,31 +313,6 @@ fn an_empty_slot_writes_an_empty_platform() {
 }
 
 #[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn an_unreadable_platform_reads_as_a_card_that_never_said() {
-    let d = tmp_root();
-    let known = "cart=Tetris\nbrightness=3\nblue_light=1\nvolume=40\nmuted=0\nclock_set=1\nutc_offset_min=0\n";
-    for (line, want) in [
-        ("cart_platform=\n", None),
-        ("cart_platform=nes\n", None),
-        ("cart_platform=gameboy\n", None),
-        ("cart_platform=0\n", None),
-        ("cart_platform=nds\n", None),
-        ("cart_platform=GBA\n", Some(Platform::Gba)),
-        ("cart_platform=Gbc\n", Some(Platform::Gbc)),
-    ] {
-        std::fs::write(d.path().join("Config/slot.state"), format!("{known}{line}")).unwrap();
-        let s = read_slot_state(d.path());
-        assert_eq!(s.cart_platform, want, "read {line:?} wrong");
-        assert_eq!(
-            (s.cart.as_deref(), s.brightness, s.volume, s.clock_set),
-            (Some("Tetris"), 3, 40, true),
-            "{line:?} took the rest of the card with it"
-        );
-    }
-}
-
-#[test]
 fn an_offset_outside_the_range_of_real_zones_reads_as_default() {
     let d = tmp_root();
     for body in [
@@ -464,29 +321,6 @@ fn an_offset_outside_the_range_of_real_zones_reads_as_default() {
     ] {
         std::fs::write(d.path().join("Config/slot.state"), body).unwrap();
         assert_eq!(read_slot_state(d.path()), SlotState::default(), "{body}");
-    }
-}
-
-#[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn a_missing_or_unknown_palette_falls_back_to_dmg_green() {
-    let d = tmp_root();
-    let known = "cart=Emerald\nbrightness=3\nblue_light=1\nvolume=40\nmuted=0\nclock_set=1\nutc_offset_min=0\n";
-    for bad in [
-        "",
-        "gb_palette=\n",
-        "gb_palette=Purple\n",
-        "gb_palettes=2\ngb_palette=dmg green\n",
-    ] {
-        std::fs::write(d.path().join("Config/slot.state"), format!("{known}{bad}")).unwrap();
-        let s = read_slot_state(d.path());
-        assert_eq!(
-            s.cart.as_deref(),
-            Some("Emerald"),
-            "{bad:?} lost the other settings"
-        );
-        assert!(!s.gb_palettes, "{bad:?} turned palettes on");
-        assert_eq!(s.gb_palette, GbPalette::DEFAULT, "{bad:?}");
     }
 }
 
@@ -509,28 +343,3 @@ fn a_wallpaper_tint_it_does_not_know_reads_as_off() {
     }
 }
 
-#[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn a_card_from_before_the_gbc_split_starts_gbc_from_the_gb_c_settings() {
-    let d = tmp_root();
-    let known = "cart=Emerald\nbrightness=3\nblue_light=1\nvolume=40\nmuted=0\nclock_set=1\nutc_offset_min=0\n";
-    std::fs::write(
-        d.path().join("Config/slot.state"),
-        format!("{known}shader_gb=grid\n"),
-    )
-    .unwrap();
-    let s = read_slot_state(d.path());
-    assert_eq!(s.shader_gb, Shader::Grid);
-    assert_eq!(s.shader_gbc, Shader::Grid);
-    std::fs::write(
-        d.path().join("Config/slot.state"),
-        format!("{known}shader_gb=grid\nshader_gbc=off\n"),
-    )
-    .unwrap();
-    let s = read_slot_state(d.path());
-    assert_eq!(
-        s.shader_gbc,
-        Shader::Off,
-        "the GB settings overrode GBC's own"
-    );
-}

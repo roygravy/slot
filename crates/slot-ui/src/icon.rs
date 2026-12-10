@@ -130,6 +130,31 @@ pub fn icon_face(icon: Icon, px: f32, colour: [u8; 3]) -> CartFace {
     haloed(&r.cov, r.w, r.h, colour)
 }
 
+/// How many lengths of ray the Brightness sun has, from barely there to full.
+pub const SUN_STEPS: usize = 8;
+
+/// The Brightness sun or, as `moon_face`, the Temperature disc with a crescent cut out, with rays
+/// of step `k` of `SUN_STEPS`: the lowest stand has stubs, the highest long rays.
+pub fn sun_face(k: usize, px: f32, colour: [u8; 3]) -> CartFace {
+    step_face(k, px, colour, true)
+}
+
+pub fn moon_face(k: usize, px: f32, colour: [u8; 3]) -> CartFace {
+    step_face(k, px, colour, false)
+}
+
+fn step_face(k: usize, px: f32, colour: [u8; 3], sun: bool) -> CartFace {
+    let Some(font) = symbols_font() else {
+        return CartFace { rgba: Vec::new(), w: 0, h: 0 };
+    };
+    let f = frame(font, px);
+    // Whole pixels of ray beyond the disc, so every end is a crisp edge.
+    let len = [2.0f32, 2.0, 3.0, 3.0, 4.0, 4.0, 5.0, 5.0][k.min(SUN_STEPS - 1)];
+    let u = f.w.min(f.h) as f32 / 2.0 / 76.0;
+    let r = night_shift_symbol(&f, sun, (8.0 + len) / u, true);
+    haloed(&r.cov, r.w, r.h, colour)
+}
+
 pub fn icon_glyph_face(icon: Icon, px: f32, colour: [u8; 3]) -> CartFace {
     let Some(font) = symbols_font() else {
         return CartFace {
@@ -243,6 +268,25 @@ pub fn drop_shadow_face(cw: u32, ch: u32, margin: u32) -> CartFace {
         }
     }
     CartFace { rgba, w, h }
+}
+
+/// The same soft drop shadow for a round cd: a black disc `d` wide blurred over `margin` px.
+pub fn drop_shadow_disc(d: u32, margin: u32) -> CartFace {
+    let fw = d + 2 * margin;
+    let w = fw.div_ceil(2);
+    let (m, c, r) = (margin as f32, fw as f32 / 2.0, d as f32 / 2.0 - 4.0);
+    let mut rgba = vec![0u8; (w * w * 4) as usize];
+    for py in 0..w {
+        for px in 0..w {
+            let (x, y) = ((px as f32 + 0.5) * 2.0, (py as f32 + 0.5) * 2.0);
+            let dist = ((x - c).powi(2) + (y - c).powi(2)).sqrt() - r;
+            let t = ((dist + m * 0.35) / (m * 1.2)).clamp(0.0, 1.0);
+            let a = 1.0 - t * t * (3.0 - 2.0 * t);
+            let o = ((py * w + px) * 4) as usize;
+            rgba[o..o + 4].copy_from_slice(&[0, 0, 0, (a * 255.0).round() as u8]);
+        }
+    }
+    CartFace { rgba, w, h: w }
 }
 
 /// A smooth white five-point star with a soft dark rim, `px` wide, anti-aliased.
@@ -470,6 +514,12 @@ fn rasterise(icon: Icon, px: f32) -> Option<Raster> {
     if icon == Icon::Power {
         return Some(power_symbol(&f, px));
     }
+    if icon == Icon::BlueLight {
+        return Some(night_shift_symbol(&f, false, 74.0, true));
+    }
+    if icon == Icon::Brightness {
+        return Some(night_shift_symbol(&f, true, 74.0, true));
+    }
     let (m, cov) = font.rasterize(icon.glyph(), px);
     let x0 = m.xmin - f.left;
     let y0 = f.top - (m.ymin + m.height as i32);
@@ -486,6 +536,55 @@ fn rasterise(icon: Icon, px: f32) -> Option<Raster> {
         w: f.w,
         h: f.h,
     })
+}
+
+/// The Night Shift symbol, as on the iPhone (or with `sun`, Brightness: a filled disc in its place): a ring with a moon in it and eight rays round it.
+/// Drawn at 4x and averaged down, so its edges are smooth at any size.
+fn night_shift_symbol(f: &Frame, sun: bool, reach: f32, bold: bool) -> Raster {
+    const SS: u32 = 4;
+    let (w, h) = (f.w, f.h);
+    let u = f.w.min(f.h) as f32 / 2.0 / 76.0;
+    let (cx, cy) = if bold { ((w as f32 / 2.0).round(), (h as f32 / 2.0).round()) } else { (w as f32 / 2.0, h as f32 / 2.0) };
+    let mut out = vec![0u8; (w * h) as usize];
+    for py in 0..h {
+        for px in 0..w {
+            let mut hit = 0u32;
+            for sy in 0..SS {
+                for sx in 0..SS {
+                    let x = (px as f32 + (sx as f32 + 0.5) / SS as f32 - cx) / u;
+                    let y = (py as f32 + (sy as f32 + 0.5) / SS as f32 - cy) / u;
+                    let d = (x * x + y * y).sqrt();
+                    let ring = !sun && !bold && (d - 40.0).abs() <= 3.8;
+                    let moon = if sun {
+                        d < if bold { 43.0 } else { 31.0 }
+                    } else if bold {
+                        d < 43.0
+                            && !(((x + 1.0).powi(2) + (y - 1.0).powi(2)).sqrt() < 28.0
+                                && ((x - 11.0).powi(2) + (y + 11.0).powi(2)).sqrt() >= 24.0)
+                    } else {
+                        d < 36.0 && ((x - 9.0).powi(2) + (y + 9.0).powi(2)).sqrt() < 29.0
+                    };
+                    let ray = {
+                        let k = (y.atan2(x) / std::f32::consts::FRAC_PI_4).round();
+                        let t = k * std::f32::consts::FRAC_PI_4;
+                        let (along, across) = (x * t.cos() + y * t.sin(), -x * t.sin() + y * t.cos());
+                        let (from, half) = match (sun, bold) {
+                            (true, true) => (8.0 / u, 1.0 / u),
+                            (true, false) => (50.0, 3.8),
+                            (false, true) => (8.0 / u, 1.0 / u),
+                            (false, false) => (58.0, 3.2),
+                        };
+                        (from..=reach).contains(&along) && across.abs() <= half
+                    };
+                    if ring || moon || ray {
+                        hit += 1;
+                    }
+                }
+            }
+            out[(py * w + px) as usize] = (hit * 255 / (SS * SS)) as u8;
+        }
+    }
+    Raster { cov: out, w, h }
 }
 
 /// The power symbol, drawn rather than taken from the font, which does not carry it: a ring
@@ -581,7 +680,7 @@ pub const SPOT_FOOT: f32 = 380.0;
 /// Half the spotlight's width at height y: narrow at the lamp, as wide as the cart where it lands.
 fn spot_half(y: f32) -> f32 {
     // A straight cone: its sides run from the lamp to the edge of the oval (Roy 2026-11-14).
-    36.0 + y * 0.45
+    64.0 + y * 0.55
 }
 
 pub fn spot_beam_face() -> CartFace {
@@ -599,22 +698,24 @@ pub fn spot_beam_face() -> CartFace {
             let half = spot_half(y);
             let across = (dx.abs() / half).min(2.0);
             // A clear edge, so the cone reads as one shape down to its oval (Roy 2026-11-14).
-            let edge = 1.0 - smooth(0.5, 1.08, across);
+            let edge = 1.0 - smooth(0.0, 1.15, across);
             // Bright high up, softening as it comes down, gone a little below the foot.
             let down = ((y - apex) / (foot - apex)).clamp(0.0, 1.3);
-            let along = (1.0 - 0.3 * down).max(0.0) * (1.0 - smooth(1.0, 1.08, down));
+            let along = (1.0 - 0.62 * down).max(0.0) * (1.0 - smooth(0.85, 0.97, down));
             // Streaks: faint, fanning from the top as dust in the beam does.
             let angle = dx / (y - apex).max(1.0);
             // Clearer rays than at first, as the favourite's glow fans its own (Roy 2026-11-14).
-            let streak = 0.9 + 0.07 * (angle * 23.0).sin() + 0.03 * (angle * 41.0 + 1.3).sin();
-            let core = 1.0 + 0.35 * (-(dx / (half * 0.35)).powi(2)).exp();
-            let beam = 0.68 * edge * along * streak * core;
+            let streak = 0.92 + 0.05 * (angle * 31.0).sin() + 0.03 * (angle * 57.0 + 1.3).sin();
+            let core = 1.0;
+            let beam = 0.9 * edge * along * streak * core;
             // The pool on the ground: a flat warm oval round the foot.
             // A clear oval on the floor, as a stage spot throws (Roy 2026-11-14: less vague).
             // The cone's own width where it meets the floor, so the oval sits under its point.
-            let (ex, ey) = (dx / spot_half(foot), (y - foot - 2.0) / 30.0);
+            let (ex, ey) = (dx / spot_half(foot), (y - foot - 14.0) / 50.0);
             let r = (ex * ex + ey * ey).sqrt();
-            let pool = 0.9 * (0.5 + 0.5 * (1.0 - r * r).max(0.0)) * (1.0 - smooth(0.4, 1.12, r));
+            let pool = 1.4 * (0.35 + 0.65 * (1.0 - r * r).max(0.0)) * (1.0 - smooth(0.2, 1.1, r));
+            let _ = pool;
+            let pool = 0.0f32;
             let a = (beam + pool).min(1.0);
             if a <= 0.002 {
                 continue;
@@ -622,9 +723,9 @@ pub fn spot_beam_face() -> CartFace {
             // Creamy white light with a warm edge, as in Roy's picture (2026-11-14).
             let heart = beam * (-(dx / (half * 0.30)).powi(2)).exp() * (1.0 - 0.6 * down.min(1.0));
             let colours = [
-                ([255.0, 238.0, 196.0], heart),
-                ([255.0, 212.0, 140.0], beam - heart + pool * 0.6),
-                ([255.0, 186.0, 110.0], pool * 0.4),
+                ([255.0, 226.0, 150.0], heart),
+                ([255.0, 176.0, 122.0], beam - heart + pool * 0.1),
+                ([255.0, 236.0, 205.0], pool * 0.9),
             ];
             let sum: f32 = colours.iter().map(|c| c.1).sum::<f32>().max(1e-6);
             let o = ((py * w + px) * 4) as usize;
@@ -642,6 +743,20 @@ pub fn spot_beam_face() -> CartFace {
 /// sets, each fanning a few thin gold rays from the lamp at random angles inside the cone.
 /// The shelf fades them in and out and sways them apart, so the light shimmers and moves.
 /// Built at half resolution, drawn over 640 x 480 like the beam.
+/// The pool of light on the floor, as light only (added over the floor, never laid on as
+/// colour): the floor and its grid come up brighter, seen through, and the room stays dark
+/// round it (Roy 2026-11-27). Half resolution, drawn like the beam.
+pub fn spot_pool_face(soft: bool) -> CartFace {
+    // Taken from Roy's picture itself (2026-11-27): its light on the floor, less our floor
+    // without it, for a GBA cart on the Deck. Half resolution, drawn over 640 x 480. It
+    // carries his wallpaper's grid; the soft one is the same oval, smooth, for any other floor.
+    const POOL_PNG: &[u8] = include_bytes!("../../../assets/spot_pool.png");
+    const SOFT_PNG: &[u8] = include_bytes!("../../../assets/spot_pool_soft.png");
+    let bytes = if soft { SOFT_PNG } else { POOL_PNG };
+    let (rgba, w, h) = crate::art::decode_png_bytes(bytes).unwrap_or((vec![0; 4], 1, 1));
+    CartFace { rgba, w, h }
+}
+
 pub fn spot_rays_face(seed: u32) -> CartFace {
     let foot = SPOT_FOOT;
     const W: f32 = 640.0;
@@ -677,7 +792,7 @@ pub fn spot_rays_face(seed: u32) -> CartFace {
                 let d = (slope - s) / wd;
                 ray += pw * (-d * d).exp();
             }
-            let a = (0.32 * ray * along).min(1.0);
+            let a = (0.16 * ray * along).min(1.0);
             if a <= 0.002 {
                 continue;
             }
@@ -710,7 +825,42 @@ pub fn spot_room_face() -> CartFace {
             let cone = 1.0 - smooth(0.7, 1.3, dx.abs() / half);
             let down = ((y - apex) / (foot - apex)).clamp(0.0, 1.0);
             let cone = cone * (0.35 + 0.4 * down) * (1.0 - smooth(1.0, 1.25, (y - apex) / (foot - apex)));
-            let (ex, ey) = (dx / (spot_half(foot) * 1.1), (y - foot) / 32.0);
+            let (ex, ey) = (dx / (spot_half(foot) * 1.05), (y - foot - 6.0) / 30.0);
+            let pool = 1.0 - smooth(0.5, 1.0, (ex * ex + ey * ey).sqrt());
+            let open = cone.max(pool * 0.95);
+            // Deeper towards the top and the edges.
+            let (vx, vy) = (dx / 360.0, (y - foot) / 420.0);
+            let edge = (0.88 + 0.12 * (vx * vx + vy * vy).sqrt().min(1.0)).min(1.0);
+            let _ = (open, edge);
+            // Dark everywhere but the pool of light on the floor, where the floor and its
+            // lines keep their own brightness (Roy's picture, 2026-11-27). Premultiplied.
+            let (hx, hy) = ((x - 320.0) / 245.0, (y - 340.0) / 80.0);
+            let hole = 1.0 - smooth(0.1, 1.0, (hx * hx + hy * hy).sqrt());
+            let a = 1.0 - 0.7 * hole;
+            let o = ((py * w + px) * 4) as usize;
+            let v = (a * 255.0).round() as u8;
+            rgba[o..o + 4].copy_from_slice(&[v, v, v, v]);
+        }
+    }
+    CartFace { rgba, w, h }
+}
+
+/// The room as it was before Roy's picture (2026-11-14): a dark vignette, open where the
+/// beam falls and round the pool; kept for the black and light grounds.
+pub fn spot_room_classic_face() -> CartFace {
+    let foot = SPOT_FOOT;
+    let (w, h) = (320u32, 240u32);
+    let apex = -70.0_f32;
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    for py in 0..h {
+        for px in 0..w {
+            let (x, y) = ((px as f32 + 0.5) * 2.0, (py as f32 + 0.5) * 2.0);
+            let dx = x - 320.0;
+            let half = classic_half(y);
+            let cone = 1.0 - smooth(0.7, 1.3, dx.abs() / half);
+            let down = ((y - apex) / (foot - apex)).clamp(0.0, 1.0);
+            let cone = cone * (0.35 + 0.4 * down) * (1.0 - smooth(1.0, 1.25, (y - apex) / (foot - apex)));
+            let (ex, ey) = (dx / 235.0, (y - 342.0) / 40.0);
             let pool = 1.0 - smooth(0.7, 1.05, (ex * ex + ey * ey).sqrt());
             let open = cone.max(pool * 0.85);
             // Deeper towards the top and the edges.
@@ -724,6 +874,10 @@ pub fn spot_room_face() -> CartFace {
     CartFace { rgba, w, h }
 }
 
+fn classic_half(y: f32) -> f32 {
+    36.0 + y * 0.45
+}
+
 /// The shadow right under the cart in the Deck's spotlight: a soft dark oval, densest in the
 /// middle. White with alpha, tinted black by the shelf.
 pub fn spot_shadow_face() -> CartFace {
@@ -735,7 +889,24 @@ pub fn spot_shadow_face() -> CartFace {
         for px in 0..w {
             let ex = ((px as f32 + 0.5) / w as f32 * 2.0 - 1.0).abs();
             let ey = (py as f32 + 0.5) / h as f32;
-            let a = (1.0 - smooth(0.86, 1.0, ex)) * (1.0 - smooth(0.25, 1.0, ey));
+            let a = (1.0 - smooth(0.78, 1.0, ex)) * (1.0 - smooth(0.25, 1.0, ey)) * smooth(0.0, 0.35, ey);
+            rgba[((py * w + px) * 4 + 3) as usize] = (a.clamp(0.0, 1.0) * 255.0).round() as u8;
+        }
+    }
+    CartFace { rgba, w, h }
+}
+
+/// The soft oval under a disc standing on the Deck: dark in the middle, fading all round
+/// (Roy 2026-11-28, 2026-12-08).
+pub fn spot_shadow_oval_face() -> CartFace {
+    let (w, h) = (128u32, 32u32);
+    let mut rgba = vec![255u8; (w * h * 4) as usize];
+    for py in 0..h {
+        for px in 0..w {
+            let ex = (px as f32 + 0.5) / w as f32 * 2.0 - 1.0;
+            let ey = (py as f32 + 0.5) / h as f32 * 2.0 - 1.0;
+            let d = (ex * ex + ey * ey).sqrt();
+            let a = 1.0 - smooth(0.0, 1.0, d);
             rgba[((py * w + px) * 4 + 3) as usize] = (a.clamp(0.0, 1.0) * 255.0).round() as u8;
         }
     }
@@ -747,27 +918,37 @@ fn smooth(a: f32, b: f32, t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// The Recents shelf as a memory (Roy 2026-11-12): over the screen, a soft haze in the middle
-/// and a dark, round edge, as when thinking back. Drawn over the shelf (faded by then),
-/// under the footer; built at half resolution, drawn over 640 x 480.
-pub fn memory_veil_face() -> CartFace {
-    let (w, h) = (320u32, 240u32);
-    let mut rgba = vec![0u8; (w * h * 4) as usize];
-    for py in 0..h {
-        for px in 0..w {
-            let x = (px as f32 + 0.5) / w as f32 * 2.0 - 1.0;
-            let y = (py as f32 + 0.5) / h as f32 * 2.0 - 1.0;
-            let r = (x * x + (y * 0.92) * (y * 0.92)).sqrt();
-            let edge = ((r - 0.55) / 0.7).clamp(0.0, 1.0).powf(1.6);
-            // Middle: white haze, a lift of the darks. Edge: black, up to 55%.
-            let haze = 0.10 * (1.0 - edge);
-            let dark = 0.55 * edge;
-            let a = haze + dark;
-            let white = if a > 0.0 { haze / a } else { 0.0 };
-            let i = ((py * w + px) * 4) as usize;
-            let v = (white * 255.0).round() as u8;
-            rgba[i..i + 4].copy_from_slice(&[v, v, v, (a * 255.0).round() as u8]);
+
+/// Recents: the last moment of a game as a print with an even, thick white border
+/// (Roy: no Polaroid chin).
+pub fn polaroid_face(thumb: &std::path::Path) -> Option<CartFace> {
+    let bytes = std::fs::read(thumb).ok()?;
+    let (src, sw, sh) = crate::art::decode_png_bytes(&bytes)?;
+    let pw = 192u32;
+    // A TV game's photo comes NTSC-wide (602 x 224): it shows at 4:3.
+    let ratio = if sw > 2 * sh { 0.75 } else { sh as f32 / sw as f32 };
+    let ph = (pw as f32 * ratio).round() as u32;
+    let (side, top, chin) = (9u32, 9u32, 9u32);
+    let (w, h) = (pw + 2 * side, ph + top + chin);
+    let paper = [0xFFu8, 0xFF, 0xFF];
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let inside = x >= side && x < side + pw && y >= top && y < top + ph;
+            let px = if inside {
+                let (u, v) = (x - side, y - top);
+                let sx = (u * sw / pw).min(sw - 1);
+                let sy = (v * sh / ph).min(sh - 1);
+                let i = ((sy * sw + sx) * 4) as usize;
+                // A hair of shade where the print meets the frame.
+                let edge = u == 0 || v == 0 || u == pw - 1 || v == ph - 1;
+                let k = if edge { 0.8 } else { 1.0 };
+                [(src[i] as f32 * k) as u8, (src[i + 1] as f32 * k) as u8, (src[i + 2] as f32 * k) as u8]
+            } else {
+                paper
+            };
+            rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
         }
     }
-    CartFace { rgba, w, h }
+    Some(CartFace { rgba, w, h })
 }

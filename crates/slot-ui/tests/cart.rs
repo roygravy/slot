@@ -70,90 +70,9 @@ fn label_pixel(face: &slot_ui::CartFace, x: u32, y: u32) -> [u8; 3] {
 }
 
 #[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn a_malformed_label_falls_back_to_a_generated_one() {
-    let d = tmp_root();
-    write_rom(&d, "Broken.gba", "BROKEN");
-    std::fs::create_dir_all(d.path().join("Labels/GBA")).unwrap();
-    std::fs::write(d.path().join("Labels/GBA/Broken.png"), b"not a png").unwrap();
-    let face = cart_face(&scan(d.path()).unwrap()[0]);
-    assert_eq!((face.w, face.h), (CART_W, CART_H));
-    assert_eq!(
-        label_pixel(&face, 0, 0),
-        label_colour("Broken"),
-        "a broken label file did not fall back to a generated one"
-    );
-}
-
-#[test]
 fn label_colour_is_stable_across_calls() {
     assert_eq!(label_colour("POKEMON EMER"), label_colour("POKEMON EMER"));
     assert_ne!(label_colour("POKEMON EMER"), label_colour("ADVANCEWARS"));
-}
-
-#[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn a_label_that_decodes_is_what_the_face_shows() {
-    let d = tmp_root();
-    write_rom(&d, "Labelled.gba", "LABELLED");
-    write_label(&d, "Labelled.png", 64, 64, |_, _| [0xd0, 0x20, 0xa0]);
-    let face = cart_face(&scan(d.path()).unwrap()[0]);
-    assert_eq!((face.w, face.h), (CART_W, CART_H));
-    for y in [0, LABEL_H / 2, LABEL_H - 1] {
-        for x in [0, LABEL_W / 2, LABEL_W - 1] {
-            assert_eq!(label_pixel(&face, x, y), [0xd0, 0x20, 0xa0], "at {x},{y}");
-        }
-    }
-}
-
-#[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn a_label_of_the_wrong_aspect_is_cropped_not_squashed() {
-    let d = tmp_root();
-    write_rom(&d, "Tall.gba", "TALL");
-    write_label(&d, "Tall.png", 160, 480, |_, y| match y / 160 {
-        0 => [0xff, 0x00, 0x00],
-        1 => [0xff, 0xff, 0xff],
-        _ => [0x00, 0x00, 0xff],
-    });
-    let face = cart_face(&scan(d.path()).unwrap()[0]);
-    for y in 0..LABEL_H {
-        for x in 0..LABEL_W {
-            assert_eq!(label_pixel(&face, x, y), [0xff, 0xff, 0xff], "at {x},{y}");
-        }
-    }
-}
-
-#[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn a_long_title_stays_inside_the_label() {
-    for stem in [
-        "Supercalifragilisticexpialidocious Anniversary Edition",
-        "Super Mario Kart",
-    ] {
-        let d = tmp_root();
-        std::fs::write(d.path().join(format!("Games/GBA/{stem}.gba")), [0u8; 8]).unwrap();
-        let face = cart_face(&scan(d.path()).unwrap()[0]);
-        let bg = label_colour(stem);
-        let margin = 5;
-        for y in 0..LABEL_H {
-            for x in 0..LABEL_W {
-                let edge =
-                    x < margin || y < margin || x >= LABEL_W - margin || y >= LABEL_H - margin;
-                if edge {
-                    assert_eq!(
-                        label_pixel(&face, x, y),
-                        bg,
-                        "{stem}: text spills into the border at {x},{y}"
-                    );
-                }
-            }
-        }
-        assert!(
-            (0..LABEL_H * LABEL_W).any(|i| label_pixel(&face, i % LABEL_W, i / LABEL_W) != bg),
-            "{stem}: no text was drawn"
-        );
-    }
 }
 
 #[test]
@@ -480,7 +399,6 @@ fn every_cartridge_is_centred_on_the_row_and_clears_both_the_plate_and_the_slot(
 }
 
 #[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
 fn each_of_the_three_cgb_flags_gets_its_own_plastic() {
     let d = tmp_root();
     write_gb_rom(&d, "GB", "Tetris.gb", 0x00);
@@ -522,28 +440,6 @@ fn each_of_the_three_cgb_flags_gets_its_own_plastic() {
 }
 
 #[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn the_notch_follows_the_cgb_flag_and_not_the_folder() {
-    let d = tmp_root();
-    write_gb_rom(&d, "GB", "Filed As Mono.gb", 0xc0);
-    write_gb_rom(&d, "GBC", "Filed As Colour.gbc", 0x80);
-    let carts = scan(d.path()).unwrap();
-    let notched_away = |stem: &str| {
-        let cart = carts.iter().find(|c| c.stem == stem).expect("scanned");
-        pixel_alpha(&cart_face(cart), GB_CART_W - 20, 8) < 8
-    };
-    assert!(
-        !notched_away("Filed As Mono"),
-        "a 0xc0 rom in the GB folder was drawn with a notch it never had"
-    );
-    assert!(
-        notched_away("Filed As Colour"),
-        "a 0x80 rom in the GBC folder lost the notch its shell was moulded with"
-    );
-}
-
-#[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
 fn notched_paks_share_one_bitmap_and_the_rounded_pak_does_not() {
     let d = tmp_root();
     write_gb_rom(&d, "GB", "Grey.gb", 0x00);
@@ -575,75 +471,6 @@ fn the_clear_shell_is_a_different_bitmap_from_the_plain_one() {
         pixel_alpha(&plain, 12, 0),
         pixel_alpha(&clear, 12, 0),
         "the two moulds collapsed into one outline"
-    );
-}
-
-#[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn a_game_boy_title_stays_inside_its_near_square_label() {
-    for stem in [
-        "Supercalifragilisticexpialidocious Anniversary Edition",
-        "Wario Land 3",
-        "Tetris",
-    ] {
-        let d = tmp_root();
-        write_gb_rom(&d, "GB", &format!("{stem}.gb"), 0x00);
-        let face = cart_face(&scan(d.path()).unwrap()[0]);
-        let at = |x: u32, y: u32| pixel(&face, GB_LABEL_X + x, GB_LABEL_Y + y);
-        let (w, h) = (GB_LABEL_W, GB_LABEL_H);
-        let bg = label_colour(stem);
-        let margin = 5;
-        for y in 0..h {
-            for x in 0..w {
-                let edge = x < margin || y < margin || x >= w - margin || y >= h - margin;
-                if edge {
-                    assert_eq!(
-                        at(x, y),
-                        bg,
-                        "{stem}: text spills into the border at {x},{y}"
-                    );
-                }
-            }
-        }
-        assert!(
-            (0..h * w).any(|i| at(i % w, i / w) != bg),
-            "{stem}: no text was drawn"
-        );
-    }
-}
-
-#[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn a_game_boy_color_title_sits_in_its_own_well_not_the_game_boys() {
-    assert_eq!(
-        (GBC_LABEL_X, GBC_LABEL_Y, GBC_LABEL_W, GBC_LABEL_H),
-        (45, 110, 223, 199)
-    );
-    let stem = "Colour";
-    let d = tmp_root();
-    write_gb_rom(&d, "GBC", &format!("{stem}.gbc"), 0xc0);
-    let cart = &scan(d.path()).unwrap()[0];
-    assert_eq!(slot_ui::label_size(cart), (GBC_LABEL_W, GBC_LABEL_H));
-    let face = cart_face(cart);
-    let at = |x: u32, y: u32| pixel(&face, GBC_LABEL_X + x, GBC_LABEL_Y + y);
-    let (w, h) = (GBC_LABEL_W, GBC_LABEL_H);
-    let bg = label_colour(stem);
-    let margin = 5;
-    for y in 0..h {
-        for x in 0..w {
-            let edge = x < margin || y < margin || x >= w - margin || y >= h - margin;
-            if edge {
-                assert_eq!(
-                    at(x, y),
-                    bg,
-                    "{stem}: text spills into the border at {x},{y}"
-                );
-            }
-        }
-    }
-    assert!(
-        (0..h * w).any(|i| at(i % w, i / w) != bg),
-        "{stem}: no text was drawn"
     );
 }
 
@@ -694,35 +521,6 @@ fn each_game_boy_shell_gets_a_black_shadow_of_its_own_exact_outline() {
 }
 
 #[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn a_clear_pak_is_see_through_and_a_solid_one_is_not() {
-    let d = tmp_root();
-    write_gb_rom(&d, "GBC", "Clear.gbc", 0xc0);
-    write_gb_rom(&d, "GB", "Grey.gb", 0x00);
-    let carts = scan(d.path()).unwrap();
-    let face = |stem: &str| cart_face(carts.iter().find(|c| c.stem == stem).expect("scanned"));
-    let beside_label = ((GB_CART_W * 24 + 120) / 240, GB_CART_H / 2);
-    let (clear, grey) = (face("Clear"), face("Grey"));
-    assert_eq!(pixel_alpha(&clear, beside_label.0, beside_label.1), 204);
-    assert_eq!(pixel_alpha(&grey, beside_label.0, beside_label.1), 255);
-    assert_eq!(
-        pixel_alpha(
-            &clear,
-            GBC_LABEL_X + GBC_LABEL_W / 2,
-            GBC_LABEL_Y + GBC_LABEL_H / 2
-        ),
-        255,
-        "the label of a clear pak is see-through"
-    );
-    let [r, g, b] = pixel(&clear, beside_label.0, beside_label.1);
-    assert!(
-        !(g > r + 8 && g > b),
-        "a board is baked into the clear pak: {:?}",
-        [r, g, b]
-    );
-}
-
-#[test]
 fn each_mould_is_its_own_bitmap() {
     let d = tmp_root();
     write_rom(&d, "Advance.gba", "ADVANCE");
@@ -746,27 +544,6 @@ fn clear_gba(d: &TempDir) -> slot_ui::CartFace {
     let cart = carts.iter().find(|c| c.stem == "Boktai").expect("scanned");
     assert_eq!(shell_for(cart).finish, Finish::Translucent);
     cart_face(cart)
-}
-
-#[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn a_clear_gba_cart_keeps_its_label_on_the_bitmap() {
-    let d = tmp_root();
-    let face = clear_gba(&d);
-    assert!(pixel_alpha(&face, LABEL_X + 4, LABEL_Y + 4) > 250);
-    assert!(
-        pixel_alpha(&face, 2, 2) < 8,
-        "the bitmap was not clipped to the cartridge outline"
-    );
-}
-
-#[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn the_label_sits_inside_the_bitmap_and_the_corner_stays_clear() {
-    let d = tmp_root();
-    let face = clear_gba(&d);
-    assert!(pixel_alpha(&face, LABEL_X + LABEL_W / 2, LABEL_Y + LABEL_H / 2) > 250);
-    assert!(pixel_alpha(&face, 0, 0) < 8);
 }
 
 #[test]

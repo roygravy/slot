@@ -13,6 +13,8 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 unicode-normalization = "0.1"
 tempfile.workspace = true
 crc32fast = "1"
+flate2 = "1"
+hayro-jpeg2000 = { version = "0.5", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 quick-xml = "0.41"
@@ -24,3 +26,7 @@ path = "examples/launchbox-index.rs"
 [[example]]
 name = "artwork-pack"
 path = "examples/artwork-pack.rs"
+
+[[example]]
+name = "booklet-cover"
+path = "examples/booklet-cover.rs"

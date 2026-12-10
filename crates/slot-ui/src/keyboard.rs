@@ -1,9 +1,10 @@
 //! Searching for a label by name: a keyboard laid out as a phone's, a field over it with what
 //! is typed, and the games the search found as a list to pick from.
-use crate::draw::{Canvas, Draw, TexId, OUT_W};
+use crate::draw::{Canvas, Draw, TexId, OUT_H, OUT_W};
 use crate::plate::{centred_hints, hint_face, tint_mask, UndoFace, HINT_H, LEGEND_GAP};
 use crate::text;
 use crate::theme::Ink;
+use crate::quick_menu::BookPage;
 
 /// The keyboard is ten letter keys wide.
 pub const UNITS: f32 = 10.0;
@@ -101,36 +102,52 @@ pub fn accents(c: char) -> &'static [char] {
 }
 
 // ---- where it all goes on the 640 x 480 screen ----
+#[allow(dead_code)]
 const HEADING_Y: f32 = 18.0;
-const FIELD: (f32, f32, f32, f32) = (40.0, 56.0, 560.0, 46.0);
-const PANEL_Y: f32 = 150.0;
-const PANEL_H: f32 = 268.0;
-const ROW_Y: f32 = 162.0;
-const ROW_PITCH: f32 = 62.0;
-const KEY_H: f32 = 50.0;
-const MARGIN: f32 = 6.0;
-const GAP: f32 = 7.0;
-const RADIUS: f32 = 8.0;
-const RING_OUT: f32 = 4.0;
+/// The keyboard pops up over the whole screen, black and see-through, over the booklet
+/// (Roy 16-nov): the field on top, the keys under it, the legend at the bottom.
+const FIELD: (f32, f32, f32, f32) = (70.0, 104.0, 500.0, 40.0);
+#[allow(dead_code)]
+const PANEL_Y: f32 = 156.0;
+#[allow(dead_code)]
+const PANEL_H: f32 = 236.0;
+const ROW_Y: f32 = 166.0;
+const ROW_PITCH: f32 = 48.0;
+const KEY_H: f32 = 40.0;
+const MARGIN: f32 = 70.0 - GAP / 2.0;
+const KEYS_W: f32 = 500.0 + GAP;
+const VEIL: f32 = 0.88;
+const POP_HEAD_Y: f32 = 70.0;
+const GAP: f32 = 6.0;
+const RADIUS: f32 = 7.0;
+const RING_OUT: f32 = 3.0;
 /// The accents of the key chosen, in a row of keys between the field and the keyboard.
-const STRIP_Y: f32 = 108.0;
-const STRIP_KEY: (f32, f32) = (48.0, 36.0);
+const STRIP_Y: f32 = 148.0;
+const STRIP_KEY: (f32, f32) = (40.0, 34.0);
 const STRIP_GAP: f32 = 6.0;
+/// The bubble round the accents.
+const BUBBLE_PAD: f32 = 6.0;
+
+/// The bubble's box round `n` accent keys whose first is `first`.
+fn bubble_box(first: (f32, f32, f32, f32), n: usize) -> (f32, f32, f32, f32) {
+    let w = n as f32 * STRIP_KEY.0 + (n as f32 - 1.0) * STRIP_GAP;
+    (first.0 - BUBBLE_PAD, first.1 - BUBBLE_PAD, w + 2.0 * BUBBLE_PAD, STRIP_KEY.1 + 2.0 * BUBBLE_PAD)
+}
 /// The legend sits where every menu has it.
-const LEGEND_Y: f32 = crate::quick_menu::LEGEND_Y;
 const KEYS_LEGEND_GAP: f32 = 22.0;
-const KEY_PX: f32 = 25.0;
-const WORD_PX: f32 = 19.0;
-const FIELD_PX: f32 = 23.0;
+const KEY_PX: f32 = 21.0;
+const WORD_PX: f32 = 16.0;
+const FIELD_PX: f32 = 20.0;
 const ICON: u32 = 26;
 /// The results' rows.
 const LIST_Y: f32 = 66.0;
 const LIST_PITCH: f32 = 58.0;
+const BOOK_LEGEND_Y: f32 = 428.0;
 const LIST_SHOWN: usize = 6;
 const LIST_X: f32 = 32.0;
 
 fn unit() -> f32 {
-    (OUT_W as f32 - 2.0 * MARGIN) / UNITS
+    KEYS_W / UNITS
 }
 
 /// A key's box on the screen, before the keyboard is centred on a wider one.
@@ -147,10 +164,13 @@ fn strip_boxes(row: usize, cap: &Cap, n: usize) -> Vec<(f32, f32, f32, f32)> {
     let (w, h) = STRIP_KEY;
     let total = n as f32 * w + (n as f32 - 1.0) * STRIP_GAP;
     let x0 = (kx + kw / 2.0 - total / 2.0)
-        .clamp(MARGIN, OUT_W as f32 - MARGIN - total)
+        .clamp(MARGIN, MARGIN + KEYS_W - total)
         .round();
+    // In a bubble just over the key's own row (Roy 16-nov), not a row of its own.
+    let y = ROW_Y + row as f32 * ROW_PITCH - h - BUBBLE_PAD - 6.0;
+    let _ = STRIP_Y;
     (0..n)
-        .map(|i| (x0 + i as f32 * (w + STRIP_GAP), STRIP_Y, w, h))
+        .map(|i| (x0 + i as f32 * (w + STRIP_GAP), y.round(), w, h))
         .collect()
 }
 
@@ -207,6 +227,9 @@ fn shapes() -> Vec<Shape> {
     }
     let strip = (0.0, 0.0, STRIP_KEY.0, STRIP_KEY.1);
     add(shape_of(strip, false));
+    for n in 1..=8 {
+        add(shape_of(bubble_box(strip, n), false));
+    }
     add(shape_of(strip_ring(strip), true));
     add(Shape {
         w: FIELD.2 as u32,
@@ -452,7 +475,7 @@ impl KeyboardFaces<UndoFace> {
             icons: icons(),
             disc: disc_face(),
             placeholder: plain(if pw { "Password" } else { "Game title" }, FIELD_PX, 0.0, false),
-            searching: plain(if pw { "Scanning" } else { "Searching" }, MESSAGE_PX, 3.0, true),
+            searching: crate::quick_menu::manual_line(if pw { "Searching for networks..." } else { "Searching..." }, 17.0, true),
             try_again: plain(
                 if pw {
                     "Move closer to the router"
@@ -463,29 +486,29 @@ impl KeyboardFaces<UndoFace> {
                 2.0,
                 true,
             ),
+            // One legend while typing, the same keys in the same places (Roy 16-nov): X clears,
+            // or opens the accents on a letter that has them. MENU closes from anywhere.
             legend_typing: vec![
-                // X still clears the field; its hint makes room for MENU's.
                 hint("B", "Delete"),
                 hint("Y", "Space"),
+                hint("X", "Clear"),
                 hint("SELECT", "Shift"),
                 hint("START", go),
-                hint("MENU", "Exit"),
             ],
             legend_accents: vec![
                 hint("B", "Delete"),
-                // START's hint makes room; the search key still shows it.
+                hint("Y", "Space"),
                 hint("X", "Accents"),
                 hint("SELECT", "Shift"),
-                hint("MENU", "Exit"),
+                hint("START", go),
             ],
-            legend_strip: vec![hint("A", "Type"), hint("B", "Close"), hint("MENU", "Exit")],
-            // B Close after the actions, before MENU Exit (Roy 2026-11-14).
+            legend_strip: vec![hint("A", "Type"), hint("B", "Close")],
             legend_empty: vec![
+                hint("B", "Close"),
                 hint("Y", "Space"),
+                hint("X", "Clear"),
                 hint("SELECT", "Shift"),
                 hint("START", go),
-                hint("B", "Close"),
-                hint("MENU", "Exit"),
             ],
             legend_results: vec![hint("A", "Select"), hint("B", "Back"), hint("MENU", "Exit")],
             legend_back: vec![hint("B", "Back"), hint("MENU", "Exit")],
@@ -493,7 +516,7 @@ impl KeyboardFaces<UndoFace> {
                 vec![
                     vec![hint("A", "Join"), hint("Y", "Scan Again"), hint("B", "Back")],
                     vec![hint("A", "Join"), hint("Y", "Forget"), hint("B", "Back")],
-                    vec![hint("A", "Forget"), hint("B", "Cancel")],
+                    vec![hint("A", "Yes"), hint("B", "No")],
                     vec![hint("B", "Cancel")],
                     vec![hint("A", "Select"), hint("B", "Back")],
                     vec![hint("B", "Back")],
@@ -552,9 +575,97 @@ pub struct SearchTexts<T> {
     pub qr: Option<T>,
     /// WPS: a large Wi-Fi sign over the status, which then reads at menu size.
     pub icon: Option<T>,
+    /// WPS: the Wi-Fi sign's dot and its three arcs.
+    pub bands: Vec<T>,
     /// In the empty field in place of the purpose's own: "Network name".
     pub placeholder: Option<T>,
+    /// The status small, in the header's corner over a list.
+    pub count: Option<T>,
+    /// A "do this" page laid out like an instruction booklet (WPS, the Manager).
+    pub guide: Option<Guide<T>>,
 }
+
+/// A "do this" page (ontwerpregels.md, Uitlegpagina's): a framed box with large lines and a
+/// small print under them, the seal (QR code or spinner) on its right, then a section label
+/// and a short list.
+pub struct Guide<T> {
+    /// The large lines in the box, 18 px.
+    pub lines: Vec<T>,
+    /// Under them, 12 px grey.
+    pub small: T,
+    /// The section label under the box, 11 px caps.
+    pub heading: T,
+    /// The list under the label, 13 px.
+    pub bullets: Vec<T>,
+    /// "PIN", over the cheque the Manager's PIN is written on.
+    pub label: T,
+    /// The page's help line in the foot.
+    pub help: Option<T>,
+    /// A red box of lines under the rest.
+    pub caution: Vec<T>,
+    /// Per line: 0 plain, n a step "(n)", 255 a step's second line.
+    pub marks: Vec<u8>,
+}
+
+pub fn guide_big_face(text: &str) -> UndoFace {
+    crate::quick_menu::book_line(text, 22.0, 0.0, GUIDE_BIG_H, GUIDE_BIG_BASE)
+}
+
+/// A line of the Manager page's box in Open Sans Italic, as an old booklet's seal text; the
+/// first line starts with a large initial (Roy 17-nov).
+pub fn guide_italic_face(text: &str, initial: bool) -> UndoFace {
+    face_in(crate::text::italic_font(), text, 19.0, if initial { 30.0 } else { 19.0 }, GUIDE_BIG_H, GUIDE_BIG_BASE)
+}
+
+/// A line under the Manager's box in Open Sans Regular, thinner than the menus' bold.
+pub fn guide_note_face(text: &str) -> UndoFace {
+    face_in(crate::text::regular_font(), text, 16.0, 16.0, 24, 18.0)
+}
+
+fn face_in(font: Option<&'static fontdue::Font>, text: &str, px: f32, first_px: f32, h: u32, base: f32) -> UndoFace {
+    const PX: f32 = 0.0;
+    let _ = PX;
+    let Some(font) = font else {
+        return UndoFace { rgba: vec![0; 4], w: 1, h: 1 };
+    };
+    let initial = first_px != px;
+    #[allow(non_snake_case)]
+    let (PX_, INITIAL_PX) = (px, first_px);
+    let size = |i: usize| if initial && i == 0 { INITIAL_PX } else { PX_ };
+    let width: f32 = text.chars().enumerate().map(|(i, c)| font.metrics(c, size(i)).advance_width).sum();
+    let w = (width.ceil() as u32 + 6).max(1);
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    let mut pen = 1.0f32;
+    for (i, ch) in text.chars().enumerate() {
+        let (m, cov) = font.rasterize(ch, size(i));
+        let gx = (pen + m.xmin as f32).round() as i32;
+        let gy = (base - (m.height as f32 + m.ymin as f32)).round() as i32;
+        for y in 0..m.height {
+            for x in 0..m.width {
+                let (px, py) = (gx + x as i32, gy + y as i32);
+                if px < 0 || py < 0 || px >= w as i32 || py >= h as i32 {
+                    continue;
+                }
+                let at = ((py as u32 * w + px as u32) * 4) as usize;
+                let a = cov[y * m.width + x].max(rgba[at + 3]);
+                rgba[at..at + 4].copy_from_slice(&[255, 255, 255, a]);
+            }
+        }
+        pen += m.advance_width;
+    }
+    UndoFace { rgba, w, h }
+}
+
+/// The small print under the box's words, 11 px.
+pub fn guide_fine_face(text: &str) -> UndoFace {
+    crate::quick_menu::book_line(text, 11.0, 0.2, 16, 12.0)
+}
+
+pub fn guide_small_face(text: &str) -> UndoFace {
+    crate::quick_menu::book_line(text, 15.0, 0.0, 22, 17.0)
+}
+const GUIDE_BIG_H: u32 = 32;
+const GUIDE_BIG_BASE: f32 = 24.0;
 
 /// What the empty field says.
 pub fn search_placeholder_face(text: &str) -> UndoFace {
@@ -563,6 +674,16 @@ pub fn search_placeholder_face(text: &str) -> UndoFace {
 
 pub fn search_heading_face(text: &str) -> UndoFace {
     plain(text, crate::quick_menu::HELP_PX, 2.0, true)
+}
+
+/// A line of text in the booklet's 16 px, as it is written: the note under a message.
+pub fn search_note_face(text: &str) -> UndoFace {
+    search_heading_face(text)
+}
+
+/// The list's count in the header's corner, 12 px.
+pub fn search_count_face(text: &str) -> UndoFace {
+    search_heading_face(text)
 }
 
 /// How wide the typed words can show in the field, between the magnifier and the clear button.
@@ -708,7 +829,7 @@ pub fn qr_face(text: &str) -> UndoFace {
 
 /// The ROM Manager's PIN, big enough to read off the console from arm's length.
 pub fn search_big_face(text: &str) -> UndoFace {
-    plain(text, 64.0, 18.0, false)
+    plain(text, 40.0, 27.0, false)
 }
 
 /// A list's heading over its rows ("Networks Nearby", "3 Games Found"), as every list heading.
@@ -823,6 +944,11 @@ pub struct SearchView<'a> {
     pub legend: Option<&'a [Up]>,
     /// How much of the large Wi-Fi sign shows: it makes way for the password check.
     pub icon_alpha: f32,
+    /// The booklet's chapter this page belongs to: its thumb tab is the open one.
+    pub chapter: Option<usize>,
+    /// Its section number ("3.1.13"), else the chapter's.
+    pub path: Option<String>,
+    pub now: u64,
 }
 
 fn rgb(c: [u8; 3], a: f32) -> [f32; 4] {
@@ -837,6 +963,7 @@ fn rgb(c: [u8; 3], a: f32) -> [f32; 4] {
 /// The keyboard's colours, as a phone's in its dark or light look: the panel, a letter key, a
 /// key that does something else, the balloon and the field.
 struct Keys {
+    #[allow(dead_code)]
     panel: [f32; 4],
     key: [f32; 4],
     func: [f32; 4],
@@ -902,7 +1029,724 @@ fn centred_in(f: Up, b: (f32, f32, f32, f32), colour: [f32; 4], out: &mut Vec<Dr
     ));
 }
 
+/// A "do this" page as an instruction booklet draws it (ontwerpregels.md, Uitlegpagina's):
+/// the seal box (outer rule 3, gap 4, inner rule 1) with large lines and small print on the
+/// left and the seal on the right, then a section label after a square and a dotted list.
+/// The box and the list share the page between header rule and foot rule with three equal
+/// gaps.
+/// The GRAVY Manager: the code on the left; on its right the address and the PIN on a dashed
+/// cheque, the two as tall as the code; under them one line of what it is for.
+fn draw_manager(out: &mut Vec<Draw>, g: &Guide<Up>, v: &SearchView, pin: Option<Up>, (m, r): (f32, f32), book: crate::theme::Ink, a: f32) {
+    // As the front of an old instruction booklet (Roy 17-nov): the seal box (double frame)
+    // with what the Manager does in large words and the QR code where the seal sat, its PIN
+    // right under it; then a few lines with the address and the version this console runs;
+    // the caution last, one line in a thin frame over the foot.
+    const QR: f32 = 100.0;
+    const EDGE: f32 = 8.0;
+    const IN: f32 = 14.0;
+    const LINE_BIG: f32 = 28.0;
+    const LINE: f32 = 24.0;
+    const WARN_H: f32 = 40.0;
+    let ink = faded(book.text, a);
+    let dim = faded(book.dim, a);
+    let rect = |out: &mut Vec<Draw>, x: f32, y: f32, w: f32, h: f32| out.push(Draw::Rect { x, y, w, h, colour: ink });
+    let seal_h = QR + pin.map_or(0.0, |p| 4.0 + p.2 as f32 - 6.0);
+    let frame_h = seal_h + 2.0 * (EDGE + IN);
+    let list_h = LINE * g.bullets.len().max(1) as f32;
+    let head = BookPage::HEAD + 2.0;
+    // The caution sits on the foot rule's shoulder, the box and lines share what is above.
+    let wy = BookPage::FOOT_LINE - 4.0 - WARN_H;
+    let gap = ((wy - head - frame_h - list_h) / 3.0).floor();
+
+    // the seal box: thick outer frame, thin inner one
+    let top = head + gap;
+    rect(out, m, top, r - m, 3.0);
+    rect(out, m, top + frame_h - 3.0, r - m, 3.0);
+    rect(out, m, top, 3.0, frame_h);
+    rect(out, r - 3.0, top, 3.0, frame_h);
+    let (i0, i1, j0, j1) = (m + 7.0, r - 7.0, top + 7.0, top + frame_h - 7.0);
+    rect(out, i0, j0, i1 - i0, 1.0);
+    rect(out, i0, j1 - 1.0, i1 - i0, 1.0);
+    rect(out, i0, j0, 1.0, j1 - j0);
+    rect(out, i1 - 1.0, j0, 1.0, j1 - j0);
+    // the seal: the code (dark on cream, also on dark paper) and the PIN centred under it
+    let col = QR.max(pin.map_or(0.0, |p| p.1 as f32));
+    let cx = (r - EDGE - IN - col / 2.0).round();
+    let qy = top + EDGE + IN;
+    match (v.texts.qr, v.texts.icon) {
+        (Some(q), _) => out.push(tint(q.0, (cx - QR / 2.0).round(), qy, QR, QR, faded(crate::theme::BOOK_LIGHT.wash, a))),
+        // WPS: the Wi-Fi sign calling out, its bands lighting from the dot outward
+        (None, Some(_)) => {
+            const CYCLE: f32 = 1800.0;
+            let t = (v.now % CYCLE as u64) as f32 / CYCLE;
+            for k in 0..v.texts.bands.len() {
+                // the dot, then each arc in turn, all hold, then all ease back together
+                let on = ((t - 0.1 * k as f32) / 0.12).clamp(0.0, 1.0);
+                let off = ((t - 0.78) / 0.18).clamp(0.0, 1.0);
+                let lit = 0.2 + 0.8 * (on * (1.0 - off));
+                if let Some(&(tex, bw, bh)) = v.texts.bands.get(k) {
+                    let (x, y) = ((cx - bw as f32 / 2.0).round(), (qy + (QR - bh as f32) / 2.0 + 6.0).round());
+                    out.push(tint(tex, x, y, bw as f32, bh as f32, faded(book.text, a * lit)));
+                }
+            }
+        }
+        (None, None) => crate::quick_menu::draw_spinner_sized(out, cx, qy + QR / 2.0, 34.0, 10.0, v.now, ink),
+    }
+    if let Some(pin) = pin {
+        out.push(tint(pin.0, (cx - pin.1 as f32 / 2.0).round(), qy + QR + 2.0, pin.1 as f32, pin.2 as f32, ink));
+    }
+    // the words in italics, as the seal's text, the small print centred under them
+    let tx = m + EDGE + IN + 4.0;
+    let text_r = cx - col / 2.0 - 18.0;
+    let lines = g.lines.len().max(1) as f32;
+    const LINE_IT: f32 = 25.0;
+    let body = LINE_IT * lines;
+    let first = (top + frame_h / 2.0 - body / 2.0 + 20.0).round();
+    for (i, f) in g.lines.iter().enumerate() {
+        let base = first + LINE_IT * i as f32;
+        out.push(tint(f.0, tx - 1.0, base - GUIDE_BIG_BASE, f.1 as f32, f.2 as f32, ink));
+    }
+    let _ = LINE_BIG;
+
+    // under the box: a few lines, each after a dot
+    let below = top + frame_h + gap;
+    for (i, f) in g.bullets.iter().enumerate() {
+        let base = below + 16.0 + LINE * i as f32;
+        crate::quick_menu::round_dot(out, m + 4.0, base - 8.5, 5.0, ink);
+        out.push(tint(f.0, m + 16.0 - 1.0, base - 18.0, f.1 as f32, f.2 as f32, ink));
+    }
+
+    // the caution: an even 2 px frame on whole pixels (Roy 18-nov: the 1.5 px lines came out
+    // thicker at the top and right), a smooth warning triangle and one line, over the foot
+    let (bx0, bx1, by0) = (m.round(), r.round(), wy.round());
+    rect(out, bx0, by0, bx1 - bx0, 2.0);
+    rect(out, bx0, by0 + WARN_H - 2.0, bx1 - bx0, 2.0);
+    rect(out, bx0, by0, 2.0, WARN_H);
+    rect(out, bx1 - 2.0, by0, 2.0, WARN_H);
+    let (tw, th) = (18.0f32, 16.0f32);
+    let tx = bx0 + 12.0;
+    let ty = (by0 + (WARN_H - th) / 2.0).round();
+    // each pixel lit as much of it as the triangle covers, so its sides are smooth
+    const SS: i32 = 4;
+    for py in 0..th as i32 {
+        for px in 0..tw as i32 {
+            let mut hit = 0;
+            for sy in 0..SS {
+                for sx in 0..SS {
+                    let fx = px as f32 + (sx as f32 + 0.5) / SS as f32;
+                    let fy = py as f32 + (sy as f32 + 0.5) / SS as f32;
+                    let half = tw / 2.0 * fy / th;
+                    hit += i32::from((fx - tw / 2.0).abs() <= half);
+                }
+            }
+            if hit > 0 {
+                let c = hit as f32 / (SS * SS) as f32;
+                out.push(Draw::Rect { x: tx + px as f32, y: ty + py as f32, w: 1.0, h: 1.0, colour: [ink[0], ink[1], ink[2], ink[3] * c] });
+            }
+        }
+    }
+    let paper = faded(book.wash, a);
+    out.push(Draw::Rect { x: tx + tw / 2.0 - 1.0, y: ty + 5.0, w: 2.0, h: 6.0, colour: paper });
+    out.push(Draw::Rect { x: tx + tw / 2.0 - 1.0, y: ty + 12.0, w: 2.0, h: 2.0, colour: paper });
+    let sm = g.small;
+    out.push(tint(sm.0, tx + tw + 9.0, (wy + WARN_H / 2.0 + 6.0 - 17.0).round(), sm.1 as f32, sm.2 as f32, ink));
+}
+
+/// The Gravy Manager as the manual's "How to Use" page (Manager A): numbered steps, what it
+/// does as a list of dots, the code at the right, the caution in a red box.
+fn draw_manager_a(out: &mut Vec<Draw>, g: &Guide<Up>, v: &SearchView, pin: Option<Up>, ox: f32, book: crate::theme::Ink, a: f32) {
+    use crate::quick_menu::{manual_put, manual_step, MANUAL_LEFT, MANUAL_RIGHT};
+    let ink = faded(book.text, a);
+    let l = ox + MANUAL_LEFT;
+    let line = |out: &mut Vec<Draw>, k: usize, x: f32, base: f32| {
+        if let Some(&f) = g.lines.get(k) {
+            manual_put(out, f, x, base, ink);
+        }
+    };
+    manual_step(out, 1, l, 84.0, a);
+    line(out, 0, l + 28.0, 84.0);
+    manual_step(out, 2, l, 110.0, a);
+    line(out, 1, l + 28.0, 110.0);
+    manual_step(out, 3, l, 136.0, a);
+    line(out, 2, l + 28.0, 136.0);
+    line(out, 3, l + 28.0, 154.0);
+    line(out, 4, l + 28.0, 172.0);
+    manual_put(out, g.heading, l, 206.0, ink);
+    let mut y = 226.0;
+    for f in &g.bullets {
+        crate::quick_menu::round_dot(out, l + 12.0, y - 7.0, 4.5, ink);
+        manual_put(out, *f, l + 26.0, y, ink);
+        y += 20.0;
+    }
+    manual_put(out, g.small, l, y + 10.0, ink);
+    // the code at the right, dark on the paper; the PIN under it
+    const QR: f32 = 124.0;
+    let (qx, qy) = (ox + MANUAL_RIGHT - QR, 84.0);
+    match v.texts.qr {
+        Some(q) => out.push(tint(q.0, qx, qy, QR, QR, faded(crate::theme::BOOK_LIGHT.wash, a))),
+        None => crate::quick_menu::draw_spinner_sized(out, qx + QR / 2.0, qy + QR / 2.0, 34.0, 10.0, v.now, ink),
+    }
+    if let Some(p) = pin {
+        // one dashed box round the code and the PIN: the digits' outer edges line up with the
+        // code's own (its ink sits 9 px in from the image's edge, the same all round)
+        crate::quick_menu::dashed_rect(out, qx, qy, QR, QR + 46.0, ink);
+        out.push(tint(p.0, (qx + QR / 2.0 + 2.0 - p.1 as f32 / 2.0).round(), (qy + QR + 21.0 - p.2 as f32 / 2.0).round(), p.1 as f32, p.2 as f32, ink));
+    }
+    crate::quick_menu::manual_manager_box(out, l, ox + MANUAL_RIGHT, 338.0, a, faded(book.dim, a));
+}
+
+/// A "How to" page as the manual sets it (WPS, Clear Cache): its lines, steps with a red
+/// "(n)", the Wi-Fi sign printed in halftone at the right with the time left under it, a red
+/// box, the help line in the foot.
+fn draw_manual_steps(out: &mut Vec<Draw>, g: &Guide<Up>, v: &SearchView, ox: f32, book: crate::theme::Ink, a: f32) {
+    use crate::quick_menu::{manual_put, manual_step, MANUAL_LEFT, MANUAL_RIGHT, MANUAL_RED};
+    let ink = faded(book.text, a);
+    let (l, r) = (ox + MANUAL_LEFT, ox + MANUAL_RIGHT);
+    let mut y = 84.0;
+    for (k, f) in g.lines.iter().enumerate() {
+        let mark = g.marks.get(k).copied().unwrap_or(0);
+        if f.1 <= 9 {
+            y += 12.0;
+            continue;
+        }
+        match mark {
+            0 => manual_put(out, *f, l, y, ink),
+            255 => {
+                y -= 6.0;
+                manual_put(out, *f, l + 28.0, y, ink);
+            }
+            n => {
+                manual_step(out, n as usize, l, y, a);
+                manual_put(out, *f, l + 28.0, y, ink);
+            }
+        }
+        y += 24.0;
+    }
+    if g.heading.1 > 9 {
+        y += 10.0;
+        manual_put(out, g.heading, l, y, ink);
+        y += 22.0;
+        for f in &g.bullets {
+            crate::quick_menu::round_dot(out, l + 12.0, y - 7.0, 4.5, ink);
+            manual_put(out, *f, l + 26.0, y, ink);
+            y += 20.0;
+        }
+    }
+    let mut low = y;
+    if v.texts.icon.is_some() {
+        if let Some((tex, w, h)) = crate::quick_menu::manual_wifi_sign() {
+            const BOX: f32 = 124.0;
+            let (sx, sy) = (r - BOX, 112.0);
+            if v.icon_alpha > 0.0 {
+                out.push(tint(tex, (sx + (BOX - w as f32) / 2.0).round(), sy, w as f32, h as f32, faded(book.text, a * v.icon_alpha)));
+            }
+            low = low.max(sy + h as f32 + 10.0);
+        }
+    }
+    if !g.caution.is_empty() {
+        let red = faded(MANUAL_RED, a);
+        let top = low + 14.0;
+        let bh = 8.0 + 18.0 * g.caution.len() as f32 + 6.0;
+        crate::quick_menu::dashed_box_solid(out, l, top, r - l, bh, red, 1.2);
+        for (k, f) in g.caution.iter().enumerate() {
+            manual_put(out, *f, l + 12.0, top + 19.0 + 18.0 * k as f32, red);
+        }
+    }
+    if let Some((tex, w, h)) = g.help {
+        out.push(tint(tex, l - 1.0, crate::quick_menu::BOOK_HELP_BASE - crate::quick_menu::BOOK_LINE_BASE, w as f32, h as f32, faded(book.dim, a)));
+    }
+}
+
+fn draw_guide(out: &mut Vec<Draw>, g: &Guide<Up>, v: &SearchView, (m, r): (f32, f32), book: crate::theme::Ink, a: f32) {
+    // The Manager and WPS both read as an old booklet's front page (Roy 17-nov).
+    if v.texts.icon.is_none() && g.help.is_none() {
+        return draw_manager_a(out, g, v, v.texts.big, m - BookPage::M, book, a);
+    }
+    if g.help.is_some() {
+        return draw_manual_steps(out, g, v, m - BookPage::M, book, a);
+    }
+    if v.texts.big.is_some() || v.texts.icon.is_some() {
+        return draw_manager(out, g, v, v.texts.big, (m, r), book, a);
+    }
+    const SEAL: f32 = 125.0;
+    const EDGE: f32 = 8.0;
+    const IN: f32 = 12.0;
+    const LINE_BIG: f32 = 28.0;
+    const LINE: f32 = 24.0;
+    let ink = faded(book.text, a);
+    let dim = faded(book.dim, a);
+    let rect = |out: &mut Vec<Draw>, x: f32, y: f32, w: f32, h: f32| out.push(Draw::Rect { x, y, w, h, colour: ink });
+    // The Manager's PIN on a cheque of its own (Roy 16-nov): a dashed box, the PIN large.
+    let pin = v.texts.big;
+    const CHEQUE_H: f32 = 78.0;
+    let cheque_h = if pin.is_some() { CHEQUE_H } else { 0.0 };
+    let n = g.bullets.len().max(1) as f32;
+    let list_h = 10.0 + 30.0 + LINE * (n - 1.0) + 5.0;
+    let seal = if pin.is_some() { 104.0 } else { SEAL };
+    let frame_h = seal + 2.0 * (EDGE + IN);
+    let head = BookPage::HEAD + 2.0;
+    let parts = if pin.is_some() { 4.0 } else { 3.0 };
+    let gap = ((BookPage::FOOT - head - frame_h - cheque_h - list_h) / parts).round();
+    let top = head + gap;
+    // the frame
+    rect(out, m, top, r - m, 3.0);
+    rect(out, m, top + frame_h - 3.0, r - m, 3.0);
+    rect(out, m, top, 3.0, frame_h);
+    rect(out, r - 3.0, top, 3.0, frame_h);
+    let (i0, i1, j0, j1) = (m + 7.0, r - 7.0, top + 7.0, top + frame_h - 7.0);
+    rect(out, i0, j0, i1 - i0, 1.0);
+    rect(out, i0, j1 - 1.0, i1 - i0, 1.0);
+    rect(out, i0, j0, 1.0, j1 - j0);
+    rect(out, i1 - 1.0, j0, 1.0, j1 - j0);
+    // the words, centred on the box's height
+    let tx = m + EDGE + IN;
+    let lines = g.lines.len().max(1) as f32;
+    let body = LINE_BIG * lines + 8.0 + 15.0;
+    let first = (top + frame_h / 2.0 - body / 2.0 + 16.0).round();
+    for (i, f) in g.lines.iter().enumerate() {
+        let base = first + LINE_BIG * i as f32;
+        out.push(tint(f.0, tx - 1.0, base - GUIDE_BIG_BASE, f.1 as f32, f.2 as f32, ink));
+    }
+    let small_base = first + LINE_BIG * (lines - 1.0) + 27.0;
+    out.push(tint(g.small.0, tx - 1.0, small_base - 17.0, g.small.1 as f32, g.small.2 as f32, dim));
+    // the seal: the QR code (dark on cream, also on dark paper), else the spinner
+    let (sx, sy) = (r - EDGE - IN - seal, top + EDGE + IN);
+    match v.texts.qr {
+        Some(q) => out.push(tint(q.0, sx, sy, seal, seal, faded(crate::theme::BOOK_LIGHT.wash, a))),
+        None => crate::quick_menu::draw_spinner_sized(out, sx + seal / 2.0, sy + seal / 2.0, 40.0, 12.0, v.now, ink),
+    }
+    let mut below = top + frame_h + gap;
+    if let Some(p) = pin {
+        // the cheque: a dashed edge, PIN in the corner, the digits on a line in the middle
+        let (cx0, cy0, cw) = (m, below, r - m);
+        crate::quick_menu::dashed_rect(out, cx0, cy0, cw, CHEQUE_H, ink);
+        let l = g.label;
+        out.push(tint(l.0, cx0 + IN, cy0 + 10.0, l.1 as f32, l.2 as f32, dim));
+        let px = (cx0 + (cw - p.1 as f32) / 2.0).round();
+        let py = (cy0 + (CHEQUE_H - p.2 as f32) / 2.0 + 2.0).round();
+        out.push(tint(p.0, px, py, p.1 as f32, p.2 as f32, ink));
+        out.push(Draw::Rect { x: cx0 + 120.0, y: cy0 + CHEQUE_H - 16.0, w: cw - 240.0, h: 1.0, colour: dim });
+        below += CHEQUE_H + gap;
+    }
+    // section label and list
+    let head_base = below + 10.0;
+    rect(out, m + IN, head_base - 10.0, 10.0, 10.0);
+    let h = g.heading;
+    out.push(tint(h.0, m + IN + 18.0 - 1.0, head_base - 18.0, h.1 as f32, h.2 as f32, ink));
+    for (i, f) in g.bullets.iter().enumerate() {
+        let base = head_base + 30.0 + LINE * i as f32;
+        crate::quick_menu::round_dot(out, m + IN + 2.0, base - 8.5, 6.0, ink);
+        out.push(tint(f.0, m + IN + 18.0 - 1.0, base - 18.0, f.1 as f32, f.2 as f32, ink));
+    }
+}
+
 pub fn draw_label_search(canvas: Canvas, v: &SearchView, out: &mut Vec<Draw>) {
+    // The menu's list pages (Manager, Wi-Fi lists, WPS, time zones) are the v1.3.2 pages again.
+    if v.chapter.is_some() {
+        return draw_label_search_classic(canvas, v, out);
+    }
+    // The booklet (v1.4 experiment): paper and ink, a header over a rule, a footer rule.
+    // Off the menus (the studio's label search) there is no booklet to lie on: the pages are
+    // the same black see-through pop-up as the keyboard, in white (Roy 16-nov).
+    let popup = v.chapter.is_none();
+    let book = if popup { crate::theme::BOOK_DARK } else { crate::theme::book(v.ink) };
+    let paper_light = book == crate::theme::BOOK_LIGHT;
+    let a = v.openness.clamp(0.0, 1.0);
+    let _ = paper_light;
+    // On the black pop-up every key is white let through at one strength, the chosen one a
+    // touch stronger; all letters white, as on a phone's dark keyboard (Roy 16-nov).
+    let _ = keys;
+    let glass = |o: f32| [1.0, 1.0, 1.0, o * a];
+    let k = Keys {
+        panel: glass(0.0),
+        key: glass(0.16),
+        func: glass(0.16),
+        balloon: glass(0.34),
+        field: glass(0.12),
+        glyph: [1.0, 1.0, 1.0, a],
+        faint: glass(0.45),
+        shadow: None,
+    };
+    let white = [1.0, 1.0, 1.0, a];
+    let ox = canvas.centred(OUT_W as f32).round();
+    let at = |b: (f32, f32, f32, f32)| (b.0 + ox, b.1, b.2, b.3);
+    let shape = |b: (f32, f32, f32, f32), ring: bool, colour: [f32; 4], out: &mut Vec<Draw>| {
+        let want = shape_of(b, ring);
+        if let Some((_, f)) = v.faces.shapes.iter().find(|(s, _)| *s == want) {
+            out.push(tint(f.0, b.0 + ox, b.1, f.1 as f32, f.2 as f32, colour));
+        }
+    };
+    if popup {
+        out.push(Draw::Rect { x: 0.0, y: 0.0, w: canvas.w, h: OUT_H as f32, colour: [0.0, 0.0, 0.0, VEIL * a] });
+    } else {
+        crate::quick_menu::book_veil(out, canvas, a);
+        crate::quick_menu::book_paper(out, canvas, book, 0.0, true, a);
+    }
+    // The legend centred on the page column, as on every booklet page.
+    let page_mid = ox + (BookPage::M + BookPage::R) / 2.0 - canvas.w / 2.0;
+    let legend = |faces: &[Up], gap: f32, out: &mut Vec<Draw>| {
+        let pairs: Vec<(TexId, u32)> = faces.iter().map(|f| (f.0, f.1)).collect();
+        let _ = (gap, page_mid);
+        let _ = pairs; // the manual has no legend
+        if false {
+            for (tex, w, x) in centred_hints(canvas, &pairs, gap) {
+                out.push(tint(tex, x, BOOK_LEGEND_Y, w as f32, HINT_H as f32, faded(book.text, a)));
+            }
+        }
+    };
+    let (m, r) = (ox + BookPage::M, ox + BookPage::R);
+    // Header and footer as on every booklet page: chapter number, title, rule; rule, page number.
+    let header = |f: Up, out: &mut Vec<Draw>| {
+        crate::quick_menu::manual_header(out, canvas, Some((f.0, f.1, f.2)), faded(book.text, a), a);
+    };
+    // The Manager page's caution box stands where the foot rule would be (Roy 17-nov).
+    let manager = (v.texts.big.is_some() || v.texts.icon.is_some()) && v.texts.guide.is_some();
+    let footer = |out: &mut Vec<Draw>| {
+        let path = v.path.clone().or(v.chapter.map(|c| c.to_string()));
+        crate::quick_menu::book_page_number(out, path.and_then(|p| crate::quick_menu::book_page_of(&p, 0)), crate::quick_menu::book_no_right(r), faded(book.dim, a));
+    };
+    let heading = |f: Up, y: f32, colour: [f32; 4], out: &mut Vec<Draw>| {
+        out.push(tint(
+            f.0,
+            canvas.centred(f.1 as f32),
+            y,
+            f.1 as f32,
+            f.2 as f32,
+            colour,
+        ));
+    };
+
+    match v.screen {
+        SearchScreen::Keyboard {
+            row,
+            col,
+            board,
+            shift,
+            caps: caps_lock,
+            caret_x,
+            caret,
+            accent,
+        } => {
+            // Black and see-through over the whole screen, the booklet faint behind it.
+            if !popup {
+                out.push(Draw::Rect { x: 0.0, y: 0.0, w: canvas.w, h: OUT_H as f32, colour: [0.0, 0.0, 0.0, VEIL * a] });
+            }
+            let hf = v.texts.heading;
+            out.push(tint(hf.0, canvas.centred(hf.1 as f32), POP_HEAD_Y, hf.1 as f32, hf.2 as f32, faded([1.0, 1.0, 1.0, 0.7], a)));
+            // The field: a pill with the magnifier, what is typed and its caret, and the clear
+            // button once there is something to clear.
+            shape(FIELD, false, k.field, out);
+            let (fx, fy, fw, fh) = at(FIELD);
+            // The magnifier only when searching: a password or network name is typed, not
+            // looked up (the Wi-Fi faces carry their own legends in `extra`).
+            let typing_in = !v.faces.extra.is_empty();
+            if !typing_in {
+                let ic = v.faces.icons[3];
+                out.push(tint(
+                    ic.0,
+                    fx + 14.0,
+                    fy + (fh - ic.2 as f32) / 2.0,
+                    ic.1 as f32,
+                    ic.2 as f32,
+                    k.faint,
+                ));
+            }
+            let tx = if typing_in { fx + 20.0 } else { fx + 48.0 };
+            let typed_w = match v.texts.typed {
+                Some(f) => {
+                    out.push(tint(
+                        f.0,
+                        tx,
+                        fy + (fh - f.2 as f32) / 2.0,
+                        f.1 as f32,
+                        f.2 as f32,
+                        k.glyph,
+                    ));
+                    let clear = v.faces.icons[4];
+                    out.push(tint(
+                        clear.0,
+                        fx + fw - 14.0 - clear.1 as f32,
+                        fy + (fh - clear.2 as f32) / 2.0,
+                        clear.1 as f32,
+                        clear.2 as f32,
+                        k.faint,
+                    ));
+                    f.1 as f32 - 2.0
+                }
+                None => {
+                    let p = v.texts.placeholder.unwrap_or(v.faces.placeholder);
+                    out.push(tint(
+                        p.0,
+                        tx,
+                        fy + (fh - p.2 as f32) / 2.0,
+                        p.1 as f32,
+                        p.2 as f32,
+                        k.faint,
+                    ));
+                    0.0
+                }
+            };
+            if caret {
+                let cx = caret_x.map_or(typed_w, f32::from);
+                out.push(Draw::Rect {
+                    x: (tx + cx + 1.0).round(),
+                    y: fy + 11.0,
+                    w: 2.0,
+                    h: fh - 22.0,
+                    colour: white,
+                });
+            }
+
+            let rows = key_rows(board);
+            let mut strip = None;
+            for (r, caps) in rows.iter().enumerate() {
+                for (c, cap) in caps.iter().enumerate() {
+                    let b = key_box(r, cap);
+                    let chosen = r == row && c == col;
+                    let (fill, glyph) = match cap.key {
+                        // The key chosen lights up where it is: nothing floats over the others.
+                        Key::Char(_) if chosen => (k.balloon, k.glyph),
+                        Key::Char(_) => (k.key, k.glyph),
+                        Key::Space => (k.key, k.glyph),
+                        Key::Search => (k.key, k.glyph),
+                        Key::Shift if shift => (k.balloon, k.glyph),
+                        _ => (k.func, k.glyph),
+                    };
+                    if let Some(sh) = k.shadow {
+                        shape((b.0, b.1 + 1.0, b.2, b.3), false, sh, out);
+                    }
+                    shape(b, false, fill, out);
+                    let face = match cap.key {
+                        Key::Char(ch) => {
+                            if chosen {
+                                strip = accent.map(|at| (r, *cap, ch, at));
+                            }
+                            let ch = if shift { ch.to_ascii_uppercase() } else { ch };
+                            v.faces
+                                .glyphs
+                                .iter()
+                                .find(|(g, _)| *g == ch)
+                                .map(|(_, f)| *f)
+                        }
+                        Key::Shift => Some(v.faces.icons[usize::from(shift)]),
+                        Key::Delete => Some(v.faces.icons[2]),
+                        Key::Space => Some(v.faces.words[0]),
+                        Key::Search => Some(v.faces.words[1]),
+                        Key::Layer => Some(v.faces.words[if board == Board::Letters { 2 } else { 3 }]),
+                        Key::Symbols => {
+                            Some(v.faces.words[if board == Board::Numbers { 4 } else { 2 }])
+                        }
+                    };
+                    if let Some(f) = face {
+                        centred_in(f, at(b), glyph, out);
+                        // Caps lock: a bar under the held shift arrow, as on a phone.
+                        if caps_lock && cap.key == Key::Shift {
+                            let (bx, by, bw, bh) = at(b);
+                            out.push(Draw::Rect {
+                                x: (bx + bw / 2.0 - 7.0).round(),
+                                y: (by + bh / 2.0 + f.2 as f32 / 2.0 + 2.0).round(),
+                                w: 14.0,
+                                h: 2.0,
+                                colour: glyph,
+                            });
+                        }
+                    }
+                    if chosen {
+                        let ring = if accent.is_some() { [1.0, 1.0, 1.0, 0.5] } else { [1.0, 1.0, 1.0, 1.0] };
+                        shape(ring_box(r, cap), true, faded(ring, a), out);
+                    }
+                }
+            }
+            if let Some((r, cap, ch, chosen)) = strip {
+                let marks = accents(ch);
+                let boxes = strip_boxes(r, &cap, marks.len());
+                if let Some(&first) = boxes.first() {
+                    // A dark bubble lifted off the keys, so the accents read as their own.
+                    shape(bubble_box(first, boxes.len()), false, [0.08, 0.08, 0.09, 0.96 * a], out);
+                }
+                for (i, b) in boxes.into_iter().enumerate() {
+                    let on = i == chosen;
+                    shape(b, false, if on { k.balloon } else { k.key }, out);
+                    let mark = if shift {
+                        marks[i].to_uppercase().next().unwrap_or(marks[i])
+                    } else {
+                        marks[i]
+                    };
+                    if let Some((_, f)) = v.faces.glyphs.iter().find(|(g, _)| *g == mark) {
+                        centred_in(*f, at(b), k.glyph, out);
+                    }
+                    if on {
+                        shape(strip_ring(b), true, white, out);
+                    }
+                }
+            }
+            let on_accents = match rows[row].get(col).map(|c| c.key) {
+                Some(Key::Char(c)) => !accents(c).is_empty(),
+                _ => false,
+            };
+            let hints = if accent.is_some() {
+                    &v.faces.legend_strip
+                } else if on_accents {
+                    &v.faces.legend_accents
+                } else if v.texts.typed.is_some() {
+                    &v.faces.legend_typing
+                } else {
+                    &v.faces.legend_empty
+                };
+            let pairs: Vec<(TexId, u32)> = hints.iter().map(|f| (f.0, f.1)).collect();
+            let typing = accent.is_none();
+            for (i, (tex, w, x)) in centred_hints(canvas, &pairs, KEYS_LEGEND_GAP).into_iter().enumerate() {
+                let c = if typing && i == 2 && !on_accents && v.texts.typed.is_none() { faded(white, 0.35) } else { white };
+                out.push(tint(tex, x, BOOK_LEGEND_Y, w as f32, HINT_H as f32, c));
+            }
+        }
+        SearchScreen::Searching => {
+            header(v.texts.heading, out);
+            footer(out);
+            // One line in the manual's type while it searches, a spinner under it.
+            let f = v.faces.searching;
+            crate::quick_menu::manual_put(out, f, (canvas.centred(f.1 as f32 - 8.0) + 1.0).round(), 220.0, faded(book.text, a));
+            crate::quick_menu::draw_spinner_sized(out, canvas.w / 2.0, 262.0, 26.0, 7.0, v.now, faded(book.text, a));
+        }
+        SearchScreen::Nothing => {
+            header(v.texts.heading, out);
+            footer(out);
+            if let Some(g) = &v.texts.guide {
+                draw_guide(out, g, v, (m, r), book, a);
+                legend(v.legend.unwrap_or(&v.faces.legend_back), LEGEND_GAP, out);
+                return;
+            }
+            // WPS: a grey Wi-Fi sign, the instruction at menu size, the countdown under it.
+            if v.texts.icon.is_some() {
+                // The Wi-Fi sign printed in halftone, as the manual's figures (Roy 28-nov).
+                if let Some(sign) = crate::quick_menu::manual_wifi_sign() {
+                    if v.icon_alpha > 0.0 {
+                        heading(sign, SEARCH_ICON_MID - sign.2 as f32 / 2.0, faded(book.text, a * v.icon_alpha), out);
+                    }
+                }
+                let mid = |f: Up| (canvas.centred(f.1 as f32 - 8.0) + 1.0).round();
+                if let Some(s) = v.texts.status {
+                    crate::quick_menu::manual_put(out, s, mid(s), 262.0, faded(book.text, a));
+                }
+                if let Some(n) = v.texts.note {
+                    crate::quick_menu::manual_put(out, n, mid(n), 286.0, faded(book.text, a));
+                }
+                legend(v.legend.unwrap_or(&v.faces.legend_back), LEGEND_GAP, out);
+                return;
+            }
+            // A plain message reads as the page's first lines: the line at row size, the note
+            // under it in grey.
+            if v.texts.qr.is_none() && v.texts.big.is_none() {
+                let l = m - BookPage::M + crate::quick_menu::MANUAL_LEFT;
+                if let Some(s) = v.texts.status {
+                    crate::quick_menu::manual_put(out, s, l, 86.0, faded(book.text, a));
+                }
+                if let Some(n) = v.texts.note {
+                    crate::quick_menu::manual_put(out, n, l, 110.0, faded(book.text, a));
+                }
+                legend(v.legend.unwrap_or(&v.faces.legend_back), LEGEND_GAP, out);
+                return;
+            }
+            // With a big line the status and note move down under it, and a QR code above
+            // it moves all three down again.
+            let mut low = 0.0;
+            if let Some(q) = v.texts.qr {
+                out.push(tint(
+                    q.0,
+                    canvas.centred(q.1 as f32),
+                    QR_Y,
+                    q.1 as f32,
+                    q.2 as f32,
+                    [1.0, 1.0, 1.0, a],
+                ));
+                low = 90.0;
+            }
+            if let Some(b) = v.texts.big {
+                heading(b, 150.0 + low, faded(book.text, a), out);
+                low += 66.0;
+            }
+            if let Some(s) = v.texts.status {
+                heading(s, 200.0 + low, faded(book.text, a), out);
+            }
+            // The message line is at message size on every screen: the note keeps clear of it.
+            // Under a QR code the note sits where every menu's help line sits, as clear of
+            // the legend.
+            let note_drop = if v.texts.qr.is_some() { -1.0 } else { 8.0 };
+            heading(
+                v.texts.note.unwrap_or(v.faces.try_again),
+                236.0 + low + note_drop,
+                faded(book.dim, a),
+                out,
+            );
+            legend(v.legend.unwrap_or(&v.faces.legend_back), LEGEND_GAP, out);
+        }
+        SearchScreen::Results { at: chosen } => {
+            // A list without a heading of its own is named by its status ("Time Zone").
+            match (v.texts.heading.1 > 8, v.texts.count) {
+                (false, Some(c)) => header(c, out),
+                (true, Some(_)) => header(v.texts.heading, out),
+                _ => header(v.texts.heading, out),
+            }
+            footer(out);
+            let n = v.texts.rows.len();
+            let first = chosen
+                .saturating_sub(LIST_SHOWN - 1)
+                .min(n.saturating_sub(LIST_SHOWN));
+            for (i, (name, platform)) in
+                v.texts.rows.iter().enumerate().skip(first).take(LIST_SHOWN)
+            {
+                let y = LIST_Y + (i - first) as f32 * LIST_PITCH;
+                // As the manual's lists: the name in bold, its line under it; the chosen one
+                // red with a red bar at its left.
+                let on = i == chosen;
+                let x = m - BookPage::M + crate::quick_menu::MANUAL_LEFT + 8.0;
+                if on {
+                    out.push(Draw::Rect { x: x - 8.0, y: y + 6.0, w: 3.0, h: 36.0, colour: faded(crate::quick_menu::MANUAL_RED, a) });
+                }
+                let big = if on { faded(crate::quick_menu::MANUAL_RED, a) } else { faded(book.text, a) };
+                crate::quick_menu::manual_put(out, *name, x, y + 20.0, big);
+                crate::quick_menu::manual_put(out, *platform, x + 24.0, y + 38.0, faded(book.text, a));
+            }
+            legend(v.legend.unwrap_or(&v.faces.legend_results), LEGEND_GAP, out);
+        }
+    }
+    if v.chapter.is_some() && !matches!(v.screen, SearchScreen::Keyboard { .. }) {
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_row_fills_the_keyboard_and_no_keys_overlap() {
+        for board in Board::ALL {
+            for row in key_rows(board) {
+                for pair in row.windows(2) {
+                    assert!(pair[0].x + pair[0].w <= pair[1].x + 1e-4);
+                }
+                let end = row.last().map(|c| c.x + c.w).unwrap();
+                assert!(end <= UNITS + 1e-4);
+            }
+        }
+    }
+
+    #[test]
+    fn every_key_shape_is_made() {
+        let all = shapes();
+        for board in Board::ALL {
+            for (r, row) in key_rows(board).iter().enumerate() {
+                for cap in row {
+                    assert!(all.contains(&shape_of(key_box(r, cap), false)));
+                }
+            }
+        }
+    }
+}
+
+// ---- v1.3.2 list pages (verbatim from gravy-final) ----
+const LEGEND_Y: f32 = crate::quick_menu::LEGEND_Y;
+pub fn draw_label_search_classic(canvas: Canvas, v: &SearchView, out: &mut Vec<Draw>) {
     let a = v.openness.clamp(0.0, 1.0);
     let k = keys(v.light, a);
     let ox = canvas.centred(OUT_W as f32).round();
@@ -1152,7 +1996,8 @@ pub fn draw_label_search(canvas: Canvas, v: &SearchView, out: &mut Vec<Draw>) {
                 low = 90.0;
             }
             if let Some(b) = v.texts.big {
-                heading(b, 150.0 + low, faded(v.ink.text, a), out);
+                // The spacing trails the last digit: the PIN is nudged back under the QR code.
+                out.push(tint(b.0, canvas.centred(b.1 as f32) + 3.0, 150.0 + low, b.1 as f32, b.2 as f32, faded(v.ink.text, a)));
                 low += 66.0;
             }
             if let Some(s) = v.texts.status {
@@ -1209,36 +2054,6 @@ pub fn draw_label_search(canvas: Canvas, v: &SearchView, out: &mut Vec<Draw>) {
                 ));
             }
             legend(v.legend.unwrap_or(&v.faces.legend_results), LEGEND_GAP, out);
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_row_fills_the_keyboard_and_no_keys_overlap() {
-        for board in Board::ALL {
-            for row in key_rows(board) {
-                for pair in row.windows(2) {
-                    assert!(pair[0].x + pair[0].w <= pair[1].x + 1e-4);
-                }
-                let end = row.last().map(|c| c.x + c.w).unwrap();
-                assert!(end <= UNITS + 1e-4);
-            }
-        }
-    }
-
-    #[test]
-    fn every_key_shape_is_made() {
-        let all = shapes();
-        for board in Board::ALL {
-            for (r, row) in key_rows(board).iter().enumerate() {
-                for cap in row {
-                    assert!(all.contains(&shape_of(key_box(r, cap), false)));
-                }
-            }
         }
     }
 }

@@ -164,33 +164,6 @@ fn the_exit_powers_off_then_drops_the_overlay_then_goes_native() {
 }
 
 #[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn the_framed_area_is_black_behind_the_game_as_it_powers_on_a_4_by_3_panel() {
-    let mut a = app_with_carts(&["Emerald", "Zzz"], PANEL_4_3);
-    a.apply(Action::Insert);
-    a.on_core_ready();
-    while !matches!(a.phase(), Phase::Playing { .. }) {
-        tick(&mut a);
-    }
-    tick(&mut a);
-    assert!(a.screen_power() < 1.0);
-    let mut out = Vec::new();
-    a.draw(&mut out);
-    assert!(
-        matches!(out.first(),
-            Some(Draw::Rect { x, y, w, h, colour: [0.0, 0.0, 0.0, 1.0] })
-                if *x == 0.0 && *y == 0.0 && *w == 720.0 && *h == 480.0),
-        "{:?}",
-        out.first()
-    );
-    assert!(
-        !out.iter()
-            .any(|d| matches!(d, Draw::Tex { .. } | Draw::Part { .. })),
-        "the shelf shows behind the game"
-    );
-}
-
-#[test]
 fn a_gba_game_powers_on_across_a_720_panel() {
     let mut a = app_with_carts(&["Emerald", "Zzz"], (720, 480));
     a.apply(Action::Insert);

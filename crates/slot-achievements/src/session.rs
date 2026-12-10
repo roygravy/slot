@@ -13,12 +13,18 @@ use std::ffi::c_void;
 /// error (-2), which rcheevos retries on its own.
 const RETRYABLE: i32 = -2;
 
+/// What identifies the game: the ROM's bytes, or a disc file read in place.
+enum Source {
+    Bytes(Vec<u8>),
+    File(std::path::PathBuf),
+}
+
 pub struct Session {
     // Freed by Drop, after the network thread is done with it.
     client: ManuallyDrop<Client>,
     to_net: Option<Sender<Request>>,
     net: Option<JoinHandle<()>>,
-    waiting_to_load: Option<(Console, Vec<u8>)>,
+    waiting_to_load: Option<(Console, Source)>,
 }
 
 impl Session {
@@ -59,7 +65,13 @@ impl Session {
 
     /// Identify and load this game; it waits for the login if that is not done yet.
     pub fn load_game(&mut self, console: Console, rom: Vec<u8>) {
-        self.waiting_to_load = Some((console, rom));
+        self.waiting_to_load = Some((console, Source::Bytes(rom)));
+        self.start_pending_load();
+    }
+
+    /// Same for a disc, from its file.
+    pub fn load_game_file(&mut self, console: Console, path: std::path::PathBuf) {
+        self.waiting_to_load = Some((console, Source::File(path)));
         self.start_pending_load();
     }
 
@@ -69,10 +81,19 @@ impl Session {
         }
         match self.client.info().state {
             State::LoggedIn | State::GameReady | State::UnknownGame => {
-                if let Some((console, rom)) = self.waiting_to_load.take() {
+                if let Some((console, source)) = self.waiting_to_load.take() {
                     let at = std::time::Instant::now();
-                    self.client.load_game(console, &rom);
-                    slow("game identified", rom.len(), at);
+                    let size = match source {
+                        Source::Bytes(rom) => {
+                            self.client.load_game(console, &rom);
+                            rom.len()
+                        }
+                        Source::File(path) => {
+                            self.client.load_game_file(console, &path);
+                            0
+                        }
+                    };
+                    slow("game identified", size, at);
                 }
             }
             State::Failed => self.waiting_to_load = None,

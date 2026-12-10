@@ -189,27 +189,6 @@ fn dump(px: &[u8], name: &str) {
 }
 
 #[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn the_host_picks_a_purple_plug_over_the_port() {
-    let px = render(
-        GameMenu::Pick(LinkRow::Host),
-        LinkKind::Cable,
-        0,
-        "cable-host-pick",
-    );
-    let housing = at(&px, 356, 330 - 60 - slot_ui::LINK_LIFT as usize);
-    assert!(
-        housing[2] > housing[1] + 30,
-        "no purple housing above the port: {housing:?}"
-    );
-    let slot = at(&px, 360, PORT_Y as usize + 18);
-    assert!(
-        slot.iter().all(|c| *c < 0x40),
-        "no port under the plug: {slot:?}"
-    );
-}
-
-#[test]
 fn a_joiner_picks_a_gray_plug() {
     let px = render(
         GameMenu::Pick(LinkRow::Join),
@@ -241,54 +220,7 @@ fn a_wireless_link_seats_the_adapter_with_its_label_plate() {
     );
 }
 
-#[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn a_failed_plug_leaves_where_it_waited() {
-    let working = GameMenu::Working {
-        role: LinkRow::Host,
-        step: LinkStep::Waiting,
-        since: 0,
-    };
-    let waiting = render(working, LinkKind::Cable, 1200, "cable-working");
-    let failed = GameMenu::Failed {
-        role: LinkRow::Host,
-        fail: LinkFail::NobodyCame,
-        worked: 0,
-        since: 1200,
-    };
-    let gone = render(failed, LinkKind::Cable, 1600, "cable-failed");
-    let spot = (356, 350 - 60);
-    assert_ne!(
-        at(&waiting, spot.0, spot.1),
-        at(&gone, spot.0, spot.1),
-        "the plug never lifted away"
-    );
-}
-
 const GROUND: [u8; 3] = [0x05, 0x05, 0x08];
-
-#[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn ending_a_link_pulls_the_plug_back_out_of_the_port() {
-    let menu = GameMenu::Unplug {
-        role: LinkRow::Host,
-        since: 0,
-    };
-    let seated = render(menu, LinkKind::Cable, 0, "cable-unplug-start");
-    let gone = render(menu, LinkKind::Cable, 400, "cable-unplug-end");
-    // Below the resting tip (367) and above the port, so only a seated plug reaches it.
-    let (x, y) = (356, 400);
-    assert_ne!(
-        at(&seated, x, y),
-        GROUND,
-        "no plug in the port on the frame the unplug begins"
-    );
-    assert_eq!(
-        at(&gone, x, y),
-        GROUND,
-        "the plug never came back out of the port"
-    );
-}
 
 #[test]
 fn ending_a_wireless_link_lifts_the_adapter_off_the_port() {
@@ -435,7 +367,7 @@ fn toast_faces() -> Vec<(TexId, Face)> {
         .collect()
 }
 
-fn banner_pixels(core: Core, title: &str, code: &str, name: &str) -> Vec<u8> {
+fn refusal_note(core: Core, title: &str, code: &str) -> Option<String> {
     let d = common::tmp_root_with_carts(&["Zzz"]);
     common::write_retail_header(&d, "Cart", title, code);
     let mut app = common::boot(d.path());
@@ -445,74 +377,28 @@ fn banner_pixels(core: Core, title: &str, code: &str, name: &str) -> Vec<u8> {
     for _ in 0..120 {
         app.update(1.0 / 60.0);
     }
-    let faces = toast_faces();
-    app.set_toast_faces(faces.iter().map(|(t, _)| *t).collect());
     app.apply(Action::GameMenu);
     assert!(
         !app.game_menu_open(),
         "{code} on {core:?} opened a link screen instead of refusing"
     );
-    let mut out = Vec::new();
-    app.draw(&mut out);
-    let banner: Vec<Draw> = out
-        .into_iter()
-        .filter(|d| matches!(*d, Draw::Tex { tex, .. } if faces.iter().any(|(t, _)| *t == tex)))
-        .collect();
-    let px = composite(&banner, &faces);
-    dump(&px, name);
-    px
-}
-
-fn banner_ink(t: Toast) -> usize {
-    let f: Face = toast_face(t).into();
-    let (w, h) = (f.w as f32, f.h as f32);
-    let tex = TexId::from_raw(1);
-    let draw = Draw::Tex {
-        x: 100.0,
-        y: 20.0,
-        w,
-        h,
-        tex,
-        alpha: 1.0,
-    };
-    ink(&composite(&[draw], &[(tex, f)]))
+    // Toasts in a game are painted into the picture as a console-pixel note.
+    app.console_note().map(|(t, _)| t)
 }
 
 #[test]
 fn a_cart_nothing_can_link_reads_no_link_support_on_the_glass() {
-    let px = banner_pixels(Core::Gpsp, "APOTRIS", "2ATE", "banner-apotris-gpsp");
-    assert!(
-        ink(&px) > 0,
-        "the refusal put no banner on the frame at all"
-    );
     assert_eq!(
-        ink(&px),
-        banner_ink(Toast::NoLink),
-        "the banner is not the NO LINK SUPPORT line"
-    );
-    assert_ne!(
-        banner_ink(Toast::NoLink),
-        banner_ink(Toast::NeedsGpsp),
-        "the two sentences carry the same ink, so this frame proves nothing"
-    );
-    let (first, last) = inked_rows(&px);
-    assert!(
-        last < OUT_H as usize / 4,
-        "the banner is not up in the plate band: rows {first}..{last}"
+        refusal_note(Core::Gpsp, "APOTRIS", "2ATE").as_deref(),
+        Some("NO LINK SUPPORT")
     );
 }
 
 #[test]
 fn a_cart_gpsp_can_link_reads_please_switch_to_gpsp() {
-    let px = banner_pixels(Core::Mgba, "POKEMON EMER", "BPEE", "banner-emerald-mgba");
-    assert!(
-        ink(&px) > 0,
-        "the refusal put no banner on the frame at all"
-    );
     assert_eq!(
-        ink(&px),
-        banner_ink(Toast::NeedsGpsp),
-        "the banner is not the PLEASE SWITCH TO GPSP line"
+        refusal_note(Core::Mgba, "POKEMON EMER", "BPEE").as_deref(),
+        Some("PLEASE SWITCH TO GPSP")
     );
 }
 

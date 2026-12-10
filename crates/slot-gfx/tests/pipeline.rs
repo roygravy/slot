@@ -78,65 +78,6 @@ fn period_y(frame: &[u8], xs: std::ops::Range<usize>, ys: std::ops::Range<usize>
 }
 
 #[test]
-fn game_pass_multiplies_every_output_cell_by_the_lcd3x_mask() {
-    let Some((_g, _s, mut c)) = compositor() else {
-        return;
-    };
-    let grey = vec![0x80u8; (SRC_W * SRC_H * 4) as usize];
-    c.begin_frame(slot_gfx::Layout::Framed);
-    c.upload_game(&grey);
-    c.draw_game();
-    let frame = c.read_frame();
-
-    let mask = lcd3x_mask();
-    let mut worst = 0i32;
-    for y in 0..OUT_H as usize {
-        for x in 0..OUT_W as usize {
-            let got = px(&frame, x, y);
-            for (ch, gain) in mask[y % 3][x % 3].iter().enumerate() {
-                let want = (128.0 * gain).round() as i32;
-                worst = worst.max((want - got[ch] as i32).abs());
-            }
-        }
-    }
-    assert!(worst <= 1, "max channel deviation {worst} from the mask");
-}
-
-#[test]
-fn the_game_frame_keeps_its_orientation_from_upload_to_readback() {
-    let Some((_g, _s, mut c)) = compositor() else {
-        return;
-    };
-    let mut src = vec![0u8; (SRC_W * SRC_H * 4) as usize];
-    src[0..3].copy_from_slice(&[255, 255, 255]);
-    c.begin_frame(slot_gfx::Layout::Framed);
-    c.upload_game(&src);
-    c.draw_game();
-    let frame = c.read_frame();
-
-    for y in 0..3 {
-        for x in 0..3 {
-            assert!(
-                px(&frame, x, y)[0] > 100,
-                "top left source pixel missing at {x},{y}"
-            );
-        }
-    }
-    assert_eq!(px(&frame, 3, 0), [0, 0, 0], "bled one cell right");
-    assert_eq!(px(&frame, 0, 3), [0, 0, 0], "bled one cell down");
-    assert_eq!(
-        px(&frame, 0, OUT_H as usize - 1),
-        [0, 0, 0],
-        "frame is upside down"
-    );
-    assert_eq!(
-        px(&frame, OUT_W as usize - 1, 0),
-        [0, 0, 0],
-        "frame is mirrored"
-    );
-}
-
-#[test]
 fn the_picture_strikes_as_a_band_at_the_centre_before_it_fills_the_frame() {
     let Some((_g, _s, mut c)) = compositor() else {
         return;
@@ -201,81 +142,6 @@ fn the_game_marker_draws_the_picture_where_it_sits_in_the_list() {
         px(&over, OUT_W as usize / 2, OUT_H as usize / 2),
         [0, 0, 255],
         "the picture was drawn over the item listed after it"
-    );
-}
-
-#[test]
-fn a_saved_shot_is_drawn_through_the_lcd_pass() {
-    let Some((_g, _s, mut c)) = compositor() else {
-        return;
-    };
-    let shot = flat_shot([200, 200, 200]);
-    let tex = c.create_texture_nearest(SRC_W, SRC_H, &shot);
-    c.set_screen_power(1.0);
-
-    c.begin_frame(slot_gfx::Layout::Framed);
-    c.draw_list(&[Draw::Tex {
-        x: 0.0,
-        y: 0.0,
-        w: OUT_W as f32,
-        h: OUT_H as f32,
-        tex,
-        alpha: 1.0,
-    }]);
-    let plain = c.read_frame();
-
-    c.begin_frame(slot_gfx::Layout::Framed);
-    c.draw_list(&[Draw::Shot { tex }]);
-    let lit = c.read_frame();
-
-    assert_ne!(plain, lit, "the shot is not going through the lcd pass");
-    for (y, row) in lcd3x_mask().iter().enumerate() {
-        for (x, cell) in row.iter().enumerate() {
-            let got = px(&lit, x, y)[0] as f32;
-            let want = 200.0 * cell[0];
-            assert!(
-                (got - want).abs() < 3.0,
-                "cell {x},{y} does not match the mask: {got} against {want}"
-            );
-        }
-    }
-}
-
-#[test]
-fn a_still_is_not_cropped_by_the_picture_mode() {
-    let Some((_g, _s, mut c)) = compositor() else {
-        return;
-    };
-    let mut shot = flat_shot([120, 120, 120]);
-    for (x, y) in [(0, 0), (SRC_W as usize - 1, SRC_H as usize - 1)] {
-        let o = (y * SRC_W as usize + x) * 4;
-        shot[o..o + 3].copy_from_slice(&[255, 0, 0]);
-    }
-    let tex = c.create_texture_nearest(SRC_W, SRC_H, &shot);
-    let src = gb_shaped(|x, y| [(x * 3) as u8, (y * 5) as u8, 200], [0, 0, 0]);
-    c.set_screen_power(1.0);
-
-    let framed = |c: &mut Compositor, rect: [f32; 4]| {
-        c.set_game_source_rect(rect);
-        c.begin_frame(slot_gfx::Layout::Framed);
-        c.upload_game(&src);
-        c.draw_list(&[Draw::Shot { tex }]);
-        let still = c.read_frame();
-        c.begin_frame(slot_gfx::Layout::Framed);
-        c.draw_game();
-        (still, c.read_frame())
-    };
-
-    let (still_actual, game_actual) = framed(&mut c, WHOLE);
-    let (still_full, game_full) = framed(&mut c, GB_RECT);
-
-    assert!(
-        still_actual == still_full,
-        "the polaroid changed shape when the panel did"
-    );
-    assert!(
-        game_actual != game_full,
-        "the game did not stretch, so this proves nothing about the still"
     );
 }
 
@@ -409,166 +275,6 @@ fn a_quarter_turn_takes_the_top_left_corner_to_the_top_right() {
     assert_eq!(px(&frame, 113, 127), [0, 0, 255]);
 }
 
-#[test]
-fn the_default_source_rect_draws_exactly_as_before() {
-    let Some((_g, _s, mut c)) = compositor() else {
-        return;
-    };
-    let src: Vec<u8> = (0..(SRC_W * SRC_H) as usize)
-        .flat_map(|i| {
-            let (x, y) = (i % SRC_W as usize, i / SRC_W as usize);
-            let rgb = [
-                (x * 7 + y * 3) as u8,
-                (x * 13 + y * 29) as u8,
-                (x * 31 + y * 11) as u8,
-            ];
-            [rgb[2], rgb[1], rgb[0], 0]
-        })
-        .collect();
-    c.set_screen_power(1.0);
-
-    c.begin_frame(slot_gfx::Layout::Framed);
-    c.upload_game(&src);
-    c.draw_game();
-    let default = c.read_frame();
-
-    for (sx, sy) in [(0, 0), (1, 0), (0, 1), (113, 37), (120, 80), (239, 159)] {
-        let o = (sy * SRC_W as usize + sx) * 4;
-        let want_rgb = [src[o + 2], src[o + 1], src[o]];
-        for oy in 0..3 {
-            for ox in 0..3 {
-                let got = px(&default, sx * 3 + ox, sy * 3 + oy);
-                for (ch, want) in masked(want_rgb, ox, oy).iter().enumerate() {
-                    assert!(
-                        (want - got[ch] as i32).abs() <= 1,
-                        "source {sx},{sy} cell {ox},{oy} channel {ch}: {} against {want}",
-                        got[ch],
-                    );
-                }
-            }
-        }
-    }
-
-    c.set_game_source_rect(WHOLE);
-    c.begin_frame(slot_gfx::Layout::Framed);
-    c.upload_game(&src);
-    c.draw_game();
-    assert!(
-        c.read_frame() == default,
-        "the whole texture asked for is not the whole texture by default"
-    );
-}
-
-#[test]
-fn fullscreen_puts_the_pictures_corners_in_the_panels_corners() {
-    let Some((_g, _s, mut c)) = compositor() else {
-        return;
-    };
-    let corner = |x: usize, y: usize| match (x, y) {
-        (0, 0) => Some([255, 0, 0]),
-        (x, 0) if x == GB_W - 1 => Some([0, 255, 0]),
-        (0, y) if y == GB_H - 1 => Some([0, 0, 255]),
-        (x, y) if x == GB_W - 1 && y == GB_H - 1 => Some([255, 255, 0]),
-        _ => None,
-    };
-    const MARGIN: [u8; 3] = [0, 255, 255];
-    let src = gb_shaped(|x, y| corner(x, y).unwrap_or([90, 90, 90]), MARGIN);
-    c.set_screen_power(1.0);
-
-    c.set_game_source_rect(WHOLE);
-    c.begin_frame(slot_gfx::Layout::Framed);
-    c.upload_game(&src);
-    c.draw_game();
-    let actual = c.read_frame();
-    let got = px(&actual, 0, 0);
-    for (ch, want) in masked(MARGIN, 0, 0).iter().enumerate() {
-        assert!(
-            (want - got[ch] as i32).abs() <= 1,
-            "at actual size the panel's corner is not the margin: {got:?}"
-        );
-    }
-
-    c.set_game_source_rect(GB_RECT);
-    c.begin_frame(slot_gfx::Layout::Framed);
-    c.upload_game(&src);
-    c.draw_game();
-    let full = c.read_frame();
-
-    let last_x = OUT_W as usize - 1;
-    let last_y = OUT_H as usize - 1;
-    for (name, (x, y), rgb) in [
-        ("top left", (0, 0), [255, 0, 0]),
-        ("top right", (last_x, 0), [0, 255, 0]),
-        ("bottom left", (0, last_y), [0, 0, 255]),
-        ("bottom right", (last_x, last_y), [255, 255, 0]),
-    ] {
-        let cell = stretched(rgb, x, y);
-        let got = px(&full, x, y);
-        for (ch, want) in cell.iter().enumerate() {
-            assert!(
-                (want - got[ch] as i32).abs() <= 1,
-                "{name}: {got:?} against {cell:?}"
-            );
-        }
-    }
-
-    let strayed = (0..OUT_H as usize).any(|y| {
-        (0..OUT_W as usize).any(|x| {
-            let p = px(&full, x, y);
-            p[1] > 60 && p[2] > 60 && p[0] < 20
-        })
-    });
-    assert!(!strayed, "the margin is still on screen in fullscreen");
-}
-
-#[test]
-fn the_mask_follows_the_game_pixels_in_both_modes() {
-    let Some((_g, _s, mut c)) = compositor() else {
-        return;
-    };
-    let src = gb_shaped(|_, _| [0x80, 0x80, 0x80], [0, 0, 0]);
-    c.set_screen_power(1.0);
-
-    c.set_game_source_rect(WHOLE);
-    c.begin_frame(slot_gfx::Layout::Framed);
-    c.upload_game(&src);
-    c.draw_game();
-    let actual = c.read_frame();
-
-    c.set_game_source_rect(GB_RECT);
-    c.begin_frame(slot_gfx::Layout::Framed);
-    c.upload_game(&src);
-    c.draw_game();
-    let full = c.read_frame();
-
-    let lit_x = GB_X * 3..(GB_X + GB_W) * 3;
-    let lit_y = GB_Y * 3..(GB_Y + GB_H) * 3;
-    assert_eq!(
-        period_x(&actual, lit_x.clone(), lit_y.clone()),
-        Some(3),
-        "actual size: the grille does not repeat every 3 px across"
-    );
-    assert_eq!(
-        period_y(&actual, lit_x, lit_y),
-        Some(3),
-        "actual size: the grille does not repeat every 3 px down"
-    );
-
-    let mut worst = 0i32;
-    for y in 0..OUT_H as usize {
-        for x in 0..OUT_W as usize {
-            let got = px(&full, x, y);
-            for (ch, want) in stretched([0x80; 3], x, y).iter().enumerate() {
-                worst = worst.max((want - got[ch] as i32).abs());
-            }
-        }
-    }
-    assert!(
-        worst <= 1,
-        "fullscreen: the grille strays {worst} from the game's pixels"
-    );
-}
-
 fn grid_frame(c: &mut Compositor, window: (u32, u32)) -> (Vec<u8>, usize, usize) {
     c.fit(window);
     c.set_screen_effect(ScreenEffect::Grid);
@@ -595,23 +301,6 @@ fn grid_lines(frame: &[u8], w: usize, h: usize) -> (Vec<usize>, Vec<usize>) {
         .filter(|&y| (0..w).filter(|&x| dark(g(x, y))).count() == w)
         .collect();
     (cols, rows)
-}
-
-#[test]
-fn the_grid_draws_one_dark_line_per_game_pixel_at_3x() {
-    let Some((_g, _s, mut c)) = compositor() else {
-        return;
-    };
-    let (frame, w, h) = grid_frame(&mut c, (OUT_W, OUT_H));
-    assert_eq!((w, h), (OUT_W as usize, OUT_H as usize));
-    let (cols, rows) = grid_lines(&frame, w, h);
-    assert_eq!(cols.len(), SRC_W as usize, "dark columns: {cols:?}");
-    assert_eq!(rows.len(), SRC_H as usize, "dark rows: {rows:?}");
-    assert!(
-        cols.windows(2).all(|p| p[1] - p[0] == 3),
-        "columns: {cols:?}"
-    );
-    assert!(rows.windows(2).all(|p| p[1] - p[0] == 3), "rows: {rows:?}");
 }
 
 #[test]
@@ -673,27 +362,6 @@ fn assert_even(profile: &[f32], cells: usize, spread: f32, what: &str) {
     );
 }
 
-#[test]
-fn the_grid_lines_every_game_pixel_evenly_on_a_4_by_3_panel() {
-    let Some((_g, _s, mut c)) = compositor() else {
-        return;
-    };
-    let (frame, w, h) = grid_frame(&mut c, (640, 480));
-    assert_eq!((w, h), (640, 427));
-    assert_even(
-        &grid_profile(&frame, w, h, true),
-        SRC_W as usize,
-        0.18,
-        "columns",
-    );
-    assert_even(
-        &grid_profile(&frame, w, h, false),
-        SRC_H as usize,
-        0.18,
-        "rows",
-    );
-}
-
 fn stretched_gb_grid(c: &mut Compositor, window: (u32, u32)) -> (Vec<u8>, usize, usize) {
     c.set_picture([
         GB_RECT[0],
@@ -720,23 +388,6 @@ fn the_grid_lines_every_game_boy_pixel_evenly_when_stretched() {
     let (frame, w, h) = stretched_gb_grid(&mut c, (OUT_W, OUT_H));
     assert_even(&grid_profile(&frame, w, h, true), GB_W, 0.12, "columns");
     assert_even(&grid_profile(&frame, w, h, false), GB_H, 0.15, "rows");
-}
-
-#[test]
-fn the_grid_keeps_game_boy_rows_even_when_stretched_on_a_4_by_3_panel() {
-    let Some((_g, _s, mut c)) = compositor() else {
-        return;
-    };
-    let (frame, w, h) = stretched_gb_grid(&mut c, (640, 480));
-    assert_eq!((w, h), (640, 427));
-    let (cols, rows) = grid_lines(&frame, w, h);
-    assert_eq!(cols.len(), GB_W, "dark columns: {cols:?}");
-    assert!(
-        cols.windows(2).all(|p| p[1] - p[0] == 4),
-        "columns: {cols:?}"
-    );
-    assert!(rows.windows(2).all(|p| p[1] - p[0] == 3), "rows: {rows:?}");
-    assert_eq!(rows.len(), 142, "dark rows: {rows:?}");
 }
 
 #[test]

@@ -42,6 +42,6 @@ pub use headless::HeadlessSurface;
 pub use host::HostSurface;
 pub use layout::{Canvas, Layout};
 pub use lcd3x::{lcd3x_factors, lcd3x_mask, ScreenEffect};
-pub use pipeline::{PALE_OPACITY, PIXEL_SHADOW, SRC_H, SRC_W, WHOLE_TEXTURE};
-pub use power::{screen_brightness, screen_scale, screen_width, GAME_H};
+pub use pipeline::{finish_timed, GAME_NS, GPU_NS, PT_MODE, TIMING, UPLOAD_NS, PALE_OPACITY, PIXEL_SHADOW, SRC_H, SRC_W, WHOLE_TEXTURE};
+pub use power::{fullscreen_game_rect, screen_brightness, screen_scale, screen_width, GAME_H};
 pub use surface::{blit_rect, blit_rect_fit, fit_rect, fit_scale, GfxError, Surface, OUT_H, OUT_W};

@@ -18,6 +18,9 @@ const VIDEO_BYTES: usize = (GBA_W * GBA_H * 4) as usize;
 /// svideo / rgb.
 pub const SLOT_NTSC: &str = "slot_ntsc";
 
+/// Nanoseconds the frontend's own NTSC filter took since the speed line last read it.
+pub static NTSC_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 static LIVE: AtomicBool = AtomicBool::new(false);
 
 #[derive(Copy, Clone, PartialEq, Eq)]
@@ -49,6 +52,8 @@ struct Host {
     /// The NTSC filter slot. runs on the picture itself (`slot_ntsc`), for a core without one.
     ntsc: Option<crate::ntsc::Ntsc>,
     memmap: Option<Box<MapCopy>>,
+    /// The core's disc drive, when it has one (the PlayStation's).
+    disk: Option<crate::ffi::DiskControl>,
 }
 
 thread_local! {
@@ -86,6 +91,13 @@ unsafe extern "C" fn set_rumble_state(port: c_uint, effect: c_uint, strength: u1
 
 unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
     match cmd {
+        crate::ffi::SET_DISK_CONTROL_INTERFACE => {
+            if data.is_null() {
+                return false;
+            }
+            let d = *(data as *const crate::ffi::DiskControl);
+            with_host(|h| h.disk = Some(d)).is_some()
+        }
         GET_CAN_DUPE => {
             if data.is_null() {
                 return false;
@@ -351,21 +363,32 @@ unsafe extern "C" fn video_refresh(
             return;
         }
         // A picture slot. filters itself goes down its cable first, then on as the cores'.
+        static LAST_W: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        if LAST_W.swap(width as usize, std::sync::atomic::Ordering::Relaxed) != width as usize {
+            eprintln!("slot: picture {width}x{height}, own NTSC filter {}", if h.ntsc.is_some() { "on" } else { "off" });
+        }
         match h.ntsc.take() {
-            Some(mut ntsc) if (width as usize) <= 3 * 256 / 2 => {
+            Some(mut ntsc) if (width as usize) <= 640 => {
                 let format = h.format;
+                let began = std::time::Instant::now();
                 ntsc.run(width as usize, height as usize, |y, line| {
                     let src = (data as *const u8).add(y * pitch);
-                    for (x, px) in line.iter_mut().enumerate() {
-                        *px = match format {
-                            PixelFormat::Rgb565 => ptr::read_unaligned((src as *const u16).add(x)),
-                            PixelFormat::Xrgb8888 => {
+                    match format {
+                        PixelFormat::Rgb565 => {
+                            ptr::copy_nonoverlapping(src as *const u16, line.as_mut_ptr(), line.len())
+                        }
+                        PixelFormat::Xrgb8888 => {
+                            for (x, px) in line.iter_mut().enumerate() {
                                 let p = ptr::read_unaligned((src as *const u32).add(x));
-                                (((p >> 8) & 0xf800) | ((p >> 5) & 0x07e0) | ((p >> 3) & 0x001f)) as u16
+                                *px = (((p >> 8) & 0xf800) | ((p >> 5) & 0x07e0) | ((p >> 3) & 0x001f)) as u16;
                             }
-                        };
+                        }
                     }
                 });
+                NTSC_NS.fetch_add(
+                    began.elapsed().as_nanos() as u64,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
                 let ow = crate::ntsc::out_width(width as usize);
                 draw_frame(h, ntsc.output.as_ptr() as *const c_void, ow as c_uint, height, ow * 4, PixelFormat::Xrgb8888);
                 h.ntsc = Some(ntsc);
@@ -403,9 +426,12 @@ unsafe fn draw_frame(
         let stretch = tv && cols < cw;
         // And top to bottom: a frame cut shorter for a TV's overscan fills it as the TV did.
         let tall = tv && rows < ch;
+        // And a frame wider than its canvas (the NTSC filter's on a PlayStation picture) is
+        // narrowed to it, not cut.
+        let squeeze = tv && xstep == 1 && fw > cw;
         let ox = if stretch { 0 } else { (cw - cols) / 2 };
         let oy = if tall { 0 } else { (ch - rows) / 2 };
-        let (sx, sy) = ((fw - cols) / 2, (fh - rows) / 2);
+        let (sx, sy) = (if squeeze { 0 } else { (fw - cols) / 2 }, (fh - rows) / 2);
         if (cols != cw && !stretch) || (rows != ch && !tall) {
             h.video.fill(0);
         }
@@ -425,9 +451,27 @@ unsafe fn draw_frame(
             }
         };
         let mut line = vec![0u8; cols * 4];
+        // The column each screen column takes, worked out once: a division per pixel and per
+        // repeated line was most of the time a filtered picture took to draw (Roy's log).
+        let squeeze_at: Vec<usize> = if squeeze {
+            (0..cols).map(|x| x * fw / cw).collect()
+        } else {
+            Vec::new()
+        };
+        let stretch_at: Vec<usize> = if stretch {
+            (0..cw).map(|x| x * cols / cw).collect()
+        } else {
+            Vec::new()
+        };
+        let mut wide = vec![0u8; if stretch { cw * 4 } else { 0 }];
         for y in 0..rows {
             let src = (data as *const u8).add((y + sy) * ystep * pitch);
-            if xstep == 1 && format == PixelFormat::Xrgb8888 {
+            if squeeze {
+                for (x, &at) in squeeze_at.iter().enumerate() {
+                    let px = read(src, at);
+                    line[x * 4..x * 4 + 4].copy_from_slice(&px);
+                }
+            } else if xstep == 1 && format == PixelFormat::Xrgb8888 {
                 ptr::copy_nonoverlapping(src.add(sx * 4), line.as_mut_ptr(), cols * 4);
             } else {
                 for x in 0..cols {
@@ -447,14 +491,15 @@ unsafe fn draw_frame(
             } else {
                 (y + oy, y + oy + 1)
             };
+            if stretch && first < last {
+                for (px, &at) in wide.chunks_exact_mut(4).zip(&stretch_at) {
+                    px.copy_from_slice(&line[at * 4..at * 4 + 4]);
+                }
+            }
             for out_y in first..last {
                 let row = (out_y * cw + ox) * 4;
                 if stretch {
-                    let out = &mut h.video[row..row + cw * 4];
-                    for (x, px) in out.chunks_exact_mut(4).enumerate() {
-                        let at = x * cols / cw;
-                        px.copy_from_slice(&line[at * 4..at * 4 + 4]);
-                    }
+                    h.video[row..row + cw * 4].copy_from_slice(&wide);
                 } else {
                     h.video[row..row + cols * 4].copy_from_slice(&line);
                 }
@@ -630,6 +675,7 @@ impl LibretroCore {
             options_dirty: false,
             declared: std::collections::HashMap::new(),
             ntsc: None,
+            disk: None,
             memmap: None,
         });
         unsafe {
@@ -726,17 +772,38 @@ impl RetroCore for LibretroCore {
         unsafe { (self.api.reset)() };
     }
 
+    fn set_disc(&mut self, index: u32) {
+        let Some(d) = self.host.disk else { return };
+        let _a = Active::bind(&mut self.host);
+        unsafe {
+            if index >= (d.get_num_images)() || (d.get_image_index)() == index {
+                return;
+            }
+            // As on the console: open the lid, change the disc, shut the lid.
+            (d.set_eject_state)(true);
+            (d.set_image_index)(index);
+            (d.set_eject_state)(false);
+            eprintln!("slot-retro: disc {} of {} in the drive", (d.get_image_index)() + 1, (d.get_num_images)());
+        }
+    }
+
     fn load(&mut self, rom: &Path) -> Result<(), CoreError> {
         self.unload();
         self.state_size = None;
-        self.rom = std::fs::read(rom)?;
+        // A cd image is far too big to hold in memory (and the core opens it itself):
+        // cores that take a disc get its path alone.
+        let disc = rom
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| ["cue", "chd", "pbp", "iso", "img", "m3u"].iter().any(|k| e.eq_ignore_ascii_case(k)));
+        self.rom = if disc { Vec::new() } else { std::fs::read(rom)? };
         self.rom_path = Some(
             CString::new(rom.as_os_str().as_encoded_bytes())
                 .map_err(|_| CoreError::Load("rom path contains a nul".into()))?,
         );
         let info = GameInfo {
             path: self.rom_path.as_ref().map_or(ptr::null(), |p| p.as_ptr()),
-            data: self.rom.as_ptr() as *const c_void,
+            data: if disc { ptr::null() } else { self.rom.as_ptr() as *const c_void },
             size: self.rom.len(),
             meta: ptr::null(),
         };
@@ -814,6 +881,23 @@ impl RetroCore for LibretroCore {
         if data.is_empty() {
             return Err(CoreError::State("empty state".into()));
         }
+        // PCSX ReARMed (and others) read a state as long as the core's own state size and never
+        // look at the length given: a cut-off state would be read past its end. A short one is
+        // padded with zeros to the size the core reports, so the read stays inside the buffer
+        // and the core finds the state damaged instead of crashing.
+        let want = match self.state_size {
+            Some((size, _)) => size,
+            None => unsafe { (self.api.serialize_size)() },
+        };
+        let padded;
+        let data = if data.len() < want {
+            let mut buf = vec![0u8; want];
+            buf[..data.len()].copy_from_slice(data);
+            padded = buf;
+            &padded[..]
+        } else {
+            data
+        };
         let ok = {
             let _a = Active::bind(&mut self.host);
             unsafe { (self.api.unserialize)(data.as_ptr() as *const c_void, data.len()) }
@@ -917,6 +1001,7 @@ mod tests {
             options_dirty,
             declared: HashMap::new(),
             ntsc: None,
+            disk: None,
             memmap: None,
         })
     }

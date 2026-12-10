@@ -17,6 +17,8 @@ pub mod build_info;
 pub mod cable;
 pub mod card_log;
 pub mod cart_faces;
+mod booklet_fetch;
+mod manual_fetch;
 mod cheat_fetch;
 pub mod cheats;
 pub mod core;
@@ -54,9 +56,12 @@ pub mod persist;
 pub mod ra;
 #[cfg(feature = "retroachievements")]
 pub mod ra_page;
+#[cfg(feature = "retroachievements")]
+mod ra_art;
 pub mod prefetch;
 pub mod resample;
 pub mod rewind;
+pub mod save_window;
 pub mod root;
 pub mod screenshot;
 pub mod session;

@@ -279,11 +279,23 @@ pub struct SlotState {
     pub auto_time: bool,
     /// 24-hour clock; off shows 6:00 PM.
     pub clock_24h: bool,
+    /// Night Shift: the warmer picture on a schedule. Times are minutes after midnight.
+    pub night_shift: bool,
+    pub night_from: u16,
+    pub night_to: u16,
+    /// The Temperature step at night.
+    pub night_temp: u8,
     /// Game Boy and Game Boy Color games fill the screen (L) rather than showing at their
     /// own size (R): one setting for both, kept between games (Roy).
     pub gb_fullscreen: bool,
     /// Between the two: the picture as tall as the screen, its width kept to its own shape.
     pub gb_fill_height: bool,
+    /// The same two choices for the Game Boy Color, kept apart from the Game Boy's.
+    pub gbc_fullscreen: bool,
+    pub gbc_fill_height: bool,
+    /// The NES and SNES picture at 8:7, the shape of the console's own picture, instead of 4:3.
+    pub tv_8x7_nes: bool,
+    pub tv_8x7_snes: bool,
     /// The Game Boy slot's case in Originals: 0 the DMG's grey, then the Play It Loud clear
     /// and colours (slot_ui::GB_SLOT_CASES).
     pub slot_case_gb: u8,
@@ -297,18 +309,21 @@ pub struct SlotState {
     /// 1 Dark, 2 DMG Grey (Roy 2026-11-12, st5).
     pub slot_case_nes: u8,
     pub slot_case_snes: u8,
+    /// The PlayStation's slot in Originals, from slot_ui::PS_SLOT_CASES (Roy 2026-11-29).
+    pub slot_case_psx: u8,
     pub rumble: bool,
     /// Home association only; Link holds its own radio lease.
     pub home_wifi_enabled: bool,
     /// Bluetooth radio on, for headphones. Off by default.
     pub bluetooth_enabled: bool,
     pub ff_speed: u8,
-    pub ff_sound: bool,
     pub shader_gba: Shader,
     pub shader_gb: Shader,
     pub shader_gbc: Shader,
     pub eject_save: bool,
     pub turbo: bool,
+    /// The FPS counter in the lower left corner of the game (Roy 2026-11-29).
+    pub show_fps: bool,
     pub rewind: bool,
     pub gb_palettes: bool,
     pub gb_palette: GbPalette,
@@ -321,13 +336,13 @@ pub struct SlotState {
     /// A short buzz when the charger goes in, on a warning and on an achievement.
     pub vibration: bool,
     pub show_recents: bool,
-    /// The Recents shelf as a memory: black and white with a dark, hazy edge (Roy 2026-11-12).
-    pub recents_memory: bool,
     /// The Deck: games laid out ready to play (X on a cart), on a shelf of its own.
     pub show_deck: bool,
     /// The Deck in its spotlight, or plain like any other shelf (Roy 2026-11-13).
     pub deck_spotlight: bool,
     pub show_titles: bool,
+    /// The menus' booklet: light paper (true) or dark, whatever the wallpaper (v1.4 experiment).
+    pub book_light: bool,
     /// With titles on: each name fades in when its game is picked and out again, like the
     /// console name and the letters do (Roy 2026-11-07).
     pub fade_titles: bool,
@@ -348,14 +363,14 @@ pub struct SlotState {
     pub pixel_transparency_gb: bool,
     pub pixel_transparency_gbc: bool,
     pub pixel_transparency_gba: bool,
-    /// Show the masked robber while cheats are on.
-    pub cheat_icon: bool,
     /// RetroAchievements on (needs the login from GRAVY Manager).
     pub achievements: bool,
     /// GB and GBC pictures framed in black rather than the LCD's own glass.
     pub gbc_black_border: bool,
     /// How much light falls on the GBC's screen: 0 bright, 1 soft, 2 dim.
     pub gbc_light: u8,
+    /// The GBC's colours: 0 raw, 1 soft, 2 strong (the real screen's).
+    pub gbc_colour: u8,
     pub gb_black_border: bool,
     /// GBA: black bars round its 3:2 picture rather than the LCD's light ground.
     pub gba_black_border: bool,
@@ -370,16 +385,19 @@ pub struct SlotState {
     /// The NES and SNES too, before the CRT's lines and mask (off by default: the TV look as it was).
     pub sharp_pixels_nes: bool,
     pub sharp_pixels_snes: bool,
+    pub sharp_pixels_psx: bool,
     /// On a 3:2 panel: the NES / SNES picture across the whole screen instead of 4:3 (off by default).
     pub tv_full_nes: bool,
     pub tv_full_snes: bool,
+    pub tv_full_psx: bool,
     /// General's Screen Calibration row off: the panel without its calibration (to compare).
     /// Off by default (Roy 2026-11-17).
     pub calibration_off: bool,
     /// GBA in its own 3:2 shape with bars, not stretched to the screen (off by default).
     pub gba_shape: bool,
-    pub in_game_menu: bool,
     pub remember_position: bool,
+    /// A fixed shelf (its key) the console starts on; wins over remember_position.
+    pub start_shelf: Option<String>,
     /// Power on straight back into the game that was in the slot.
     pub resume_game: bool,
     /// Powering off in a game leaves its picture as the boot screen.
@@ -392,17 +410,23 @@ pub struct SlotState {
     /// for each on its own: NES, SNES.
     pub tv_filter_nes: bool,
     pub tv_filter_snes: bool,
+    pub tv_filter_psx: bool,
     pub tv_cable_nes: TvCable,
     pub tv_cable_snes: TvCable,
+    pub tv_cable_psx: TvCable,
     pub nes_colors: NesColors,
     /// The SNES's colours: its own RGB (Authentic), or as a Trinitron's decoder made them.
     pub snes_colors: NesColors,
+    pub psx_colors: NesColors,
     pub tv_scanlines_nes: bool,
     pub tv_scanlines_snes: bool,
+    pub tv_scanlines_psx: bool,
     pub tv_mask_nes: bool,
     pub tv_mask_snes: bool,
+    pub tv_mask_psx: bool,
     pub tv_afterglow_nes: bool,
     pub tv_afterglow_snes: bool,
+    pub tv_afterglow_psx: bool,
 }
 
 impl SlotState {
@@ -611,23 +635,32 @@ impl Default for SlotState {
             time_zone: None,
             auto_time: true,
             clock_24h: true,
+            night_shift: false,
+            night_from: 22 * 60,
+            night_to: 7 * 60,
+            night_temp: 5,
             gb_fullscreen: false,
             gb_fill_height: false,
+            gbc_fullscreen: false,
+            gbc_fill_height: false,
+            tv_8x7_nes: false,
+            tv_8x7_snes: false,
             slot_case_gb: 0,
             slot_case_gbc: SLOT_CASE_GBC_ORIGINAL,
             slot_case_gba: SLOT_CASE_GBA_ORIGINAL,
             slot_case_nes: 0,
             slot_case_snes: 0,
+            slot_case_psx: 0,
             rumble: true,
             home_wifi_enabled: false,
             bluetooth_enabled: false,
             ff_speed: FF_SPEED_DEFAULT,
-            ff_sound: false,
             shader_gba: Shader::GbaLcd,
             shader_gb: Shader::Grid,
             shader_gbc: Shader::GbcLcd,
             eject_save: true,
             turbo: true,
+            show_fps: false,
             rewind: true,
             gb_palettes: true,
             gb_palette: GbPalette::DEFAULT,
@@ -638,10 +671,10 @@ impl Default for SlotState {
             favorite_gold: true,
             vibration: true,
             show_recents: false,
-            recents_memory: true,
             show_deck: true,
             deck_spotlight: true,
             show_titles: false,
+            book_light: false,
             fade_titles: false,
             dust_wear: true,
             bezel_gba: BezelPick::Ags102,
@@ -657,10 +690,10 @@ impl Default for SlotState {
             pixel_transparency_gb: true,
             pixel_transparency_gbc: true,
             pixel_transparency_gba: true,
-            cheat_icon: true,
             achievements: true,
             gbc_black_border: false,
             gbc_light: 0,
+            gbc_colour: 1,
             gb_black_border: false,
             gba_black_border: false,
             lcd_ghosting_gb: true,
@@ -671,12 +704,14 @@ impl Default for SlotState {
             sharp_pixels_gba: true,
             sharp_pixels_nes: false,
             sharp_pixels_snes: false,
+            sharp_pixels_psx: false,
             tv_full_nes: false,
             tv_full_snes: false,
+            tv_full_psx: false,
             calibration_off: true,
             gba_shape: false,
-            in_game_menu: true,
             remember_position: false,
+            start_shelf: Some("gb".to_string()),
             resume_game: true,
             boot_picture: true,
             effects_saved_gb: 0,
@@ -684,17 +719,24 @@ impl Default for SlotState {
             effects_saved_gba: 0,
             tv_filter_nes: true,
             tv_filter_snes: true,
+            tv_filter_psx: true,
+            // The PlayStation starts clean: no cable, scanlines, mask or afterglow (Roy 2026-11-29).
             // RF out of the box, Authentic colours (Roy 2026-11-14).
             tv_cable_nes: TvCable::Rf,
             tv_cable_snes: TvCable::Rf,
+            tv_cable_psx: TvCable::Off,
             nes_colors: NesColors::Authentic,
             snes_colors: NesColors::Authentic,
+            psx_colors: NesColors::Authentic,
             tv_scanlines_nes: true,
             tv_scanlines_snes: true,
+            tv_scanlines_psx: false,
             tv_mask_nes: true,
             tv_mask_snes: true,
+            tv_mask_psx: false,
             tv_afterglow_nes: true,
             tv_afterglow_snes: true,
+            tv_afterglow_psx: false,
         }
     }
 }
@@ -782,7 +824,7 @@ fn write_list(root: &Path, name: &str, list: &[Recent]) -> std::io::Result<()> {
 
 pub fn write_slot_state(root: &Path, s: &SlotState) -> std::io::Result<()> {
     let mut text = format!(
-        "cart={}\ncart_platform={}\nbrightness={}\nblue_light={}\nvolume={}\nvolume_hp={}\nmuted={}\nmuted_hp={}\nclock_set={}\nutc_offset_min={}\nrumble={}\nff_speed={}\nff_sound={}\nshader_gba={}\nshader_gb={}\neject_save={}\nturbo={}\nrewind={}\ngb_palettes={}\ngb_palette={}\nappearance={}\nwallpaper={}\n",
+        "cart={}\ncart_platform={}\nbrightness={}\nblue_light={}\nvolume={}\nvolume_hp={}\nmuted={}\nmuted_hp={}\nclock_set={}\nutc_offset_min={}\nrumble={}\nff_speed={}\nshader_gba={}\nshader_gb={}\neject_save={}\nturbo={}\nrewind={}\ngb_palettes={}\ngb_palette={}\nappearance={}\nwallpaper={}\n",
         s.cart.as_deref().unwrap_or(""),
         s.cart_platform.map_or(String::new(), platform_key),
         s.brightness,
@@ -795,7 +837,6 @@ pub fn write_slot_state(root: &Path, s: &SlotState) -> std::io::Result<()> {
         s.utc_offset_min,
         s.rumble as u8,
         ff_speed_text(s.ff_speed),
-        s.ff_sound as u8,
         s.shader_gba.name(),
         s.shader_gb.name(),
         s.eject_save as u8,
@@ -817,14 +858,20 @@ pub fn write_slot_state(root: &Path, s: &SlotState) -> std::io::Result<()> {
     text.push_str(&format!("bluetooth_enabled={}\n", s.bluetooth_enabled as u8));
     text.push_str(&format!("auto_time={}\n", s.auto_time as u8));
     text.push_str(&format!("clock_24h={}\n", s.clock_24h as u8));
+    text.push_str(&format!("night_shift={}\nnight_from={}\nnight_to={}\nnight_temp={}\n", s.night_shift as u8, s.night_from, s.night_to, s.night_temp));
     text.push_str(&format!("gb_fullscreen={}\n", s.gb_fullscreen as u8));
     text.push_str(&format!("gb_fill_height={}\n", s.gb_fill_height as u8));
+    text.push_str(&format!("gbc_fullscreen={}\n", s.gbc_fullscreen as u8));
+    text.push_str(&format!("gbc_fill_height={}\n", s.gbc_fill_height as u8));
+    text.push_str(&format!("tv_8x7_nes={}\n", s.tv_8x7_nes as u8));
+    text.push_str(&format!("tv_8x7_snes={}\n", s.tv_8x7_snes as u8));
     text.push_str(&format!("dim={}\n", s.dim));
     text.push_str(&format!("slot_case_gb4={}\n", s.slot_case_gb));
     text.push_str(&format!("slot_case_gbc3={}\n", s.slot_case_gbc));
     text.push_str(&format!("slot_case_gba3={}\n", s.slot_case_gba));
     text.push_str(&format!("slot_case_nes={}\n", s.slot_case_nes));
     text.push_str(&format!("slot_case_snes={}\n", s.slot_case_snes));
+    text.push_str(&format!("slot_case_psx={}\n", s.slot_case_psx));
     text.push_str(&format!("cart_sgb={}\n", s.cart_sgb as u8));
     text.push_str(&format!("sgb_border={}\n", s.sgb_border));
     if let Some(zone) = s.time_zone {
@@ -842,29 +889,38 @@ pub fn write_slot_state(root: &Path, s: &SlotState) -> std::io::Result<()> {
         ("sharp_pixels_gba", s.sharp_pixels_gba),
         ("sharp_pixels_nes", s.sharp_pixels_nes),
         ("sharp_pixels_snes", s.sharp_pixels_snes),
+        ("sharp_pixels_psx", s.sharp_pixels_psx),
         ("tv_full_nes", s.tv_full_nes),
         ("tv_full_snes", s.tv_full_snes),
+        ("tv_full_psx", s.tv_full_psx),
         ("calibration_off", s.calibration_off),
         ("gba_shape", s.gba_shape),
         ("tv_filter_nes", s.tv_filter_nes),
         ("tv_filter_snes", s.tv_filter_snes),
+        ("tv_filter_psx", s.tv_filter_psx),
         ("tv_scanlines_nes", s.tv_scanlines_nes),
         ("tv_scanlines_snes", s.tv_scanlines_snes),
+        ("tv_scanlines_psx", s.tv_scanlines_psx),
         ("tv_mask_nes", s.tv_mask_nes),
         ("tv_mask_snes", s.tv_mask_snes),
+        ("tv_mask_psx", s.tv_mask_psx),
         ("tv_afterglow_nes", s.tv_afterglow_nes),
         ("tv_afterglow_snes", s.tv_afterglow_snes),
+        ("tv_afterglow_psx", s.tv_afterglow_psx),
     ] {
         text.push_str(&format!("{key}={}\n", on as u8));
     }
     text.push_str(&format!("tv_cable_nes={}\n", s.tv_cable_nes.name()));
     text.push_str(&format!("tv_cable_snes={}\n", s.tv_cable_snes.name()));
+    text.push_str(&format!("tv_cable_psx={}\n", s.tv_cable_psx.name()));
     text.push_str(&format!("nes_colors={}\n", s.nes_colors.name()));
     text.push_str(&format!("snes_colors={}\n", s.snes_colors.name()));
-    text.push_str(&format!("cheat_icon={}\n", s.cheat_icon as u8));
+    text.push_str(&format!("psx_colors={}\n", s.psx_colors.name()));
+    text.push_str(&format!("show_fps={}\n", s.show_fps as u8));
     text.push_str(&format!("achievements={}\n", s.achievements as u8));
     text.push_str(&format!("gbc_black_border={}\n", s.gbc_black_border as u8));
     text.push_str(&format!("gbc_light={}\n", s.gbc_light));
+    text.push_str(&format!("gbc_colour={}\n", s.gbc_colour));
     text.push_str(&format!("gb_black_border={}\n", s.gb_black_border as u8));
     text.push_str(&format!("gba_black_border={}\n", s.gba_black_border as u8));
     text.push_str(&format!("resume_game={}\n", s.resume_game as u8));
@@ -876,16 +932,16 @@ pub fn write_slot_state(root: &Path, s: &SlotState) -> std::io::Result<()> {
     ] {
         text.push_str(&format!("{key}={saved}\n"));
     }
-    text.push_str(&format!("in_game_menu={}\n", s.in_game_menu as u8));
     text.push_str(&format!(
         "remember_position={}\n",
         s.remember_position as u8
     ));
+    text.push_str(&format!("start_shelf={}\n", s.start_shelf.as_deref().unwrap_or("")));
     text.push_str(&format!("show_recents={}\n", s.show_recents as u8));
-    text.push_str(&format!("recents_memory={}\n", s.recents_memory as u8));
     text.push_str(&format!("show_deck={}\n", s.show_deck as u8));
     text.push_str(&format!("deck_spotlight={}\n", s.deck_spotlight as u8));
     text.push_str(&format!("show_titles={}\n", s.show_titles as u8));
+    text.push_str(&format!("book_light={}\n", s.book_light as u8));
     text.push_str(&format!("fade_titles={}\n", s.fade_titles as u8));
     text.push_str(&format!("dust_wear={}\n", s.dust_wear as u8));
     text.push_str(&format!("bezel_gba={}\n", s.bezel_gba.key()));
@@ -926,8 +982,13 @@ fn parse(text: &str) -> Option<SlotState> {
     let mut time_zone = None;
     let mut auto_time = None;
     let mut clock_24h = None;
+    let (mut night_shift, mut night_from, mut night_to, mut night_temp) = (None, None, None, None);
     let mut gb_fullscreen = None;
     let mut gb_fill_height = None;
+    let mut gbc_fullscreen = None;
+    let mut gbc_fill_height = None;
+    let mut tv_8x7_nes = None;
+    let mut tv_8x7_snes = None;
     let mut slot_case_gb = None;
     let mut slot_case_gbc = None;
     let mut slot_case_gba = None;
@@ -935,15 +996,16 @@ fn parse(text: &str) -> Option<SlotState> {
     let (mut old_gb3, mut old_gbc2, mut old_gba2) = (None, None, None);
     let mut slot_case_nes = None;
     let mut slot_case_snes = None;
+    let mut slot_case_psx = None;
     let mut cart_sgb = None;
     let mut sgb_border = None;
     let mut ff_speed = None;
-    let mut ff_sound = None;
     let mut shader_gba = None;
     let mut shader_gb = None;
     let mut shader_gbc = None;
     let mut eject_save = None;
     let mut turbo = None;
+    let mut show_fps = None;
     let mut rewind = None;
     let mut gb_palettes = None;
     let mut gb_palette = None;
@@ -954,10 +1016,10 @@ fn parse(text: &str) -> Option<SlotState> {
     let mut favorite_gold = None;
     let mut vibration = None;
     let mut show_recents = None;
-    let mut recents_memory = None;
     let mut show_deck = None;
     let mut deck_spotlight = None;
     let mut show_titles = None;
+    let mut book_light = None;
     let mut fade_titles = None;
     let mut dust_wear = None;
     let mut bezel_gba = None;
@@ -971,10 +1033,10 @@ fn parse(text: &str) -> Option<SlotState> {
     let mut pixel_transparency_gb = None;
     let mut pixel_transparency_gbc = None;
     let mut pixel_transparency_gba = None;
-    let mut cheat_icon = None;
     let mut achievements = None;
     let mut gbc_black_border = None;
     let mut gbc_light = None;
+    let mut gbc_colour = None;
     let mut gb_black_border = None;
     let mut gba_black_border = None;
     let mut resume_game = None;
@@ -988,27 +1050,35 @@ fn parse(text: &str) -> Option<SlotState> {
     let mut sharp_pixels_gba = None;
     let mut sharp_pixels_nes = None;
     let mut sharp_pixels_snes = None;
+    let mut sharp_pixels_psx = None;
     let mut tv_full_nes = None;
     let mut tv_full_snes = None;
+    let mut tv_full_psx = None;
     let mut calibration_off = None;
     let mut gba_shape = None;
-    let mut in_game_menu = None;
     let mut remember_position = None;
+    let mut start_shelf = None;
     let mut effects_saved_gb = None;
     let mut effects_saved_gbc = None;
     let mut effects_saved_gba = None;
     let mut tv_filter_nes = None;
     let mut tv_filter_snes = None;
+    let mut tv_filter_psx = None;
     let mut tv_cable_nes = None;
     let mut tv_cable_snes = None;
+    let mut tv_cable_psx = None;
     let mut nes_colors = None;
     let mut snes_colors = None;
+    let mut psx_colors = None;
     let mut tv_scanlines_nes = None;
     let mut tv_scanlines_snes = None;
+    let mut tv_scanlines_psx = None;
     let mut tv_mask_nes = None;
     let mut tv_mask_snes = None;
+    let mut tv_mask_psx = None;
     let mut tv_afterglow_nes = None;
     let mut tv_afterglow_snes = None;
+    let mut tv_afterglow_psx = None;
     for line in text.lines().filter(|l| !l.is_empty()) {
         let Some((key, value)) = line.split_once('=') else {
             continue;
@@ -1030,8 +1100,16 @@ fn parse(text: &str) -> Option<SlotState> {
             "bluetooth_enabled" => bluetooth_enabled = flag(value),
             "auto_time" => auto_time = flag(value),
             "clock_24h" => clock_24h = flag(value),
+            "night_shift" => night_shift = flag(value),
+            "night_from" => night_from = value.trim().parse::<u16>().ok().filter(|m| *m < 1440),
+            "night_to" => night_to = value.trim().parse::<u16>().ok().filter(|m| *m < 1440),
+            "night_temp" => night_temp = value.trim().parse::<u8>().ok().map(|t| t.min(9)),
             "gb_fullscreen" => gb_fullscreen = flag(value),
             "gb_fill_height" => gb_fill_height = flag(value),
+            "gbc_fullscreen" => gbc_fullscreen = flag(value),
+            "gbc_fill_height" => gbc_fill_height = flag(value),
+            "tv_8x7_nes" => tv_8x7_nes = flag(value),
+            "tv_8x7_snes" => tv_8x7_snes = flag(value),
             "slot_case_gb4" => slot_case_gb = value.parse::<u8>().ok(),
             "slot_case_gbc3" => slot_case_gbc = value.parse::<u8>().ok(),
             "slot_case_gba3" => slot_case_gba = value.parse::<u8>().ok(),
@@ -1046,14 +1124,15 @@ fn parse(text: &str) -> Option<SlotState> {
             "slot_case_gba" => old_gba = value.parse::<u8>().ok().map(|v| old_case(&OLD_GBA, v)),
             "slot_case_nes" => slot_case_nes = value.parse::<u8>().ok(),
             "slot_case_snes" => slot_case_snes = value.parse::<u8>().ok(),
+            "slot_case_psx" => slot_case_psx = value.parse::<u8>().ok(),
             "cart_sgb" => cart_sgb = flag(value),
             "sgb_border" => sgb_border = value.parse::<u8>().ok(),
             "time_zone" => time_zone = crate::zone_named(value).map(|z| z.name),
             "ff_speed" => ff_speed = ff_speed_value(value),
-            "ff_sound" => ff_sound = flag(value),
             "shader_gba" => shader_gba = Shader::parse(value).filter(|s| Shader::GBA.contains(s)),
             "eject_save" => eject_save = flag(value),
             "turbo" => turbo = flag(value),
+            "show_fps" => show_fps = flag(value),
             "rewind" => rewind = flag(value),
             "gb_palettes" => gb_palettes = flag(value),
             "gb_palette" => gb_palette = GbPalette::parse(value),
@@ -1064,10 +1143,12 @@ fn parse(text: &str) -> Option<SlotState> {
             "favorite_gold" => favorite_gold = flag(value),
             "vibration" => vibration = flag(value),
             "show_recents" => show_recents = flag(value),
-            "recents_memory" => recents_memory = flag(value),
+            // The Recents memory look is gone (Roy 2026-11-27): an old card's line is let be.
+            "recents_memory" => {}
             "show_deck" => show_deck = flag(value),
             "deck_spotlight" => deck_spotlight = flag(value),
             "show_titles" => show_titles = flag(value),
+            "book_light" => book_light = flag(value),
             "fade_titles" => fade_titles = flag(value),
             "dust_wear" => dust_wear = flag(value),
             "bezel_gba" => bezel_gba = Some(BezelPick::parse(value)),
@@ -1086,11 +1167,11 @@ fn parse(text: &str) -> Option<SlotState> {
             "pixel_transparency_gb" => pixel_transparency_gb = flag(value),
             "pixel_transparency_gbc" => pixel_transparency_gbc = flag(value),
             "pixel_transparency_gba" => pixel_transparency_gba = flag(value),
-            "cheat_icon" => cheat_icon = flag(value),
             "achievements" => achievements = flag(value),
             "gbc_black_border" => gbc_black_border = flag(value),
             // 3 and 4 were the Reflective test looks (gone): back to Bright.
             "gbc_light" => gbc_light = value.parse::<u8>().ok().filter(|n| *n < 3),
+            "gbc_colour" => gbc_colour = value.parse::<u8>().ok().filter(|n| *n < 3),
             "gb_black_border" => gb_black_border = flag(value),
             "gba_black_border" => gba_black_border = flag(value),
             "resume_game" => resume_game = flag(value),
@@ -1104,24 +1185,32 @@ fn parse(text: &str) -> Option<SlotState> {
             "sharp_pixels_gba" => sharp_pixels_gba = flag(value),
             "sharp_pixels_nes" => sharp_pixels_nes = flag(value),
             "sharp_pixels_snes" => sharp_pixels_snes = flag(value),
+            "sharp_pixels_psx" => sharp_pixels_psx = flag(value),
             "tv_full_nes" => tv_full_nes = flag(value),
             "tv_full_snes" => tv_full_snes = flag(value),
+            "tv_full_psx" => tv_full_psx = flag(value),
             "calibration_off" => calibration_off = flag(value),
             "gba_shape" => gba_shape = flag(value),
             "tv_filter_nes" => tv_filter_nes = flag(value),
             "tv_filter_snes" => tv_filter_snes = flag(value),
+            "tv_filter_psx" => tv_filter_psx = flag(value),
             "tv_cable_nes" => tv_cable_nes = TvCable::parse(value),
             "tv_cable_snes" => tv_cable_snes = TvCable::parse(value),
+            "tv_cable_psx" => tv_cable_psx = TvCable::parse(value),
             "nes_colors" => nes_colors = NesColors::parse(value),
             "snes_colors" => snes_colors = NesColors::parse(value),
+            "psx_colors" => psx_colors = NesColors::parse(value),
             "tv_scanlines_nes" => tv_scanlines_nes = flag(value),
             "tv_scanlines_snes" => tv_scanlines_snes = flag(value),
+            "tv_scanlines_psx" => tv_scanlines_psx = flag(value),
             "tv_mask_nes" => tv_mask_nes = flag(value),
             "tv_mask_snes" => tv_mask_snes = flag(value),
+            "tv_mask_psx" => tv_mask_psx = flag(value),
             "tv_afterglow_nes" => tv_afterglow_nes = flag(value),
             "tv_afterglow_snes" => tv_afterglow_snes = flag(value),
-            "in_game_menu" => in_game_menu = flag(value),
+            "tv_afterglow_psx" => tv_afterglow_psx = flag(value),
             "remember_position" => remember_position = flag(value),
+            "start_shelf" => start_shelf = Some(value.to_string()).filter(|v| !v.is_empty()),
             "effects_saved_gb" => effects_saved_gb = value.parse().ok(),
             "effects_saved_gbc" => effects_saved_gbc = value.parse().ok(),
             "effects_saved_gba" => effects_saved_gba = value.parse().ok(),
@@ -1147,20 +1236,29 @@ fn parse(text: &str) -> Option<SlotState> {
         time_zone,
         auto_time: auto_time.unwrap_or(true),
         clock_24h: clock_24h.unwrap_or(true),
+        night_shift: night_shift.unwrap_or(false),
+        night_from: night_from.unwrap_or(fallback.night_from),
+        night_to: night_to.unwrap_or(fallback.night_to),
+        night_temp: night_temp.unwrap_or(fallback.night_temp),
         gb_fullscreen: gb_fullscreen.unwrap_or(false),
         gb_fill_height: gb_fill_height.unwrap_or(false),
+        // Until chosen apart, the Game Boy Color keeps the Game Boy's setting as before.
+        gbc_fullscreen: gbc_fullscreen.unwrap_or(gb_fullscreen.unwrap_or(false)),
+        gbc_fill_height: gbc_fill_height.unwrap_or(gb_fill_height.unwrap_or(false)),
+        tv_8x7_nes: tv_8x7_nes.unwrap_or(false),
+        tv_8x7_snes: tv_8x7_snes.unwrap_or(false),
         slot_case_gb: slot_case_gb.or(old_gb3).or(old_gb2).or(old_gb).unwrap_or(0),
         slot_case_gbc: slot_case_gbc.or(old_gbc2).or(old_gbc).unwrap_or(SLOT_CASE_GBC_ORIGINAL),
         slot_case_gba: slot_case_gba.or(old_gba2).or(old_gba).unwrap_or(SLOT_CASE_GBA_ORIGINAL),
         slot_case_nes: slot_case_nes.unwrap_or(0),
         slot_case_snes: slot_case_snes.unwrap_or(0),
+        slot_case_psx: slot_case_psx.unwrap_or(0),
         cart_sgb: cart_sgb.unwrap_or(false),
         sgb_border: sgb_border.unwrap_or(0),
         rumble: rumble.unwrap_or(fallback.rumble),
         home_wifi_enabled: home_wifi_enabled.unwrap_or(false),
         bluetooth_enabled: bluetooth_enabled.unwrap_or(false),
         ff_speed: ff_speed.unwrap_or(fallback.ff_speed),
-        ff_sound: ff_sound.unwrap_or(fallback.ff_sound),
         shader_gba: shader_gba.unwrap_or(fallback.shader_gba),
         shader_gb: shader_gb.unwrap_or(fallback.shader_gb),
         shader_gbc: shader_gbc
@@ -1168,6 +1266,7 @@ fn parse(text: &str) -> Option<SlotState> {
             .unwrap_or(fallback.shader_gbc),
         eject_save: eject_save.unwrap_or(fallback.eject_save),
         turbo: turbo.unwrap_or(fallback.turbo),
+        show_fps: show_fps.unwrap_or(fallback.show_fps),
         rewind: rewind.unwrap_or(fallback.rewind),
         gb_palettes: gb_palettes.unwrap_or(fallback.gb_palettes),
         gb_palette: gb_palette.unwrap_or(fallback.gb_palette),
@@ -1178,10 +1277,10 @@ fn parse(text: &str) -> Option<SlotState> {
         favorite_gold: favorite_gold.unwrap_or(fallback.favorite_gold),
         vibration: vibration.unwrap_or(fallback.vibration),
         show_recents: show_recents.unwrap_or(fallback.show_recents),
-        recents_memory: recents_memory.unwrap_or(fallback.recents_memory),
         show_deck: show_deck.unwrap_or(fallback.show_deck),
         deck_spotlight: deck_spotlight.unwrap_or(fallback.deck_spotlight),
         show_titles: show_titles.unwrap_or(fallback.show_titles),
+        book_light: book_light.unwrap_or(fallback.book_light),
         fade_titles: fade_titles.unwrap_or(fallback.fade_titles),
         dust_wear: dust_wear.unwrap_or(fallback.dust_wear),
         bezel_gba: bezel_gba.unwrap_or(fallback.bezel_gba),
@@ -1204,10 +1303,10 @@ fn parse(text: &str) -> Option<SlotState> {
         pixel_transparency_gba: pixel_transparency_gba
             .or(pixel_transparency)
             .unwrap_or(fallback.pixel_transparency_gba),
-        cheat_icon: cheat_icon.unwrap_or(fallback.cheat_icon),
         achievements: achievements.unwrap_or(fallback.achievements),
         gbc_black_border: gbc_black_border.unwrap_or(fallback.gbc_black_border),
         gbc_light: gbc_light.unwrap_or(fallback.gbc_light),
+        gbc_colour: gbc_colour.unwrap_or(fallback.gbc_colour),
         gb_black_border: gb_black_border.unwrap_or(fallback.gb_black_border),
         gba_black_border: gba_black_border.unwrap_or(fallback.gba_black_border),
         resume_game: resume_game.unwrap_or(fallback.resume_game),
@@ -1220,27 +1319,38 @@ fn parse(text: &str) -> Option<SlotState> {
         sharp_pixels_gba: sharp_pixels_gba.unwrap_or(fallback.sharp_pixels_gba),
         sharp_pixels_nes: sharp_pixels_nes.unwrap_or(fallback.sharp_pixels_nes),
         sharp_pixels_snes: sharp_pixels_snes.unwrap_or(fallback.sharp_pixels_snes),
+        sharp_pixels_psx: sharp_pixels_psx.unwrap_or(fallback.sharp_pixels_psx),
         tv_full_nes: tv_full_nes.unwrap_or(fallback.tv_full_nes),
         tv_full_snes: tv_full_snes.unwrap_or(fallback.tv_full_snes),
+        tv_full_psx: tv_full_psx.unwrap_or(fallback.tv_full_psx),
         calibration_off: calibration_off.unwrap_or(fallback.calibration_off),
         gba_shape: gba_shape.unwrap_or(fallback.gba_shape),
-        in_game_menu: in_game_menu.unwrap_or(fallback.in_game_menu),
         remember_position: remember_position.unwrap_or(fallback.remember_position),
+        // Old "Off" (no fixed shelf, no last position) now starts on GB.
+        start_shelf: start_shelf.or_else(|| {
+            (!remember_position.unwrap_or(fallback.remember_position)).then(|| "gb".to_string())
+        }),
         effects_saved_gb: effects_saved_gb.unwrap_or(fallback.effects_saved_gb),
         effects_saved_gbc: effects_saved_gbc.unwrap_or(fallback.effects_saved_gbc),
         effects_saved_gba: effects_saved_gba.unwrap_or(fallback.effects_saved_gba),
         tv_filter_nes: tv_filter_nes.unwrap_or(fallback.tv_filter_nes),
         tv_filter_snes: tv_filter_snes.unwrap_or(fallback.tv_filter_snes),
+        tv_filter_psx: tv_filter_psx.unwrap_or(fallback.tv_filter_psx),
         tv_cable_nes: tv_cable_nes.unwrap_or(fallback.tv_cable_nes),
         tv_cable_snes: tv_cable_snes.unwrap_or(fallback.tv_cable_snes),
+        tv_cable_psx: tv_cable_psx.unwrap_or(fallback.tv_cable_psx),
         nes_colors: nes_colors.unwrap_or(fallback.nes_colors),
         snes_colors: snes_colors.unwrap_or(fallback.snes_colors),
+        psx_colors: psx_colors.unwrap_or(fallback.psx_colors),
         tv_scanlines_nes: tv_scanlines_nes.unwrap_or(fallback.tv_scanlines_nes),
         tv_scanlines_snes: tv_scanlines_snes.unwrap_or(fallback.tv_scanlines_snes),
+        tv_scanlines_psx: tv_scanlines_psx.unwrap_or(fallback.tv_scanlines_psx),
         tv_mask_nes: tv_mask_nes.unwrap_or(fallback.tv_mask_nes),
         tv_mask_snes: tv_mask_snes.unwrap_or(fallback.tv_mask_snes),
+        tv_mask_psx: tv_mask_psx.unwrap_or(fallback.tv_mask_psx),
         tv_afterglow_nes: tv_afterglow_nes.unwrap_or(fallback.tv_afterglow_nes),
         tv_afterglow_snes: tv_afterglow_snes.unwrap_or(fallback.tv_afterglow_snes),
+        tv_afterglow_psx: tv_afterglow_psx.unwrap_or(fallback.tv_afterglow_psx),
     })
 }
 

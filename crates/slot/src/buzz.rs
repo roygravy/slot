@@ -1,5 +1,5 @@
 //! Short buzzes outside a game's own rumble: the charger going in, a warning, an achievement
-//! (General > Shelf > Vibration, which also
+//! (General > Settings > Vibration, which also
 //! turns a game's rumble off). Each is a few pulses of the rumble motor.
 
 use slot_ui::Toast;
@@ -75,6 +75,9 @@ impl Buzz {
                 | Toast::CardUnwritable
                 | Toast::LabelFailed
                 | Toast::NoConnection
+                | Toast::ConnectionFailed
+                | Toast::BtDisconnected
+                | Toast::WifiDisconnected
                 | Toast::WifiFailed
                 | Toast::BtFailed
                 | Toast::BtNotReady

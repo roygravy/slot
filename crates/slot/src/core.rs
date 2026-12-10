@@ -128,7 +128,16 @@ fn open_named(
         }
         // Gambatte reads these options during retro_init, so it has to exist
         // before the core is initialized (setting it afterward is too late).
-        let opened = if core == Core::Gambatte {
+        let opened = if core == Core::PcsxRearmed {
+            // PCSX ReARMed skips the BIOS start screen unless asked (a BIOS file present or not:
+            // without one it runs its built-in replacement and there is none to show).
+            LibretroCore::open_with_options(
+                path,
+                &bios,
+                &saves,
+                &[("pcsx_rearmed_show_bios_bootlogo", "enabled")],
+            )
+        } else if core == Core::Gambatte {
             LibretroCore::open_with_options(
                 path,
                 &bios,
@@ -178,7 +187,7 @@ pub fn palette_for(
     let fits = match platform {
         Platform::Gb => true,
         Platform::Gbc => dmg_only(rom),
-        Platform::Gba | Platform::Nes | Platform::Snes => false,
+        Platform::Gba | Platform::Nes | Platform::Snes | Platform::Psx => false,
     };
     chosen.filter(|_| link.is_none() && fits)
 }
@@ -227,7 +236,30 @@ pub fn colour_option(
             "gambatte_gbc_color_correction",
             if on { "GBC only" } else { "disabled" },
         )),
-        Core::Fceumm | Core::Snes9x => None,
+        Core::Fceumm | Core::Snes9x | Core::PcsxRearmed => None,
+    }
+}
+
+/// The GBC's colours: raw (0), softened (1) or as muted as the real screen (2). Gambatte only.
+pub fn gbc_colour_options(
+    which: Core,
+    platform: Platform,
+    level: u8,
+) -> Vec<(&'static str, &'static str)> {
+    // Gb: only asked for while Color Palettes are off, when the game takes the GBC's screen.
+    if which != Core::Gambatte || !matches!(platform, Platform::Gbc | Platform::Gb) {
+        return Vec::new();
+    }
+    match level {
+        0 => vec![("gambatte_gbc_color_correction", "disabled")],
+        1 => vec![
+            ("gambatte_gbc_color_correction_mode", "fast"),
+            ("gambatte_gbc_color_correction", "GBC only"),
+        ],
+        _ => vec![
+            ("gambatte_gbc_color_correction_mode", "accurate"),
+            ("gambatte_gbc_color_correction", "GBC only"),
+        ],
     }
 }
 
@@ -238,9 +270,10 @@ pub fn lcd_ghosting_option(
     on: bool,
 ) -> Option<(&'static str, &'static str)> {
     match which {
+        // The light variant: one blend with the last picture instead of four, same trail.
         Core::Mgba => Some((
             "mgba_interframe_blending",
-            if on { "lcd_ghosting" } else { "OFF" },
+            if on { "lcd_ghosting_fast" } else { "OFF" },
         )),
         Core::Gpsp => Some(("gpsp_frame_mixing", if on { "enabled" } else { "disabled" })),
         Core::Gambatte => Some((
@@ -251,7 +284,7 @@ pub fn lcd_ghosting_option(
                 (true, _) => "lcd_ghosting",
             },
         )),
-        Core::Fceumm | Core::Snes9x => None,
+        Core::Fceumm | Core::Snes9x | Core::PcsxRearmed => None,
     }
 }
 
@@ -301,6 +334,8 @@ pub fn tv_options(
         )],
         // mGBA has no filter of its own: slot. runs Snes9x's on the Super Game Boy's picture.
         Core::Mgba => vec![(slot_retro::SLOT_NTSC, cable.name())],
+        // The PlayStation's core has no filter either: slot. runs its own on the picture.
+        Core::PcsxRearmed => vec![(slot_retro::SLOT_NTSC, cable.name())],
         Core::Gpsp | Core::Gambatte => Vec::new(),
     }
 }
@@ -383,7 +418,7 @@ pub fn gb_palette_options(which: Core, palette: GbPalette) -> Vec<(&'static str,
                 gambatte_palette_name(palette),
             ),
         ],
-        Core::Gpsp | Core::Fceumm | Core::Snes9x => Vec::new(),
+        Core::Gpsp | Core::Fceumm | Core::Snes9x | Core::PcsxRearmed => Vec::new(),
     }
 }
 
@@ -395,7 +430,7 @@ pub fn gb_grey_options(which: Core) -> Vec<(&'static str, String)> {
             ("mgba_gb_colors", "Grayscale".to_string()),
         ],
         Core::Gambatte => vec![("gambatte_gb_colorization", "disabled".to_string())],
-        Core::Gpsp | Core::Fceumm | Core::Snes9x => Vec::new(),
+        Core::Gpsp | Core::Fceumm | Core::Snes9x | Core::PcsxRearmed => Vec::new(),
     }
 }
 
@@ -413,7 +448,7 @@ pub fn gb_palette_off_options(which: Core) -> Vec<(&'static str, String)> {
                 "GBC - Dark Green".to_string(),
             ),
         ],
-        Core::Gpsp | Core::Fceumm | Core::Snes9x => Vec::new(),
+        Core::Gpsp | Core::Fceumm | Core::Snes9x | Core::PcsxRearmed => Vec::new(),
     }
 }
 
@@ -549,6 +584,28 @@ pub fn apply_core_options(
             }
         }
         if let Some((key, value)) = colour_option(which, platform, colour) {
+            core.set_option(key, value);
+        }
+    }
+    if which == Core::PcsxRearmed {
+        // The handheld's Cortex-A53 has no room to spare: the core skips drawing a frame when
+        // the audio runs low, no resolution or picture enhancements, plain sound.
+        for (key, value) in [
+            ("pcsx_rearmed_frameskip_type", "auto"),
+            ("pcsx_rearmed_show_bios_bootlogo", "enabled"),
+            // The x86 dynarec of the host build (sim) crashes on the first frame after a state
+            // is loaded; the handheld's own ARM one does not.
+            ("pcsx_rearmed_drc", if cfg!(target_arch = "aarch64") { "enabled" } else { "disabled" }),
+            ("pcsx_rearmed_neon_enhancement_enable", "disabled"),
+            ("pcsx_rearmed_neon_interlace_enable_v2", "disabled"),
+            ("pcsx_rearmed_scale_hires", "disabled"),
+            ("pcsx_rearmed_rgb32_output", "disabled"),
+            ("pcsx_rearmed_show_overscan", "disabled"),
+            ("pcsx_rearmed_display_fps_v2", "disabled"),
+            ("pcsx_rearmed_display_info", "disabled"),
+            ("pcsx_rearmed_spu_interpolation", "simple"),
+            ("pcsx_rearmed_gteregsunneeded", "enabled"),
+        ] {
             core.set_option(key, value);
         }
     }

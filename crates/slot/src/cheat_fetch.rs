@@ -4,7 +4,9 @@
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, SystemTime};
 
@@ -19,26 +21,44 @@ const PACE: Duration = Duration::from_millis(500);
 /// Network failures in a row before the worker gives up until the next boot.
 const TRIES: u8 = 5;
 
+/// A connection failed while looking for cheats (the Cheats row says so when it is pressed).
+static NET_FAILED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn net_failed() -> bool {
+    NET_FAILED.load(Ordering::Relaxed)
+}
+
 pub(crate) struct CheatFetch {
     // Dropping it wakes and ends the worker; a transfer in flight ends at its timeout.
     _stop: Sender<()>,
+    /// The worker is fetching (not waiting out a failed connection, not finished).
+    working: Arc<AtomicBool>,
 }
 
 impl CheatFetch {
     pub fn spawn(root: PathBuf, carts: Vec<Cart>) -> Self {
         // The Super Game Boy is no game of its own: nothing to cheat in.
         let carts: Vec<Cart> = carts.into_iter().filter(|c| !c.is_sgb()).collect();
+        NET_FAILED.store(false, Ordering::Relaxed);
         let (stop, stopped) = mpsc::channel();
+        let working = Arc::new(AtomicBool::new(true));
+        let flag = working.clone();
         if let Err(e) = thread::Builder::new()
             .name("slot-cheats".into())
             .spawn(move || {
                 crate::label_cache::yield_to_play();
-                run(&root, carts, &stopped, &Cheats::default())
+                run(&root, carts, &stopped, &Cheats::default(), &flag);
+                flag.store(false, Ordering::Relaxed);
             })
         {
             eprintln!("slot: cheats: worker failed to start: {e}");
+            working.store(false, Ordering::Relaxed);
         }
-        Self { _stop: stop }
+        Self { _stop: stop, working }
+    }
+
+    pub fn working(&self) -> bool {
+        self.working.load(Ordering::Relaxed)
     }
 }
 
@@ -105,6 +125,7 @@ fn shelves(platform: Platform) -> &'static [Platform] {
         Platform::Gba => &[Platform::Gba],
         Platform::Nes => &[Platform::Nes],
         Platform::Snes => &[Platform::Snes],
+        Platform::Psx => &[Platform::Psx],
     }
 }
 
@@ -113,7 +134,15 @@ fn wait(stop: &Receiver<()>, d: Duration) -> bool {
     stop.recv_timeout(d) == Err(mpsc::RecvTimeoutError::Timeout)
 }
 
-fn run(root: &Path, carts: Vec<Cart>, stop: &Receiver<()>, source: &dyn Source) {
+/// Waits out a failed connection: no spinner meanwhile.
+fn rest(stop: &Receiver<()>, d: Duration, working: &AtomicBool) -> bool {
+    working.store(false, Ordering::Relaxed);
+    let go = wait(stop, d);
+    working.store(true, Ordering::Relaxed);
+    go
+}
+
+fn run(root: &Path, carts: Vec<Cart>, stop: &Receiver<()>, source: &dyn Source, working: &AtomicBool) {
     let _ = std::fs::create_dir_all(root.join(CACHE));
     let mut indexes: HashMap<Platform, Vec<String>> = HashMap::new();
     let mut failures = 0u8;
@@ -149,9 +178,10 @@ fn run(root: &Path, carts: Vec<Cart>, stop: &Receiver<()>, source: &dyn Source) 
                                 break index;
                             }
                             Err(Error::Network(e)) => {
+                                NET_FAILED.store(true, Ordering::Relaxed);
                                 failures += 1;
                                 eprintln!("slot: cheats: {e}");
-                                if failures >= TRIES || !wait(stop, RETRY * failures as u32) {
+                                if failures >= TRIES || !rest(stop, RETRY * failures as u32, working) {
                                     return;
                                 }
                             }
@@ -193,6 +223,7 @@ fn run(root: &Path, carts: Vec<Cart>, stop: &Receiver<()>, source: &dyn Source) 
                     }
                 }
                 Err(Error::Network(e)) => {
+                    NET_FAILED.store(true, Ordering::Relaxed);
                     eprintln!("slot: cheats: {name}: {e}");
                     offline = true;
                     break;
@@ -205,7 +236,7 @@ fn run(root: &Path, carts: Vec<Cart>, stop: &Receiver<()>, source: &dyn Source) 
         }
         if offline {
             failures += 1;
-            if failures >= TRIES || !wait(stop, RETRY * failures as u32) {
+            if failures >= TRIES || !rest(stop, RETRY * failures as u32, working) {
                 return;
             }
         } else {
@@ -276,7 +307,7 @@ mod tests {
             cart(root, Platform::Gba, "Homebrew"),
         ];
         let (_stop, stopped) = mpsc::channel();
-        run(root, carts.clone(), &stopped, &fake);
+        run(root, carts.clone(), &stopped, &fake, &AtomicBool::new(true));
         assert_eq!(
             *fake.asked.borrow(),
             ["index", "Game (USA) (Code Breaker).cht"]
@@ -285,7 +316,7 @@ mod tests {
         assert!(!crate::cheats::load(root, Platform::Gba, "Game (USA)").is_empty());
 
         fake.asked.borrow_mut().clear();
-        run(root, carts, &stopped, &fake);
+        run(root, carts, &stopped, &fake, &AtomicBool::new(true));
         assert!(
             fake.asked.borrow().is_empty(),
             "nothing new to ask: {:?}",
@@ -311,6 +342,7 @@ mod tests {
             vec![cart(root, Platform::Gba, "Game")],
             &stopped,
             &fake,
+            &AtomicBool::new(true),
         );
         assert_eq!(fake.asked.borrow().len(), 1);
     }
@@ -331,6 +363,7 @@ mod tests {
             vec![cart(root, Platform::Gba, "Game")],
             &stopped,
             &fake,
+            &AtomicBool::new(true),
         );
         assert!(checked(root, Platform::Gba).is_empty());
     }

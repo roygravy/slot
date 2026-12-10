@@ -13,7 +13,7 @@ fn gambatte_boot_rom_status(root: &std::path::Path, platform: Platform) -> Optio
     let (name, expected_size, expected_crc) = match platform {
         Platform::Gb => ("gb_bios.bin", 0x100usize, 0x59C8_598E),
         Platform::Gbc => ("gbc_bios.bin", 0x900usize, 0x4188_4E46),
-        Platform::Gba | Platform::Nes | Platform::Snes => return None,
+        Platform::Gba | Platform::Nes | Platform::Snes | Platform::Psx => return None,
     };
     let path = root.join("BIOS").join(name);
     let bytes = match std::fs::read(&path) {
@@ -177,10 +177,19 @@ impl Session {
         }
     }
 
-    pub fn step_emulator(&self, present: Duration, timeout: Duration) -> bool {
+    /// `ahead`: the core works out the next frame while this one is drawn, a frame later on
+    /// screen, instead of the two one after the other. Only when the two do not fit in one
+    /// screen frame (all effects on: core 9.5 + draw 5.3 + swap, 39 fps in Roy's log).
+    pub fn step_emulator(&self, present: Duration, timeout: Duration, ahead: bool) -> bool {
         self.emu.as_ref().is_some_and(|emu| {
-            emu.tick(present);
-            emu.wait_frame(timeout)
+            if ahead {
+                let done = emu.wait_frame(timeout);
+                emu.tick(present);
+                done
+            } else {
+                emu.tick(present);
+                emu.wait_frame(timeout)
+            }
         })
     }
 
@@ -221,6 +230,8 @@ impl Session {
     pub fn feed(&mut self, events: impl IntoIterator<Item = RawEvent>, now: Millis) {
         let mut actions = Vec::new();
         let latched = self.gestures.ff_latched();
+        let ps = self.app.playing_platform() == Platform::Psx;
+        self.gestures.set_triggers_to_game(ps);
         for ev in events {
             match ev {
                 RawEvent::Down(Btn::Lid | Btn::Power) | RawEvent::Up(Btn::Lid | Btn::Power) => {}
@@ -342,7 +353,18 @@ impl Session {
             if let Some(emu) = &self.emu {
                 let options = match p {
                     Some(p) => crate::core::gb_palette_options(self.app.core(), p),
-                    None => crate::core::gb_palette_off_options(self.app.core()),
+                    None => crate::core::gb_palette_off_options(self.app.core())
+                        .into_iter()
+                        .chain(
+                            crate::core::gbc_colour_options(
+                                self.app.core(),
+                                self.app.playing_platform(),
+                                self.app.gbc_colour(),
+                            )
+                            .into_iter()
+                            .map(|(k, v)| (k, v.to_string())),
+                        )
+                        .collect(),
                 };
                 for (key, value) in options {
                     emu.set_option(key, &value);
@@ -381,10 +403,23 @@ impl Session {
                 recoloured = true;
             }
         }
+        if let (Some(index), Some(emu)) = (self.app.take_disc(), &self.emu) {
+            emu.set_disc(index);
+        }
         if self.app.take_tv_changed() {
             if let Some(emu) = &self.emu {
                 let look = self.app.tv_look(self.app.playing_platform());
                 for (key, value) in crate::core::tv_options(self.app.core(), look) {
+                    emu.set_option(key, value);
+                    recoloured = true;
+                }
+            }
+        }
+        if let Some(level) = self.app.take_gbc_colour() {
+            if let Some(emu) = &self.emu {
+                for (key, value) in
+                    crate::core::gbc_colour_options(self.app.core(), self.app.playing_platform(), level)
+                {
                     emu.set_option(key, value);
                     recoloured = true;
                 }
@@ -527,7 +562,7 @@ impl Session {
     }
 
     fn held(&self) -> bool {
-        self.app.game_menu_open() || self.app.in_game_menu().is_some() || self.app.shutting_down()
+        self.app.game_menu_open() || self.app.in_game_menu().is_some() || self.app.booklet_leaving() || self.app.shutting_down()
     }
 
     fn dozing(&self) -> bool {
@@ -542,7 +577,6 @@ impl Session {
         self.sink.ring().set_dozing(self.dozing());
         if let Some(emu) = &self.emu {
             emu.set_fast_quarters(u32::from(self.app.ff_speed()));
-            emu.set_ff_sound(self.app.ff_sound());
             emu.set_speed(
                 if self.inserting()
                     || self.ejecting()
@@ -561,7 +595,7 @@ impl Session {
             emu.set_turbo(self.app.turbo());
             // Only an SNES game's own pad has X and Y: a Game Boy game in the Super Game Boy
             // keeps them as turbo A and B.
-            emu.set_native_xy(self.app.core() == slot_store::Core::Snes9x);
+            emu.set_native_xy(matches!(self.app.core(), slot_store::Core::Snes9x | slot_store::Core::PcsxRearmed));
             emu.set_rewind_recording(self.app.records_rewind());
         }
     }
@@ -678,6 +712,11 @@ impl Session {
         let root = self.root.clone();
         let ghosting =
             crate::core::lcd_ghosting_option(core, platform, self.app.lcd_ghosting_for(platform));
+        let gbc_colour = if palette.is_none() || platform == slot_store::Platform::Gbc {
+            crate::core::gbc_colour_options(core, platform, self.app.gbc_colour())
+        } else {
+            Vec::new()
+        };
         // The Super Game Boy's picture takes the SNES's look.
         let tv = crate::core::tv_options(core, self.app.tv_look(self.app.playing_platform()));
         let sgb_setup = sgb.then(|| {
@@ -693,6 +732,9 @@ impl Session {
                 false, palette, player,
             );
             if let Some((key, value)) = ghosting {
+                opened.core.set_option(key, value);
+            }
+            for (key, value) in gbc_colour {
                 opened.core.set_option(key, value);
             }
             for (key, value) in tv {
@@ -743,6 +785,7 @@ impl Session {
             Platform::Gba => Console::GameBoyAdvance,
             Platform::Nes => Console::Nes,
             Platform::Snes => Console::Snes,
+            Platform::Psx => Console::PlayStation,
         };
         let (user, token) = crate::ra::read_login(&self.root)?;
         Some(crate::ra::Setup { console, user, token, root: self.root.clone() })

@@ -150,16 +150,6 @@ fn the_rest_of_a_clip_is_mixed_into_the_game_it_lands_over() {
 }
 
 #[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn a_clip_plays_with_no_core_running() {
-    let d = tmp_root_with_carts(&["Emerald"]);
-    let mut s = Session::boot(d.path().to_path_buf());
-    assert!(!s.has_core());
-    s.play_sfx(Sfx::Insert);
-    assert!(s.audio_queued() > 0, "the clip went nowhere");
-}
-
-#[test]
 fn each_movement_makes_one_sound() {
     for (action, want) in [
         (slot_input::Action::Insert, Sfx::Insert),
@@ -246,22 +236,6 @@ fn sfx_peak(setup: impl Fn(&mut Session)) -> u16 {
     let mut out = vec![0i16; ring.queued_frames() * 2];
     ring.fill(&mut out);
     out.iter().map(|v| v.unsigned_abs()).max().unwrap_or(0)
-}
-
-#[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn a_cart_sound_is_played_at_the_volume_that_is_set() {
-    let loud = sfx_peak(|_| {});
-    let quiet = sfx_peak(|s| {
-        for _ in 0..8 {
-            s.app_mut().apply(slot_input::Action::VolumeDown);
-        }
-    });
-    assert!(loud > 0, "the clip was silent at the volume it booted with");
-    assert!(
-        quiet * 2 < loud,
-        "turning the volume down did not quieten the cart: {quiet} against {loud}"
-    );
 }
 
 #[test]

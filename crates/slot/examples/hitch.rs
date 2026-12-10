@@ -169,7 +169,7 @@ fn main() {
         let t0 = std::time::Instant::now();
         frontend.advance_at(input, now, (1.0 / FPS) as f32);
         let t1 = t0.elapsed();
-        frontend.step_emulator(present, Duration::from_secs(1));
+        frontend.step_emulator(present, Duration::from_secs(1), false);
         let t2 = t0.elapsed();
         frontend.compose(&mut compositor);
         let t3 = t0.elapsed();

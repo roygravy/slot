@@ -13,15 +13,17 @@ pub enum Core {
     Gambatte,
     Fceumm,
     Snes9x,
+    PcsxRearmed,
 }
 
 impl Core {
-    pub const ALL: [Core; 5] = [
+    pub const ALL: [Core; 6] = [
         Core::Mgba,
         Core::Gpsp,
         Core::Gambatte,
         Core::Fceumm,
         Core::Snes9x,
+        Core::PcsxRearmed,
     ];
 
     pub fn as_str(&self) -> &'static str {
@@ -31,6 +33,7 @@ impl Core {
             Core::Gambatte => "gambatte",
             Core::Fceumm => "fceumm",
             Core::Snes9x => "snes9x",
+            Core::PcsxRearmed => "pcsx_rearmed",
         }
     }
 
@@ -45,6 +48,7 @@ impl Core {
             Core::Gambatte => "Gambatte",
             Core::Fceumm => "FCEUmm",
             Core::Snes9x => "Snes9x",
+            Core::PcsxRearmed => "PCSX ReARMed",
         }
     }
 
@@ -55,6 +59,7 @@ impl Core {
             "gambatte" => Some(Core::Gambatte),
             "fceumm" => Some(Core::Fceumm),
             "snes9x" => Some(Core::Snes9x),
+            "pcsx_rearmed" => Some(Core::PcsxRearmed),
             _ => None,
         }
     }
@@ -66,6 +71,7 @@ impl Core {
             Core::Gambatte => matches!(platform, Platform::Gb | Platform::Gbc),
             Core::Fceumm => platform == Platform::Nes,
             Core::Snes9x => platform == Platform::Snes,
+            Core::PcsxRearmed => platform == Platform::Psx,
         }
     }
 
@@ -75,6 +81,7 @@ impl Core {
             Platform::Gb | Platform::Gbc => Core::Gambatte,
             Platform::Nes => Core::Fceumm,
             Platform::Snes => Core::Snes9x,
+            Platform::Psx => Core::PcsxRearmed,
         }
     }
 }
@@ -94,7 +101,7 @@ pub fn core_for(root: &Path, stem: &str) -> Core {
 }
 
 pub fn core_for_platform(root: &Path, stem: &str, platform: Platform) -> Core {
-    if matches!(platform, Platform::Gb | Platform::Gbc | Platform::Nes | Platform::Snes) {
+    if matches!(platform, Platform::Gb | Platform::Gbc | Platform::Nes | Platform::Snes | Platform::Psx) {
         return Core::default_for(platform);
     }
     crate::ini::value(root, SELECTED_CORE_FILE, stem)

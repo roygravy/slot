@@ -304,17 +304,6 @@ fn the_platform_on_the_card_decides_which_tetris_comes_back() {
 }
 
 #[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn a_card_that_never_said_resumes_the_gba_cart() {
-    let d = two_tetrises();
-    let a = resumed(&d, None);
-    assert_eq!(
-        a.seated_cart().expect("nothing seated").platform,
-        Platform::Gba
-    );
-}
-
-#[test]
 fn a_named_shelf_that_no_longer_has_the_cart_is_an_empty_slot() {
     let d = two_tetrises();
     let a = resumed(&d, Some(Platform::Gbc));
@@ -322,37 +311,6 @@ fn a_named_shelf_that_no_longer_has_the_cart_is_an_empty_slot() {
         matches!(a.phase(), Phase::Shelf),
         "a Colour Tetris that is not on the card seated something: {:?}",
         a.phase()
-    );
-}
-
-#[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn seating_a_cart_records_the_shelf_it_came_off() {
-    let d = two_tetrises();
-    let mut a = boot(d.path());
-    a.apply(Action::GbaDown(Btn::R1));
-    assert_eq!(
-        a.selected_stem(),
-        Some("Tetris"),
-        "the shoulder did not ring to the Game Boy shelf"
-    );
-    a.apply(Action::Insert);
-    a.on_core_ready();
-    for _ in 0..120 {
-        a.update(1.0 / 60.0);
-    }
-    assert!(matches!(a.phase(), Phase::Playing { .. }));
-    let s = read_slot_state(d.path());
-    assert_eq!(
-        (s.cart.as_deref(), s.cart_platform),
-        (Some("Tetris"), Some(Platform::Gb)),
-        "the card does not say which Tetris is in the slot"
-    );
-
-    let again = App::boot(d.path());
-    assert_eq!(
-        again.seated_cart().expect("nothing seated").platform,
-        Platform::Gb
     );
 }
 

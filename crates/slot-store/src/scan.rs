@@ -44,7 +44,7 @@ impl Cart {
                 }
             }
             // An iNES file names nothing; the file name is the title.
-            Platform::Nes => {}
+            Platform::Nes | Platform::Psx => {}
             Platform::Gb | Platform::Gbc => {
                 if let Some(title) = crate::gb::title(&self.rom) {
                     self.title = title;
@@ -73,6 +73,55 @@ impl From<std::io::Error> for StoreError {
     fn from(e: std::io::Error) -> Self {
         StoreError::Io(e)
     }
+}
+
+/// The number in a trailing "(Disc 2)" of a PlayStation file name.
+pub fn disc_number(stem: &str) -> Option<u32> {
+    let open = stem.to_ascii_lowercase().rfind("(disc ")?;
+    let rest = &stem[open + 6..];
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    if !rest[digits.len()..].starts_with(')') {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+/// The sibling discs of a multi-disc game, in order: every file of the same kind in the folder
+/// whose name differs from the given disc's only in its disc number.
+pub fn sibling_discs(rom: &Path) -> Vec<PathBuf> {
+    let (Some(dir), Some(stem), Some(ext)) = (
+        rom.parent(),
+        rom.file_stem().and_then(|s| s.to_str()),
+        rom.extension().and_then(|s| s.to_str()),
+    ) else {
+        return vec![rom.to_path_buf()];
+    };
+    let Some(open) = stem.to_ascii_lowercase().rfind("(disc ") else {
+        return vec![rom.to_path_buf()];
+    };
+    let head = &stem[..open + 6];
+    let mut found: Vec<(u32, PathBuf)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+        })
+        .filter_map(|p| {
+            let st = p.file_stem()?.to_str()?;
+            let n = disc_number(st)?;
+            let same = st.len() >= head.len() && st[..head.len()].eq_ignore_ascii_case(head);
+            same.then_some((n, p))
+        })
+        .collect();
+    found.sort();
+    if found.is_empty() {
+        return vec![rom.to_path_buf()];
+    }
+    found.into_iter().map(|(_, p)| p).collect()
 }
 
 pub fn scan(root: &Path) -> Result<Vec<Cart>, StoreError> {
@@ -106,6 +155,10 @@ pub fn scan(root: &Path) -> Result<Vec<Cart>, StoreError> {
             let Some(stem) = rom.file_stem().and_then(|s| s.to_str()) else {
                 continue;
             };
+            // A multi-disc game is one cd on the shelf: Disc 1 stands for it.
+            if platform == Platform::Psx && disc_number(stem).is_some_and(|n| n > 1) {
+                continue;
+            }
             let label = labels
                 .get(&format!("{stem}.png").to_lowercase())
                 .map(|name| labels_dir.join(name));

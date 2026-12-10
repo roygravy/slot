@@ -89,6 +89,7 @@ pub fn platforms(platform: Platform) -> &'static [&'static str] {
         Platform::Gbc => &["Nintendo Game Boy Color", "Nintendo Game Boy"],
         Platform::Nes => &["Nintendo Entertainment System"],
         Platform::Snes => &["Super Nintendo Entertainment System"],
+        Platform::Psx => &["Sony Playstation"],
     }
 }
 
@@ -328,6 +329,7 @@ const EUROPE: &[&str] = &[
 
 pub const PHOTO: &str = "Cart - Front";
 pub const RENDER: &str = "Fanart - Cart - Front";
+pub const DISC: &str = "Disc";
 
 /// Cart fronts, best first and at most three: a fanart render of the cart from its own region,
 /// a photo of it, then the same from the other regions, Europe, America, the rest, Japan last. A render is a scan of the real label
@@ -351,7 +353,7 @@ fn rank_all<T: Clone>(
         .iter()
         .filter_map(|(kind, region, image)| {
             let render = match *kind {
-                PHOTO => false,
+                PHOTO | DISC => false,
                 RENDER => true,
                 _ => return None,
             };
@@ -406,8 +408,15 @@ fn fronts(page: &str, cart: &Cart) -> Vec<(bool, String, String)> {
             .strip_prefix('(')
             .and_then(|r| r.strip_suffix(')'))
             .unwrap_or_default();
-        let kind = [RENDER, PHOTO]
-            .into_iter()
+        // A PlayStation game's label is its disc's print (LaunchBox's "Disc" pictures).
+        let kinds: &[&'static str] = if cart.platform == Platform::Psx { &[DISC] } else { &[RENDER, PHOTO] };
+        // A fanart disc is an artist's render, not the print.
+        if cart.platform == Platform::Psx && head.contains("Fanart") {
+            continue;
+        }
+        let kind = kinds
+            .iter()
+            .copied()
             .find(|kind| head.ends_with(&format!(" - {kind}")));
         if let Some(kind) = kind.filter(|_| url.starts_with(IMAGE)) {
             images.push((kind, region, url.to_owned()));
@@ -491,4 +500,95 @@ fn gallery(
     };
     let page = http.get(&format!("{BASE}/games/images/{id}"))?;
     Ok(String::from_utf8_lossy(&page).into_owned())
+}
+
+/// The game's booklet art (Roy 19-nov): its clear logo, the world-wide one first, then the
+/// cart's own region, Japan's last; and its box front, for the booklet's colour.
+pub(crate) fn booklet_urls(
+    http: &mut impl Transport,
+    cart: &Cart,
+) -> Result<(Option<String>, Option<String>), Error> {
+    let page = gallery(http, cart, None)?;
+    Ok(booklet_art(&page, cart))
+}
+
+/// The achievements booklet's art (Roy 26-nov): the clear logo for its cover, and a picture
+/// of the game for its pages: the background fan art, else a gameplay or title screenshot.
+pub(crate) fn achievement_urls(
+    http: &mut impl Transport,
+    cart: &Cart,
+) -> Result<(Option<String>, Option<String>), Error> {
+    let page = gallery(http, cart, None)?;
+    let (logo, _) = booklet_art(&page, cart);
+    let doc = Html::parse_document(&page);
+    let mut art: Vec<(u8, String)> = Vec::new();
+    for link in doc.select(&selector("a[data-title][href]")) {
+        let description = link.value().attr("data-title").unwrap_or_default();
+        let url = link.value().attr("href").unwrap_or_default();
+        if !url.starts_with(IMAGE) {
+            continue;
+        }
+        let rank = if description.contains(" - Fanart - Background") {
+            0
+        } else if description.contains(" - Screenshot - Gameplay") {
+            1
+        } else if description.contains(" - Screenshot - Game Title") {
+            2
+        } else {
+            continue;
+        };
+        art.push((rank, url.to_owned()));
+    }
+    art.sort_by_key(|(rank, _)| *rank);
+    Ok((logo, art.into_iter().next().map(|(_, url)| url)))
+}
+
+pub(crate) fn booklet_art(page: &str, cart: &Cart) -> (Option<String>, Option<String>) {
+    let doc = Html::parse_document(page);
+    let own = regions(&cart.stem, &cart.code);
+    let mut logos = Vec::new();
+    let mut boxes = Vec::new();
+    for link in doc.select(&selector("a[data-title][href]")) {
+        let description = link.value().attr("data-title").unwrap_or_default();
+        let url = link.value().attr("href").unwrap_or_default();
+        if !url.starts_with(IMAGE) {
+            continue;
+        }
+        let Some((head, tail)) = description.rsplit_once(" Image") else {
+            continue;
+        };
+        let region = tail
+            .trim()
+            .strip_prefix('(')
+            .and_then(|r| r.strip_suffix(')'))
+            .unwrap_or_default();
+        let rank = match region {
+            "World" | "" => 0,
+            r if own.contains(&r) => 1,
+            "North America" | "United States" | "Europe" => 2,
+            "Japan" => 4,
+            _ => 3,
+        };
+        if head.ends_with(" - Box - Front") {
+            boxes.push((rank, url.to_owned()));
+        } else if head.ends_with(" - Clear Logo") {
+            logos.push((rank, url.to_owned()));
+        }
+    }
+    logos.sort_by_key(|(rank, _)| *rank);
+    boxes.sort_by_key(|(rank, _)| *rank);
+    (logos.into_iter().next().map(|(_, url)| url), boxes.into_iter().next().map(|(_, url)| url))
+}
+
+/// The cart fronts with the wide PAL / Super Famicom sticker first (Roy 19-nov: it scales
+/// better across a booklet): Europe's and its countries', then Japan's, then the rest.
+pub(crate) fn pal_fronts(http: &mut impl Transport, cart: &Cart) -> Result<Vec<String>, Error> {
+    let mut fronts = all_fronts(http, cart)?;
+    fronts.sort_by_key(|(_, region, _)| match region.as_str() {
+        "Europe" => 0,
+        r if EUROPE.contains(&r) => 1,
+        "Japan" => 2,
+        _ => 3,
+    });
+    Ok(fronts.into_iter().map(|(_, _, url)| url).collect())
 }

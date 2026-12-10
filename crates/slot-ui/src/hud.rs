@@ -1,7 +1,7 @@
 use slot_gfx::{Canvas, Draw, TexId, OUT_H};
 use slot_store::{BLUE_LIGHT_MAX, BRIGHTNESS_MAX, DIM_MAX, VOLUME_MAX};
 
-use crate::icon::icon_box;
+use crate::icon::{icon_box, SUN_STEPS};
 use crate::toast::toast_rect;
 use crate::{Badge, Icon, Toast};
 
@@ -156,6 +156,8 @@ pub struct Hud {
     alarm: Option<Millis>,
     icons: Vec<TexId>,
     toasts: Vec<TexId>,
+    /// Each toast face's size, for the strip.
+    toast_sizes: Vec<(u32, u32)>,
     link: LinkBadge,
     link_faces: Vec<TexId>,
 }
@@ -171,6 +173,10 @@ impl Hud {
 
     pub fn set_toasts(&mut self, toasts: Vec<TexId>) {
         self.toasts = toasts;
+    }
+
+    pub fn set_toast_sizes(&mut self, sizes: Vec<(u32, u32)>) {
+        self.toast_sizes = sizes;
     }
 
     pub fn toast_tex(&self, toast: Toast) -> Option<TexId> {
@@ -263,8 +269,35 @@ impl Hud {
     }
 
     pub fn draw(&self, canvas: Canvas, now: Millis, out: &mut Vec<Draw>) {
-        let alpha = self.alpha(now);
-        let toast = self.toast_alpha(now);
+        self.draw_with(canvas, now, out, true);
+    }
+
+    /// Like `draw`, with `toasts` false the toast bar is left out (the console paints it itself).
+    pub fn draw_with(&self, canvas: Canvas, now: Millis, out: &mut Vec<Draw>, toasts: bool) {
+        self.draw_inner(canvas, now, out, toasts, false);
+    }
+
+    /// Over the game's own picture: the rewind bar and the fast-forward badge are the console's
+    /// marks (Roy 8-dec), so they are left out here.
+    pub fn draw_over_game(&self, canvas: Canvas, now: Millis, out: &mut Vec<Draw>, toasts: bool) {
+        self.draw_inner(canvas, now, out, toasts, true);
+    }
+
+    /// How far the rewind has gone (0..=100) while the button is held.
+    pub fn rewind_fill(&self) -> Option<u8> {
+        (self.kind == HudKind::Rewind && self.held && self.shown_at.is_some()).then_some(self.value.min(100))
+    }
+
+    pub fn ff(&self) -> FfState {
+        self.ff
+    }
+
+    fn draw_inner(&self, canvas: Canvas, now: Millis, out: &mut Vec<Draw>, toasts: bool, console: bool) {
+        let alpha = match console && self.kind == HudKind::Rewind {
+            true => 0.0,
+            false => self.alpha(now),
+        };
+        let toast = if toasts { self.toast_alpha(now) } else { 0.0 };
         if alpha > 0.0 || toast > 0.0 {
             // The power-off countdown runs along the bottom, clear of the banners on top.
             let top = match toast > 0.0 || self.kind != HudKind::Power {
@@ -276,8 +309,7 @@ impl Hud {
                 y: top,
                 w: canvas.w,
                 h: PLATE_H,
-                // A toast's bar is solid black: nothing under it (studio tabs, a menu's
-                // heading) shows through its words (Roy 2026-11-12, ui8).
+                // A toast's bar is solid black: nothing under it shows through its words.
                 colour: match toast > 0.0 {
                     true => faded([0.0, 0.0, 0.0, 1.0], toast),
                     false => faded(PLATE, alpha),
@@ -293,7 +325,7 @@ impl Hud {
             .link
             .face_index()
             .and_then(|i| self.link_faces.get(i).copied());
-        let ff = ff_badge(self.ff).and_then(|i| self.icons.get(i.index()).copied());
+        let ff = ff_badge(self.ff).and_then(|i| self.icons.get(i.index()).copied()).filter(|_| !console);
         if let Some(tex) = link.or(ff) {
             self.place_badge(canvas, tex, out);
         }
@@ -372,21 +404,28 @@ impl Hud {
         else {
             return;
         };
-        let Some((said, _)) = self.said else {
+        let Some((said, shown)) = self.said else {
             return;
         };
         let (x, y, w, h) = toast_rect(canvas, said);
-        out.push(Draw::Tex {
-            x,
-            y,
-            w,
-            h,
-            tex,
-            alpha,
-        });
+        let _ = shown;
+        out.push(Draw::Tex { x, y, w, h, tex, alpha });
     }
 
     fn icon(&self) -> Option<TexId> {
+        // Brightness and Temperature: the rays grow with the level; the faces follow the other icons.
+        let first = match self.kind {
+            HudKind::Brightness => Some(Icon::ALL.len()),
+            HudKind::BlueLight => Some(Icon::ALL.len() + SUN_STEPS),
+            _ => None,
+        };
+        if let Some(first) = first {
+            let top = usize::from(self.kind.max()).max(1);
+            let k = (usize::from(self.value) * (SUN_STEPS - 1) + top / 2) / top;
+            if let Some(tex) = self.icons.get(first + k) {
+                return Some(*tex);
+            }
+        }
         self.icons.get(self.glyph().index()).copied()
     }
 

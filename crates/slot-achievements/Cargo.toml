@@ -8,7 +8,12 @@ description = "RetroAchievements client for slot: rcheevos behind a small C shim
 
 [dependencies]
 libc.workspace = true
+flate2 = { workspace = true }
+chd = "0.4"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [build-dependencies]
 cc = "1"
+
+[dev-dependencies]
+chd = { version = "0.4", features = ["encode"] }

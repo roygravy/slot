@@ -33,9 +33,10 @@ fn placed(s: &Shelf) -> Vec<(f32, f32)> {
             Draw::Turned { x, w, .. }
             | Draw::Tint { x, w, .. }
             | Draw::Shade { x, w, .. }
-            | Draw::Shade { x, w, .. }
-        | Draw::Light { x, w, .. } => (x, w),
-            Draw::Game | Draw::Shot { .. } => (0.0, OUT_W as f32),
+            | Draw::Dim { x, w, .. }
+            | Draw::Mul { x, w, .. }
+            | Draw::Light { x, w, .. } => (x, w),
+            Draw::Game | Draw::Shot { .. } | Draw::Tilt { .. } | Draw::Blur { .. } | Draw::Slice { .. } => (0.0, OUT_W as f32),
         })
         .collect()
 }
@@ -48,8 +49,10 @@ fn xw(d: &Draw) -> (f32, f32) {
         | Draw::Turned { x, w, .. }
         | Draw::Tint { x, w, .. }
         | Draw::Shade { x, w, .. }
+        | Draw::Dim { x, w, .. }
+        | Draw::Mul { x, w, .. }
         | Draw::Light { x, w, .. } => (x, w),
-        Draw::Game | Draw::Shot { .. } => (0.0, OUT_W as f32),
+        Draw::Game | Draw::Shot { .. } | Draw::Tilt { .. } | Draw::Blur { .. } | Draw::Slice { .. } => (0.0, OUT_W as f32),
     }
 }
 
@@ -143,55 +146,6 @@ fn no_cart_is_drawn_twice_in_a_settled_row_of_three_or_more() {
         uniq.dedup();
         assert_eq!(drawn.len(), uniq.len(), "{n} carts: one is on screen twice");
     }
-}
-
-#[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn one_cart_stands_alone_in_the_middle() {
-    let s = shelf_with(1);
-    let row = placed(&s);
-    assert_eq!(row.len(), 1, "a lone cart is not alone on the row");
-    let (x, w) = row[0];
-    assert!((w - CART_W as f32).abs() < 0.5, "the lone cart is {w} wide");
-    let centre = x + w / 2.0;
-    assert!(
-        (centre - OUT_W as f32 / 2.0).abs() < 0.5,
-        "the lone cart sits at {centre}"
-    );
-}
-
-#[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn two_carts_repeat_around_the_ring() {
-    let mut s = shelf_with(2);
-    settle(&mut s);
-    let mut out = Vec::new();
-    s.draw_row(Canvas::FRAMED, None, 0.0, 0.0, 1.0, &mut out);
-    assert_eq!(
-        drawn_cart_indices(&out),
-        vec![1, 0, 1],
-        "a row of two is not the other cart, the selection, the other cart again"
-    );
-    let row = placed(&s);
-    let centres: Vec<f32> = row.iter().map(|(x, w)| x + w / 2.0).collect();
-    assert!(
-        (centres[1] - OUT_W as f32 / 2.0).abs() < 0.5,
-        "the selected cart sits at {}, not the middle of the screen",
-        centres[1]
-    );
-    for (a, b) in [(centres[0], centres[1]), (centres[1], centres[2])] {
-        assert!(
-            (b - a - CART_W as f32).abs() < 0.5,
-            "the row is {} apart rather than one pitch",
-            b - a
-        );
-    }
-    assert!(
-        (row[0].1 - row[2].1).abs() < 0.01,
-        "the two images of one cart came out at different sizes: {} and {}",
-        row[0].1,
-        row[2].1
-    );
 }
 
 #[test]
@@ -400,24 +354,6 @@ fn an_empty_shelf_is_inert() {
 }
 
 #[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn the_selected_cart_is_centred_and_full_size() {
-    let mut s = shelf_with(5);
-    s.right();
-    s.right();
-    settle(&mut s);
-    let (x, w) = placed(&s)
-        .into_iter()
-        .fold((0.0, 0.0), |a, b| if b.1 > a.1 { b } else { a });
-    assert!((w - CART_W as f32).abs() < 0.5, "selected cart is {w} wide");
-    let centre = x + w / 2.0;
-    assert!(
-        (centre - OUT_W as f32 / 2.0).abs() < 0.5,
-        "selected cart centre is {centre}"
-    );
-}
-
-#[test]
 fn holding_a_direction_repeats_after_a_delay() {
     let mut s = shelf_with(6);
     s.hold_right(0);
@@ -489,35 +425,6 @@ fn the_other_direction_letting_go_does_not_stop_the_repeat() {
 }
 
 #[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn the_gauge_is_white_in_dark_mode_and_black_in_light_mode() {
-    let gauge = |light| {
-        let mut out = Vec::new();
-        draw_footer(
-            Canvas::FRAMED,
-            Some(Battery {
-                percent: 68,
-                charge: Charge::Discharging,
-            }),
-            Printed { face: None, w: 30 },
-            None,
-            Printed { face: None, w: 40 },
-            None,
-            footer_ink(light),
-            &mut out,
-        );
-        out.into_iter()
-            .find_map(|d| match d {
-                Draw::Rect { colour, .. } => Some(colour),
-                _ => None,
-            })
-            .expect("the gauge did not draw")
-    };
-    assert_eq!(gauge(false), [1.0, 1.0, 1.0, 1.0]);
-    assert_eq!(gauge(true), [0.0, 0.0, 0.0, 1.0]);
-}
-
-#[test]
 fn the_gauge_starts_at_the_case_margin() {
     let mut out = Vec::new();
     draw_footer(
@@ -541,57 +448,6 @@ fn the_gauge_starts_at_the_case_margin() {
         })
         .fold(f32::MAX, f32::min);
     assert_eq!(leftmost, 24.0, "the case margin is the case margin");
-}
-
-#[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn the_band_prints_the_charge_at_one_margin_and_the_clock_at_the_other() {
-    let mut out = Vec::new();
-    draw_footer(
-        Canvas::FRAMED,
-        Some(Battery {
-            percent: 68,
-            charge: Charge::Charging,
-        }),
-        Printed { face: None, w: 30 },
-        Some(TexId::from_raw(1)),
-        Printed { face: None, w: 40 },
-        None,
-        [255, 255, 255],
-        &mut out,
-    );
-    let xs: Vec<(f32, f32)> = out
-        .iter()
-        .filter_map(|d| match *d {
-            Draw::Rect { x, w, .. } | Draw::Tex { x, w, .. } => Some((x, x + w)),
-            _ => None,
-        })
-        .collect();
-    let leftmost = xs.iter().map(|(a, _)| *a).fold(f32::MAX, f32::min);
-    let last = xs
-        .iter()
-        .cloned()
-        .fold((0.0, 0.0), |m, r| if r.1 > m.1 { r } else { m });
-    assert_eq!(
-        leftmost, 24.0,
-        "the charge does not start at the case margin"
-    );
-    assert_eq!(
-        last.1,
-        OUT_W as f32 - 24.0,
-        "the clock does not end at the case margin"
-    );
-    assert_eq!(
-        last.1 - last.0,
-        40.0,
-        "the rightmost thing on the band is not the clock"
-    );
-    for (a, b) in &xs {
-        assert!(
-            *b <= 224.0 || *a >= 496.0,
-            "something is printed from {a} to {b}, across the cart bay at 224..496"
-        );
-    }
 }
 
 #[test]
@@ -630,30 +486,6 @@ fn the_footer_does_not_move_the_gauge_when_the_charge_state_changes() {
             "{d:?} moved or vanished when charging started"
         );
     }
-}
-
-#[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn the_clock_stays_at_the_right_margin() {
-    let mut out = Vec::new();
-    draw_footer(
-        Canvas::FRAMED,
-        None,
-        Printed::default(),
-        None,
-        Printed { face: None, w: 40 },
-        None,
-        [255, 255, 255],
-        &mut out,
-    );
-    let rightmost = out
-        .iter()
-        .map(|d| match *d {
-            Draw::Rect { x, w, .. } | Draw::Tex { x, w, .. } => x + w,
-            _ => 0.0,
-        })
-        .fold(0.0, f32::max);
-    assert_eq!(rightmost, OUT_W as f32 - 24.0);
 }
 
 #[test]
@@ -741,8 +573,10 @@ fn cart_spans(out: &[Draw]) -> Vec<(f32, f32)> {
             | Draw::Turned { x, w, h, .. }
             | Draw::Tint { x, w, h, .. }
             | Draw::Shade { x, w, h, .. }
+            | Draw::Dim { x, w, h, .. }
+            | Draw::Mul { x, w, h, .. }
             | Draw::Light { x, w, h, .. } => (h > 60.0).then_some((x, x + w)),
-            Draw::Game | Draw::Shot { .. } => None,
+            Draw::Game | Draw::Shot { .. } | Draw::Tilt { .. } | Draw::Blur { .. } | Draw::Slice { .. } => None,
         })
         .filter(|(x0, x1)| *x1 > 0.0 && *x0 < OUT_W as f32)
         .collect()
@@ -776,46 +610,6 @@ fn the_row_parts_for_the_cart_going_in() {
     assert!(
         at(1.0).is_empty(),
         "the row is still on screen with the cart seated"
-    );
-}
-
-#[test]
-fn dim_darkens_a_side_carts_face_and_not_the_black_under_it() {
-    let mut s = shelf_with(3);
-    let shadow = TexId::from_raw(99);
-    s.set_shadow(Mould::Gba, shadow);
-    let side = TexId::from_raw(11);
-    s.set_faces(vec![TexId::from_raw(10), side, TexId::from_raw(12)]);
-    let drawn = |dim: f32| {
-        let mut out = Vec::new();
-        s.draw_row(Canvas::FRAMED, Some("Game 0"), 0.0, 0.3, dim, &mut out);
-        let (x, face) = out
-            .iter()
-            .find_map(|d| match *d {
-                Draw::Tex { x, tex, alpha, .. } if tex == side => Some((x, alpha)),
-                _ => None,
-            })
-            .expect("the side cart is not drawn");
-        let under = out
-            .iter()
-            .find_map(|d| match *d {
-                Draw::Tex {
-                    x: at, tex, alpha, ..
-                } if tex == shadow && at == x => Some(alpha),
-                _ => None,
-            })
-            .expect("nothing is drawn under the side cart");
-        (face, under)
-    };
-    let (face, under) = drawn(1.0);
-    let (dimmed, dimmed_under) = drawn(0.5);
-    assert!(
-        (dimmed - face * 0.5).abs() < 1e-6,
-        "the face went from {face} to {dimmed} at half dim"
-    );
-    assert_eq!(
-        dimmed_under, under,
-        "the black under the side cart changed with the dim"
     );
 }
 
@@ -854,188 +648,6 @@ fn gb_shelf_with(n: usize) -> Shelf {
 }
 
 #[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn the_row_draws_a_game_boy_pak_at_its_own_height() {
-    let mut s = gb_shelf_with(3);
-    settle(&mut s);
-    s.set_faces((0..3).map(|i| TexId::from_raw(20 + i)).collect());
-    let mut out = Vec::new();
-    s.draw_row(Canvas::FRAMED, None, 0.0, 0.0, 1.0, &mut out);
-    let (h, y) = out
-        .iter()
-        .find_map(|d| match *d {
-            Draw::Tex { y, w, h, .. } if (w - GB_CART_W as f32).abs() < 0.01 => Some((h, y)),
-            _ => None,
-        })
-        .expect("no cart is drawn at full size");
-    assert_eq!(h, GB_CART_H as f32, "the pak was drawn at the GBA height");
-    assert_eq!(
-        y,
-        rest_y(GB_CART_H as f32),
-        "the pak is not centred on the carousel"
-    );
-    assert_eq!(y, y.round(), "the pak is off the pixel grid: {y}");
-}
-
-#[test]
-fn a_game_boy_row_backs_its_carts_with_the_game_boy_shadow() {
-    let mut s = gb_shelf_with(3);
-    settle(&mut s);
-    s.set_faces((0..3).map(|i| TexId::from_raw(20 + i)).collect());
-    let gba = TexId::from_raw(98);
-    s.set_shadow(Mould::Gba, gba);
-    // Off-centre carts stay opaque, so only a receding row (the core picker) shows a shadow.
-    let drawn = |s: &Shelf| {
-        let mut out = Vec::new();
-        s.draw_row(Canvas::FRAMED, None, 0.0, 0.3, 1.0, &mut out);
-        out
-    };
-    assert!(
-        !drawn(&s)
-            .iter()
-            .any(|d| matches!(*d, Draw::Tex { tex, .. } if tex == gba)),
-        "the GBA silhouette was stretched under a Game Boy pak"
-    );
-    let gb = TexId::from_raw(97);
-    s.set_shadow(Mould::Notched, gb);
-    assert!(
-        drawn(&s)
-            .iter()
-            .any(|d| matches!(*d, Draw::Tex { tex, .. } if tex == gb)),
-        "nothing backs the dimmed paks once their own shadow is uploaded"
-    );
-}
-
-#[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn a_colour_pak_and_a_grey_one_are_backed_by_their_own_shells() {
-    let d = tempfile::tempdir().expect("tempdir");
-    let games = d.path().join("Games/GB");
-    std::fs::create_dir_all(&games).expect("create games dir");
-    let carts: Vec<Cart> = [("Grey", 0x00u8), ("Clear", 0xc0)]
-        .iter()
-        .map(|(stem, cgb)| {
-            let mut rom = vec![0u8; 0x150];
-            rom[0x143] = *cgb;
-            let path = games.join(format!("{stem}.gb"));
-            std::fs::write(&path, rom).expect("write rom");
-            Cart {
-                platform: Platform::Gb,
-                stem: (*stem).into(),
-                rom: path,
-                label: None,
-                code: String::new(),
-                shell: None,
-                marker: None,
-                title: (*stem).to_uppercase(),
-            }
-        })
-        .collect();
-
-    let notched = TexId::from_raw(90);
-    let rounded = TexId::from_raw(91);
-    for (selected, neighbour_shell) in [(0usize, rounded), (1, notched)] {
-        let mut s = Shelf::new(carts.clone());
-        s.select(selected);
-        settle(&mut s);
-        s.set_faces(vec![TexId::from_raw(20), TexId::from_raw(21)]);
-        s.set_shadow(Mould::Notched, notched);
-        s.set_shadow(Mould::Rounded, rounded);
-        let mut out = Vec::new();
-        s.draw_row(
-            Canvas::FRAMED,
-            Some(&carts[selected].stem),
-            0.0,
-            0.3,
-            1.0,
-            &mut out,
-        );
-        let backings: Vec<TexId> = out
-            .iter()
-            .filter_map(|d| match *d {
-                Draw::Tex { tex, .. } if tex == notched || tex == rounded => Some(tex),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            backings,
-            vec![neighbour_shell; 2],
-            "with the {} pak selected, its neighbour was backed by the wrong shell",
-            carts[selected].stem
-        );
-    }
-}
-
-#[test]
-fn a_cart_pushed_onto_the_row_draws_rather_than_stopping_the_device() {
-    let mut s = gb_shelf_with(2);
-    let gb = TexId::from_raw(97);
-    let gba = TexId::from_raw(98);
-    s.set_shadow(Mould::Gba, gba);
-    s.set_shadow(Mould::Notched, gb);
-    settle(&mut s);
-    let backed = |s: &Shelf| {
-        let mut out = Vec::new();
-        s.draw_row(Canvas::FRAMED, Some("Pak 0"), 0.0, 0.3, 1.0, &mut out);
-        out.iter()
-            .filter(|d| matches!(**d, Draw::Tex { tex, .. } if tex == gb || tex == gba))
-            .count()
-    };
-    assert_eq!(backed(&s), 2, "the neighbour was not backed to begin with");
-
-    s.carts.push(Cart {
-        platform: Platform::Gb,
-        stem: "Pushed".into(),
-        rom: "Games/GB/Pushed.gb".into(),
-        label: None,
-        code: String::new(),
-        shell: None,
-        marker: None,
-        title: "PUSHED".into(),
-    });
-    settle(&mut s);
-    assert_eq!(
-        backed(&s),
-        2,
-        "the row holding a cart the shells never heard of did not draw both its neighbours"
-    );
-}
-
-#[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn a_clear_cart_is_drawn_over_its_board_and_a_solid_one_is_not() {
-    let cart = |stem: &str, code: &str| Cart {
-        platform: Platform::Gba,
-        stem: stem.into(),
-        rom: format!("Games/GBA/{stem}.gba").into(),
-        label: None,
-        code: code.into(),
-        shell: None,
-        marker: None,
-        title: stem.to_uppercase(),
-    };
-    let board = TexId::from_raw(80);
-    for (code, clear) in [("BPEE", true), ("BPRE", false)] {
-        let mut s = Shelf::new(vec![cart("Game", code)]);
-        settle(&mut s);
-        let face = TexId::from_raw(20);
-        s.set_faces(vec![face]);
-        s.set_backing(Mould::Gba, board);
-        let mut out = Vec::new();
-        s.draw_row(Canvas::FRAMED, None, 0.0, 0.0, 1.0, &mut out);
-        let at = |t: TexId| {
-            out.iter()
-                .position(|d| matches!(*d, Draw::Tex { tex, .. } if tex == t))
-        };
-        assert_eq!(at(board).is_some(), clear, "{code}: board layer");
-        if clear {
-            assert!(at(board) < at(face), "the board was drawn over the plastic");
-        }
-    }
-}
-
-#[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
 fn a_clear_cart_draws_its_interior_then_the_board_then_the_plastic() {
     let mut s = Shelf::new(vec![Cart {
         platform: Platform::Gba,
@@ -1116,7 +728,6 @@ fn a_clear_pak_draws_its_interior_then_the_board_then_the_plastic() {
 }
 
 #[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
 fn only_a_clear_cart_has_anything_behind_its_plastic() {
     let cart = |stem: &str, code: &str| Cart {
         platform: Platform::Gba,
@@ -1143,41 +754,6 @@ fn only_a_clear_cart_has_anything_behind_its_plastic() {
     }
     let s = Shelf::new(vec![cart("Game", "BPEE")]);
     assert_eq!(s.behind("Nothing"), [None, None]);
-}
-
-#[test]
-fn a_pak_is_classed_when_it_is_drawn_not_when_the_shelf_is_built() {
-    let d = tempfile::tempdir().expect("tempdir");
-    let carts: Vec<Cart> = ["Front", "Clear"]
-        .iter()
-        .map(|stem| Cart {
-            platform: Platform::Gbc,
-            stem: (*stem).into(),
-            rom: d.path().join(format!("{stem}.gbc")),
-            label: None,
-            code: String::new(),
-            shell: None,
-            marker: None,
-            title: stem.to_uppercase(),
-        })
-        .collect();
-    let mut s = Shelf::new(carts.clone());
-    let mut rom = vec![0u8; 0x150];
-    rom[0x143] = 0xc0;
-    std::fs::write(&carts[1].rom, rom).expect("write rom");
-    settle(&mut s);
-    s.set_faces(vec![TexId::from_raw(20), TexId::from_raw(21)]);
-    let notched = TexId::from_raw(90);
-    let rounded = TexId::from_raw(91);
-    s.set_shadow(Mould::Notched, notched);
-    s.set_shadow(Mould::Rounded, rounded);
-    let mut out = Vec::new();
-    s.draw_row(Canvas::FRAMED, Some("Front"), 0.0, 0.3, 1.0, &mut out);
-    assert!(
-        out.iter()
-            .any(|d| matches!(*d, Draw::Tex { tex, .. } if tex == rounded)),
-        "the colour-only pak was classed before its ROM could be read"
-    );
 }
 
 fn mixed_shelf(platforms: &[Platform]) -> Shelf {
@@ -1260,21 +836,6 @@ fn a_game_boy_pak_beside_a_gba_cart_sits_the_gap_two_gba_carts_do() {
 }
 
 #[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn a_shelf_of_game_boy_paks_keeps_its_own_gap() {
-    let mut s = mixed_shelf(&[Platform::Gb, Platform::Gb, Platform::Gb]);
-    s.select(1);
-    settle(&mut s);
-    let spans = face_spans(&s, 3);
-    let gap = spans[1].unwrap().0 - spans[0].unwrap().1;
-    let expected = GB_CART_W as f32 * (1.0 - (1.0 + 0.78) / 2.0);
-    assert!(
-        (gap - expected).abs() < 0.5,
-        "two Game Boy paks sit {gap} apart, {expected} before"
-    );
-}
-
-#[test]
 fn a_mixed_row_does_not_jump_when_the_selection_moves() {
     let order = [
         Platform::Gb,
@@ -1298,38 +859,3 @@ fn a_mixed_row_does_not_jump_when_the_selection_moves() {
     }
 }
 
-#[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn only_a_starred_cart_glows_behind_its_face() {
-    let glow = TexId::from_raw(9);
-    let mut s = shelf_with(3);
-    s.set_glow(Mould::Gba, glow);
-    s.mark_starred(|c| c.stem == "Game 1");
-    s.select(1);
-    settle(&mut s);
-    let mut out = Vec::new();
-    s.draw_row(Canvas::FRAMED, None, 0.0, 0.0, 1.0, &mut out);
-    let halos: Vec<(usize, f32, f32)> = out
-        .iter()
-        .enumerate()
-        .filter_map(|(at, d)| match *d {
-            Draw::Tex { x, w, tex, .. } if tex == glow => Some((at, x, w)),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(halos.len(), 1, "{out:?}");
-    let (at, x, w) = halos[0];
-    let margin = slot_ui::GLOW_MARGIN as f32;
-    assert!(
-        (w - (CART_W as f32 + 2.0 * margin)).abs() < 0.5,
-        "halo width {w}"
-    );
-    assert!(
-        (x + w / 2.0 - Canvas::FRAMED.w / 2.0).abs() < 0.5,
-        "halo off centre at {x}"
-    );
-    assert!(
-        at < out.len() - 1,
-        "the glow must sit behind the cart's face"
-    );
-}

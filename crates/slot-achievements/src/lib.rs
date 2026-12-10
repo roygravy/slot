@@ -5,6 +5,9 @@
 //! which calls [`Client::complete`]. Nothing here ever blocks on the network.
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 
+mod chd;
+mod pbp;
+
 #[repr(C)]
 struct RawRequest {
     id: u32,
@@ -49,6 +52,8 @@ struct RawAch {
     title: [c_char; 96],
     description: [c_char; 256],
     badge: [c_char; 16],
+    progress: [c_char; 24],
+    progress_pct: f32,
 }
 
 #[repr(C)]
@@ -66,6 +71,7 @@ extern "C" {
     fn ra_login_token(ra: *mut Ra, user: *const c_char, token: *const c_char);
     fn ra_logout(ra: *mut Ra);
     fn ra_load_game(ra: *mut Ra, console: u32, rom: *const u8, len: usize);
+    fn ra_load_game_file(ra: *mut Ra, console: u32, path: *const c_char);
     fn ra_unload_game(ra: *mut Ra);
     fn ra_forget_memory(ra: *mut Ra);
     fn ra_do_frame(ra: *mut Ra);
@@ -89,6 +95,7 @@ pub enum Console {
     GameBoyAdvance = 5,
     Nes = 7,
     Snes = 3,
+    PlayStation = 12,
 }
 
 fn text(s: &[c_char]) -> String {
@@ -155,6 +162,10 @@ pub struct Achievement {
     pub title: String,
     pub description: String,
     pub badge: String,
+    /// A counter still running ("7/13"), empty if none.
+    pub progress: String,
+    /// The counter's share done, 0..100.
+    pub progress_pct: f32,
 }
 
 pub struct Client {
@@ -208,6 +219,13 @@ impl Client {
     /// Identify the game from its ROM bytes (hashed here, per console rules) and load it.
     pub fn load_game(&mut self, console: Console, rom: &[u8]) {
         unsafe { ra_load_game(self.ra, console as u32, rom.as_ptr(), rom.len()) };
+    }
+
+    /// Identify a disc game from its file (cue, bin, iso, pbp, m3u), read in place.
+    pub fn load_game_file(&mut self, console: Console, path: &std::path::Path) {
+        if let Ok(p) = CString::new(path.to_string_lossy().as_bytes()) {
+            unsafe { ra_load_game_file(self.ra, console as u32, p.as_ptr()) };
+        }
     }
 
     pub fn unload_game(&mut self) {
@@ -338,6 +356,8 @@ impl Client {
                     title: text(&raw.title),
                     description: text(&raw.description),
                     badge: text(&raw.badge),
+                    progress: text(&raw.progress),
+                    progress_pct: raw.progress_pct,
                 })
             })
             .collect()

@@ -41,6 +41,8 @@ use crate::video_mode::{self, VideoMode};
 
 pub const INSERT_S: f32 = 0.73;
 /// The GBA's lid, held up in the core picker, breathes as the shelf's middle cart does.
+/// Extra wait after the tap threshold before the power-off bar shows.
+const POWER_BAR_DELAY_MS: Millis = 300;
 const LID_SWAY: f32 = 0.016;
 const LID_SWAY_S: f32 = 3.4;
 const LID_BOB: f32 = 2.0;
@@ -61,18 +63,28 @@ pub const SEATED_AT: f32 = INSERT_S - INSERT_HOLD_S;
 
 pub const EJECT_S: f32 = SEATED_AT;
 
-const EJECT_HOLD_S: f32 = 0.35;
+const EJECT_HOLD_S: f32 = 0.25;
 /// The power switch slides on, locking the pak, just after it is seated, well before the
 /// screen comes on; it slides off again in the hold before the pak comes out.
 const POWER_LOCK_AFTER_S: f32 = 0.03;
 const POWER_LOCK_S: f32 = 0.2;
-const POWER_UNLOCK_BEFORE_S: f32 = 0.3;
+const POWER_UNLOCK_BEFORE_S: f32 = 0.2;
 
 pub const IN_GAME_MENU: Layout = Layout::Native;
 /// Room between the battery's percentage and the cheats robber in the menu corner.
 const MENU_BADGE_GAP: f32 = 4.0;
 /// How long an achievement's unlock bar stays.
 const RA_TOAST_MS: Millis = 4000;
+const RATIO_NOTE_MS: Millis = 1800;
+/// The in-game menu fading out behind the booklet coming in.
+/// The in-game menu's fade in and out.
+const MENU_FADE_MS: f32 = 140.0;
+/// Softness laid over the booklets like a print (0 sharp, 1 = 9 px): about 0.6 px; negative to the
+/// compositor = with the ink spread.
+#[allow(dead_code)]
+const BOOKLET_PRINT_SOFT: f32 = 0.07;
+const READER_MENU_HOLD_MS: f32 = 120.0;
+const READER_MENU_FADE_MS: f32 = MENU_FADE_MS;
 
 const POWER_ON_S: f32 = 0.22;
 
@@ -91,6 +103,10 @@ const BATTERY_CRITICAL: u8 = 5;
 
 const BATTERY_POLL_MS: Millis = 10_000;
 const MENU_REVEAL_MS: Millis = 180;
+/// The explain page of a screen of its own: just long enough to be drawn once, its turn then
+/// goes on while the booklet drops (ms).
+const CAL_GO_MS: u64 = 30;
+const GAME_EXPLAIN_GO_MS: u64 = CAL_GO_MS;
 /// How long the camera takes to close in on the Super Game Boy once it is in.
 const SGB_ZOOM_MS: f32 = 900.0;
 /// The Super Game Boy 2 takes the same camera time and then a fade of its cart into its band.
@@ -276,6 +292,8 @@ pub const UNPLUG_HOLD_MS: Millis = 420;
 #[derive(Debug)]
 pub enum Phase {
     SetClock {
+        /// Night Shift's From or To, when the clock sets one of those instead of the time.
+        night: Option<QuickRow>,
         picker: ClockPicker,
         seed: i64,
         from_menu: bool,
@@ -304,6 +322,14 @@ pub enum Phase {
     About,
     /// Screen Calibration: the panel's colours set by eye with the buttons.
     ScreenColors,
+    /// The booklet's page before it: what the settings do, A starts the picture. Also Game
+    /// Settings' page (`explain_row` says which).
+    ScreenColorsPage,
+    /// Game Settings from the main menu (Roy 28-nov): the console's own menu, as in a game,
+    /// over the last picture of that console; L1/R1 change console.
+    GameSettings {
+        console: Platform,
+    },
     Buttons {
         page: usize,
     },
@@ -348,16 +374,29 @@ impl Rack {
     }
 }
 
+/// The shelves the Start Shelf row can fix the console on.
+const START_SHELVES: [(&str, QuickValue); 9] = [
+    ("recents", QuickValue::StartRecents),
+    ("deck", QuickValue::StartDeck),
+    ("favorites", QuickValue::StartFavorites),
+    ("gb", QuickValue::StartGb),
+    ("gbc", QuickValue::StartGbc),
+    ("gba", QuickValue::StartGba),
+    ("nes", QuickValue::StartNes),
+    ("snes", QuickValue::StartSnes),
+    ("psx", QuickValue::StartPsx),
+];
+
 const RECENTS_AT: usize = 0;
-/// How long the Recents shelf takes to turn into a memory, and back: a shelf change's length.
-const MEMORY_FADE_S: f32 = 0.35;
-/// How much colour the Recents memory keeps: faded, not black and white (Roy 2026-11-14).
-const MEMORY_COLOUR: f32 = 0.2;
 const DECK_AT: usize = 1;
 const FAVORITES_AT: usize = 2;
 
 pub struct App {
     phase: Phase,
+    /// Calibrate Screen stands on the Calibration tab, not on the contents page.
+    calib_tab: bool,
+    /// On the contents: which page of General or Wi-Fi & Bluetooth is focused.
+    contents_sub: usize,
     shelves: Vec<(Rack, Shelf)>,
     shelf_at: usize,
     /// The shelf just changed away from, while its carts are still going off.
@@ -378,6 +417,8 @@ pub struct App {
     shell_picker_faces: Option<slot_ui::ShellPickerFaces>,
     /// A cart whose label the shell picker asked for, for the frontend to fetch.
     label_ask: Option<Cart>,
+    /// The versions look-up the disc studio makes on opening is not announced when it finds none.
+    versions_auto: bool,
     /// The studio's label tab asked for this cart's versions of its label: its own, or those of
     /// the game a search picked.
     versions_ask: Option<(Cart, Option<u64>)>,
@@ -388,6 +429,8 @@ pub struct App {
     search_faces: Option<slot_ui::KeyboardFaces<slot_ui::Up>>,
     /// The menu's Wi-Fi and time zone lists, over the menu while one is open.
     list_page: Option<ListPage>,
+    /// Address and PIN of the GRAVY Manager as last reported: shown at once when the page opens.
+    manager_seen: Option<crate::link_radio::ManagerPage>,
     /// The menu or page the light sleep came over, to come back to on waking.
     doze_return: Option<Phase>,
     /// The keyboard and legends the list pages use: "join" on the go key.
@@ -397,6 +440,8 @@ pub struct App {
     /// The networks nearby as their rows show them, in the order first heard; the joined one
     /// and the one being joined left out.
     nearby: Vec<Seen>,
+    /// The saved networks under My Networks (at most four), the joined one left out.
+    mine: Vec<String>,
     /// Everything the last scan heard, the joined network too: its signal and lock.
     heard: Vec<Seen>,
     /// The Network page looks around again every so often while it is open.
@@ -405,6 +450,10 @@ pub struct App {
     wifi_on_at: Millis,
     quick_nearby: Vec<slot_ui::NearbyRow>,
     quick_texts: Vec<(QuickRow, [(TexId, u32, u32); 2])>,
+    /// Night Temperature just changed: the picture shows it, until this time, as a preview.
+    night_preview: Option<(u8, u64)>,
+    /// Brightness or Temperature is being moved on its menu row: no strip over the menu.
+    in_menu_slider: bool,
     /// The Bluetooth rows' device names, as their rows show them.
     quick_names: Vec<(QuickRow, [(TexId, u32, u32); 2])>,
     /// Bluetooth headphones paired and nearby, as the service last listed them.
@@ -436,7 +485,7 @@ pub struct App {
     core_lid_face: Option<TexId>,
     /// The lid shrunk to its held-up size, smooth there (xe2).
     core_lid_small_face: Option<TexId>,
-    core_faces_stem: Option<String>,
+    core_faces_for: Option<(Platform, String)>,
     core_socket_faces: Vec<TexId>,
     core_chip_faces: Vec<TexId>,
     core_blank_chip_face: Option<TexId>,
@@ -471,8 +520,13 @@ pub struct App {
     snapshot: Option<Box<dyn Snapshot>>,
     core: Core,
     lcd_ghosting_pending: Option<bool>,
+    gbc_colour_pending: Option<u8>,
     /// A TV console's look changed: its core is told again.
     tv_changed: bool,
+    /// The disc in the drive of the multi-disc game it was put in for, and a swap the core is
+    /// still to be told of.
+    disc: (String, u32),
+    disc_pending: Option<u32>,
     sgb_border_changed: bool,
     palette_live: bool,
     /// A palette change for the playing game: Some(None) turns the palettes off.
@@ -498,6 +552,8 @@ pub struct App {
     quick_menu_faces: Option<QuickMenuFaces>,
     buttons_faces: Option<slot_ui::ButtonsFaces>,
     screen_cal_faces: Option<slot_ui::ScreenCalFaces>,
+    /// Which row's explain page `ScreenColorsPage` shows: Calibrate Screen or Game Settings.
+    explain_row: QuickRow,
     quick_clock_faces: Option<[(TexId, u32, u32); 2]>,
     quick_network_faces: Option<[(TexId, u32, u32); 2]>,
     quick_zone_faces: Option<[(TexId, u32, u32); 2]>,
@@ -507,25 +563,107 @@ pub struct App {
     game_bezel: Option<TexId>,
     in_game_menu: Option<QuickRow>,
     states_from_menu: bool,
+    /// The explain page of a screen of its own never stays (Roy 21-nov): going, it turns in
+    /// and the booklet drops to the screen by itself; coming back it closes in the rise.
+    /// `true` = going.
+    cal_page: Option<(u64, bool)>,
+    /// The menu page that Screen Calibration or Game Settings was opened from, and when: it
+    /// fades out over the new screen.
+    menu_leave: Option<(u64, QuickRow)>,
+    /// Screenshots going back to the menu: the menu fades in over the picture.
+    shots_closing: Option<u64>,
+    /// The Screenshots picture's TV power: opens from a line, shuts to one.
+    shot_power: f32,
+    /// Game Settings was closed with B at this time: the menu fades in over it first.
+    gs_closing: Option<u64>,
+    /// The console's screen menu stays up while the booklet comes back (Roy 21-nov): its row
+    /// and until when.
+    screen_linger: Option<(QuickRow, u64)>,
+    /// The same explain page for the in-game screens of their own (Save States, Screen,
+    /// Gameplay): which page (0, 1, 2), when it ends, going or coming back, and its row.
+    game_explain: Option<(usize, u64, bool, QuickRow)>,
+    /// An explain page (Calibrate's or a game screen's) has been drawn at least once: its turn
+    /// has started, so the booklet may go on (drop, or turn back) in the same movement.
+    explain_drawn: std::cell::Cell<bool>,
     menu_tap: Option<(Millis, Option<QuickRow>)>,
+    /// The in-game menu's fade: the row shown last frame and since when, and the row leaving.
+    menu_fade: std::cell::Cell<(Option<QuickRow>, Millis, Option<(QuickRow, Millis)>)>,
+    /// The main menu coming up over the shelf or going back: was in menu, since when, its last page, was on the shelf, animate.
+    menu_scene: std::cell::Cell<(bool, u64, QuickRow, bool, bool)>,
+    /// Whether About was showing at the last frame, and when that changed (a short fade each way).
+    about_fade: std::cell::Cell<(bool, u64)>,
     sticker_face: Option<TexId>,
+    /// The About page in the booklet: its rows' names and values, then the credit lines.
+    about_book: Vec<(TexId, u32, u32)>,
+    /// The type sheet behind About (A on About), a test page.
+    about_sheet: Vec<(TexId, u32, u32)>,
+    about_sheet_open: u8,
     /// The playing game's cheats, which game they belong to, and the Cheats page's cursor
     /// (selected row, first row shown) while it is open.
     cheats: Vec<crate::cheats::Cheat>,
     cheats_for: Option<(Platform, String)>,
     cheat_page: Option<(usize, usize)>,
+    /// The Instructions reader (v1.3.3): how many pages the manual has (0: none kept), the
+    /// page open (0 is the booklet's cover, then the manual's spreads), when it opened, the
+    /// page it was put away at (hold MENU: back to the game), and the scans that are there.
+    man_count: usize,
+    man_busy: bool,
+    /// Every page of the manual is on the card (Instructions opens only then).
+    man_whole: bool,
+    cheats_busy: bool,
+    states_probe: std::cell::Cell<(u64, bool)>,
+    /// Clear Cache was pressed: the front end empties the card's booklet cache, and when.
+    cache_clear: bool,
+    reader: Option<usize>,
+    reader_since: u64,
+    reader_from_menu: bool,
+    reader_away: Option<usize>,
+    /// The booklet put away is still dropping off the screen until then: the game waits.
+    reader_drop_until: u64,
+    /// When the last page was turned over to the cover (its leaf shows the booklet's back).
+    reader_wrap_at: u64,
+    reader_wrap_rev: bool,
+    /// When the reader's legend strip last came up (any key in the reader brings it back).
+    reader_hint_at: u64,
+    /// The manual / the cheats could not be fetched for lack of a connection.
+    man_net_failed: bool,
+    /// Last poll: Bluetooth headphones and home Wi-Fi were connected (a drop says so).
+    was_bt: bool,
+    was_wifi: bool,
+    /// The first poll only learns the links; it does not announce them.
+    links_seen: bool,
+    cheats_net_failed: bool,
+    /// The reader's page drawn last, and the higher of the two pages of the last turn.
+    reader_turn: std::cell::Cell<(usize, usize)>,
+    man_pages: Vec<(usize, (TexId, u32, u32), u64)>,
+    /// Where each page's own staple holes put the staples (slot_ui::staple_holes).
+    man_holes: Vec<(usize, (f32, f32))>,
+    man_failed: Vec<usize>,
+    man_faces: Option<slot_ui::ManualFaces>,
     /// The achievements screens: chosen card, and whether its detail is open.
     ra_view: Option<(usize, usize, bool)>,
+    /// The achievements console window: chosen line, one achievement open, only those to earn.
+    ach_page: Option<(usize, bool, bool)>,
+    /// The window's lines, made again only when the list or its badges change.
+    ach_cache: std::cell::RefCell<Option<((usize, u32, usize, u32), std::sync::Arc<Vec<slot_ui::AchEntry>>)>>,
+    /// 0: the page, 1: the achievements booklet's cover, 2: its black back.
+    ra_cover: u8,
+    /// Put away with MENU: the page and cover state it comes back at.
+    ra_last: Option<((usize, usize, bool), u8)>,
     ra_tex: Option<(TexId, u32, u32)>,
     ra_dirty: bool,
+    man_view: Option<usize>,
+    /// Where the game booklet was put away (row, Instructions spread): MENU opens it there
+    /// again (Roy 19-nov).
+    game_menu_last: Option<(QuickRow, Option<usize>)>,
     /// The in-game menu's big achievements button.
     ra_button: Option<(TexId, u32, u32)>,
     /// The unlock bar and when it came down.
-    ra_toast: Option<(TexId, u32, u32)>,
+    /// The title of the unlock whose tab is hanging from the top of the game picture.
+    ra_unlock: Option<String>,
     ra_toast_at: Option<Millis>,
-    /// The Recents shelf as a memory: 0 in colour, 1 faded (MEMORY_COLOUR) under its veil.
-    memory: f32,
-    memory_veil: Option<TexId>,
+    /// The picture-shape note drawn into the game picture: its text and when it began.
+    ratio_note: Option<(String, Millis)>,
     /// A buzz waiting for the session to play it.
     buzz: Option<Buzz>,
     /// The charger as last read, to buzz when it goes in.
@@ -584,6 +722,8 @@ pub struct App {
     slot_sets: Option<Vec<(TexId, TexId)>>,
     slot_colours: Vec<[f32; 4]>,
     nes_lids: Option<[TexId; 5]>,
+    /// The PlayStation band's atlases (body, lid) per case, uploaded when first shown.
+    ps_atlas: [Option<[TexId; 2]>; slot_ui::PS_GOLD + 1],
     /// The original Game Boy's power switch, knob and tab, in the dark and the light grey.
     power_faces: Option<[(TexId, TexId); 2]>,
     shelf_platform: slot_ui::Printed,
@@ -598,6 +738,9 @@ pub struct App {
     screen: f32,
     lift: f32,
     eject_overlay: f32,
+    /// The cart put away once the picture has shut: its save is written after the closing
+    /// animation, not in the frame it starts (the write froze the first frames).
+    eject_flush: Option<String>,
     panel: (u32, u32),
     game_ready: bool,
     /// Play time and dust bookkeeping (Config/wear.tsv), and the last tick it counted.
@@ -673,6 +816,7 @@ fn shelves_of(carts: Vec<Cart>) -> Vec<(Rack, Shelf)> {
 }
 
 /// The GBC's Screen Light row, in its order.
+const GBC_COLOURS: [QuickValue; 3] = [QuickValue::Raw, QuickValue::Soft, QuickValue::Strong];
 const GBC_LIGHTS: [QuickValue; 3] = [QuickValue::Bright, QuickValue::Soft, QuickValue::Dim];
 
 impl App {
@@ -692,6 +836,8 @@ impl App {
             phase: Phase::Shelf,
             shelves,
             shelf_at,
+            calib_tab: false,
+            contents_sub: 0,
             shelf_leaving: None,
             orphaned: Vec::new(),
             play_held: None,
@@ -705,20 +851,25 @@ impl App {
             shell_picker: None,
             shell_picker_faces: None,
             label_ask: None,
+            versions_auto: false,
             versions_ask: None,
             label_search: None,
             search_ask: None,
             search_faces: None,
             list_page: None,
+            manager_seen: None,
             doze_return: None,
             list_faces: None,
             joining: None,
             nearby: Vec::new(),
+            mine: Vec::new(),
             heard: Vec::new(),
             nearby_scan_at: 0,
             wifi_on_at: 0,
             quick_nearby: Vec::new(),
             quick_texts: Vec::new(),
+            night_preview: None,
+            in_menu_slider: false,
             quick_names: Vec::new(),
             bt_devices: Vec::new(),
             bt_busy: None,
@@ -739,7 +890,7 @@ impl App {
             core_interior_face: None,
             core_lid_face: None,
             core_lid_small_face: None,
-            core_faces_stem: None,
+            core_faces_for: None,
             core_socket_faces: Vec::new(),
             core_chip_faces: Vec::new(),
             core_blank_chip_face: None,
@@ -771,7 +922,10 @@ impl App {
             snapshot: None,
             core: Core::default(),
             lcd_ghosting_pending: None,
+            gbc_colour_pending: None,
             tv_changed: false,
+            disc: (String::new(), 0),
+            disc_pending: None,
             sgb_border_changed: false,
             palette_live: false,
             palette_pending: None,
@@ -795,24 +949,68 @@ impl App {
             quick_wallpaper_faces: None,
             buttons_faces: None,
             screen_cal_faces: None,
+            explain_row: QuickRow::ScreenColors,
             quick_palette_faces: None,
             quick_bezel_faces: [None, None, None],
             game_bezel: None,
             in_game_menu: None,
             states_from_menu: false,
+            cal_page: None,
+            menu_leave: None,
+            shots_closing: None,
+            shot_power: 0.0,
+            gs_closing: None,
+            screen_linger: None,
+            game_explain: None,
+            explain_drawn: std::cell::Cell::new(false),
             menu_tap: None,
+            menu_fade: std::cell::Cell::new((None, 0, None)),
+            menu_scene: std::cell::Cell::new((false, 0, QuickRow::MAIN[0], true, false)),
+            about_fade: std::cell::Cell::new((false, 0)),
             sticker_face: None,
+            about_book: Vec::new(),
+            about_sheet: Vec::new(),
+            about_sheet_open: 0,
             cheats: Vec::new(),
             cheats_for: None,
             cheat_page: None,
+            man_count: 0,
+            man_busy: false,
+            man_whole: false,
+            cheats_busy: false,
+            states_probe: std::cell::Cell::new((0, false)),
+            cache_clear: false,
+            reader: None,
+            reader_since: 0,
+            reader_from_menu: false,
+            reader_away: None,
+            reader_drop_until: 0,
+            reader_wrap_at: 0,
+            reader_wrap_rev: false,
+            reader_hint_at: 0,
+            man_net_failed: false,
+            was_bt: false,
+            was_wifi: false,
+            links_seen: false,
+            cheats_net_failed: false,
+            reader_turn: std::cell::Cell::new((0, 0)),
+            man_pages: Vec::new(),
+            man_holes: Vec::new(),
+            man_failed: Vec::new(),
+            man_faces: None,
             ra_view: None,
+            ach_page: None,
+            ach_cache: std::cell::RefCell::new(None),
+            ra_cover: 0,
+            ra_last: None,
             ra_tex: None,
             ra_dirty: false,
+            man_view: None,
+            game_menu_last: None,
             ra_button: None,
-            ra_toast: None,
+            ra_unlock: None,
             ra_toast_at: None,
-            memory: 0.0,
-            memory_veil: None,
+            ratio_note: None,
             buzz: None,
             charge_seen: None,
             toast_buzzed: None,
@@ -851,6 +1049,7 @@ impl App {
             slot_sets: None,
             slot_colours: Vec::new(),
             nes_lids: None,
+            ps_atlas: [None; slot_ui::PS_GOLD + 1],
             power_faces: None,
             shelf_platform: slot_ui::Printed::default(),
             shelf_title: slot_ui::Printed::default(),
@@ -863,6 +1062,7 @@ impl App {
             screen: 0.0,
             lift: 1.0,
             eject_overlay: 0.0,
+            eject_flush: None,
             panel: (0, 0),
             game_ready: false,
             wear: Default::default(),
@@ -924,7 +1124,14 @@ impl App {
         app.restock_recents();
         app.restock_favorites();
         app.restock_deck();
-        if app.state.remember_position {
+        if let Some(at) = app
+            .state
+            .start_shelf
+            .as_deref()
+            .and_then(|k| app.shelves.iter().position(|(r, s)| r.key() == k && !s.carts.is_empty()))
+        {
+            app.shelf_at = at;
+        } else if app.state.remember_position {
             if let Some((at, i)) = app.remembered_seat() {
                 app.shelf_at = at;
                 app.shelves[at].1.select(i);
@@ -935,6 +1142,12 @@ impl App {
             app.shelf_at = FAVORITES_AT;
         } else if app.state.show_recents && !app.shelves[RECENTS_AT].1.carts.is_empty() {
             app.shelf_at = RECENTS_AT;
+        }
+        // A start shelf with no games is skipped: the first shelf that has some.
+        if app.shelves[app.shelf_at].1.carts.is_empty() {
+            if let Some(at) = app.shelves.iter().position(|(_, s)| !s.carts.is_empty()) {
+                app.shelf_at = at;
+            }
         }
         if app.state.clock_set {
             app.start();
@@ -968,7 +1181,8 @@ impl App {
             return self.start_after_a_crash(&stem);
         }
         let seated = if self.single_cart() {
-            Some((self.shelf_at, 0))
+            let only = self.carts().find(|c| !c.is_sgb()).map(|c| (c.stem.clone(), c.platform));
+            only.and_then(|(stem, p)| self.seat_of(&stem, Some(p)))
         } else {
             let stem = self.state.cart.clone();
             let platform = self.state.cart_platform;
@@ -1141,12 +1355,29 @@ impl App {
         if self.game_menu.is_some() {
             return false;
         }
+        // Held in a studio, a keyboard or a list, the arrows run on: after a pause, then quick.
+        if self.label_search.as_ref().is_some_and(|s| !s.closing()) || self.shell_picker.is_some() {
+            return true;
+        }
+        if self.list_page.as_ref().is_some_and(|p| !p.closing()) {
+            return vertical;
+        }
         match self.phase {
             Phase::SetClock { .. } => true,
             Phase::QuickMenu { .. } => vertical,
             Phase::Shelf => vertical && self.core_picker.is_none() && self.shell_picker.is_none(),
             Phase::Polaroids { .. } => !vertical,
-            Phase::ScreenColors => !vertical,
+            Phase::ScreenColors => true,
+            Phase::Buttons { .. } => !vertical,
+            Phase::GameSettings { .. } => vertical && self.in_game_menu.is_some(),
+            // A booklet open in a game: held arrows turn the pages on, and stop at its ends.
+            Phase::Playing { .. } if self.in_game_menu.is_some() && self.reader.is_some() => {
+                let page = self.reader.unwrap_or(0);
+                match btn {
+                    Btn::Right | Btn::Down => page + 1 < self.reader_pages(),
+                    _ => page > 0,
+                }
+            }
             Phase::Playing { .. } => vertical && self.in_game_menu.is_some(),
             _ => false,
         }
@@ -1257,10 +1488,22 @@ impl App {
             picker,
             seed,
             from_menu,
+            night,
         } = &self.phase
         else {
             return;
         };
+        if let Some(row) = *night {
+            let at = picker.minutes();
+            if row == QuickRow::NightFrom {
+                self.state.night_from = at;
+            } else {
+                self.state.night_to = at;
+            }
+            self.persist();
+            self.phase = Phase::QuickMenu { row };
+            return;
+        }
         let (moved, zone, from_menu) = (picker.secs() - *seed, picker.zone(), *from_menu);
         let utc = self.utc_secs() + moved;
         if let Some(power) = &mut self.power {
@@ -1321,8 +1564,10 @@ impl App {
     pub fn in_game_hidden(&self) -> Vec<QuickRow> {
         let platform = self.playing_platform();
         let mut early = Vec::new();
-        slot_ui::TOP_BUTTON.store(Self::ra_on(), std::sync::atomic::Ordering::Relaxed);
-        if !Self::ra_on() {
+        // The achievements button is always there in a build that has them; with none to count
+        // it shows faded and shakes no.
+        slot_ui::TOP_BUTTON.store(false, std::sync::atomic::Ordering::Relaxed);
+        if !Self::ra_capable() {
             early.push(QuickRow::Achievements);
         }
         // The shelf's Game Settings row: in game, Settings opens Screen and Gameplay as rows,
@@ -1331,7 +1576,14 @@ impl App {
         // out (Roy, 2026-11-07).
         let mut hidden = vec![QuickRow::Screen, QuickRow::Resume, QuickRow::GameScreenshots, QuickRow::RaToggle];
         hidden.extend(early);
-        if !self.palette_capable {
+        // Game Settings from the main menu: only its two pages, no game to save or leave.
+        let settings = matches!(self.phase, Phase::GameSettings { .. });
+        if settings {
+            hidden.extend(QuickRow::PLAY.iter().copied().filter(|r| !matches!(r, QuickRow::PlayScreen | QuickRow::PlayGameplay)));
+        }
+        // Instructions only for a game whose manual is kept.
+        slot_ui::set_manual_spreads(self.man_spreads());
+        if !self.palette_capable && !settings || settings && platform != Platform::Gb {
             hidden.push(QuickRow::Palette);
         }
         if platform == Platform::Gba && !self.framed_panel() {
@@ -1356,11 +1608,15 @@ impl App {
         if !platform.tv() {
             hidden.extend(TV_ROWS);
         }
-        // Only a 3:2 panel has a choice for the TV's 4:3 picture.
-        if !platform.tv() || !self.framed_panel() {
+        // Only a game on more than one disc has a disc to swap.
+        if settings || self.disc_count() < 2 {
+            hidden.push(QuickRow::Disc);
+        }
+        if !platform.tv() {
             hidden.push(QuickRow::TvSize);
         }
-        if platform != Platform::Gba || self.framed_panel() {
+        // The Game Boys and the GBA choose their shape here; a 3:2 panel draws them as they are.
+        if platform.tv() || self.framed_panel() {
             hidden.push(QuickRow::ScreenShape);
         }
         if !self.sgb_playing() {
@@ -1369,12 +1625,15 @@ impl App {
         // Only the GBC's screen has no light of its own; a Game Boy game with Color Palettes
         // off is drawn on it too (Roy).
         let gbc_screen =
-            platform == Platform::Gbc || (platform == Platform::Gb && !self.palette_live);
+            platform == Platform::Gbc || (platform == Platform::Gb && !self.gb_palette_live());
         if !gbc_screen {
             hidden.push(QuickRow::ScreenLight);
         }
+        if !gbc_screen {
+            hidden.push(QuickRow::ScreenColour);
+        }
         // Only a TV console's picture has colours a TV made up.
-        if !matches!(platform, Platform::Nes | Platform::Snes) {
+        if !matches!(platform, Platform::Nes | Platform::Snes | Platform::Psx) {
             hidden.push(QuickRow::Colors);
         }
         if self.single_cart() {
@@ -1413,22 +1672,33 @@ impl App {
             (QuickRow::SharpPixels, Platform::Gba) => QuickRow::GbaSharp,
             (QuickRow::SharpPixels, Platform::Nes) => QuickRow::NesSharp,
             (QuickRow::SharpPixels, Platform::Snes) => QuickRow::SnesSharp,
+            (QuickRow::SharpPixels, Platform::Psx) => QuickRow::PsxSharp,
+            (QuickRow::ScreenShape, Platform::Gb) => QuickRow::GbSize,
+            (QuickRow::ScreenShape, Platform::Gbc) => QuickRow::GbcSize,
+            (QuickRow::ScreenShape, Platform::Gba) => QuickRow::GbaShape,
             (QuickRow::TvSize, Platform::Nes) => QuickRow::NesSize,
             (QuickRow::TvSize, Platform::Snes) => QuickRow::SnesSize,
+            (QuickRow::TvSize, Platform::Psx) => QuickRow::PsxSize,
             (QuickRow::BlackBorder, Platform::Gb) => QuickRow::GbBlackBorder,
             (QuickRow::BlackBorder, Platform::Gbc) => QuickRow::GbcBlackBorder,
             (QuickRow::BlackBorder, Platform::Gba) => QuickRow::GbaBlackBorder,
             (QuickRow::ScreenLight, Platform::Gbc | Platform::Gb) => QuickRow::GbcLight,
+            (QuickRow::ScreenColour, _) => QuickRow::GbcColour,
             (QuickRow::Cable, Platform::Nes) => QuickRow::NesCable,
             (QuickRow::Cable, Platform::Snes) => QuickRow::SnesCable,
+            (QuickRow::Cable, Platform::Psx) => QuickRow::PsxCable,
             (QuickRow::Colors, Platform::Nes) => QuickRow::NesColors,
             (QuickRow::Colors, Platform::Snes) => QuickRow::SnesColors,
+            (QuickRow::Colors, Platform::Psx) => QuickRow::PsxColors,
             (QuickRow::Scanlines, Platform::Nes) => QuickRow::NesScanlines,
             (QuickRow::Scanlines, Platform::Snes) => QuickRow::SnesScanlines,
+            (QuickRow::Scanlines, Platform::Psx) => QuickRow::PsxScanlines,
             (QuickRow::Mask, Platform::Nes) => QuickRow::NesMask,
             (QuickRow::Mask, Platform::Snes) => QuickRow::SnesMask,
+            (QuickRow::Mask, Platform::Psx) => QuickRow::PsxMask,
             (QuickRow::Afterglow, Platform::Nes) => QuickRow::NesAfterglow,
             (QuickRow::Afterglow, Platform::Snes) => QuickRow::SnesAfterglow,
+            (QuickRow::Afterglow, Platform::Psx) => QuickRow::PsxAfterglow,
             (row, _) => row,
         }
     }
@@ -1437,6 +1707,7 @@ impl App {
         match row {
             QuickRow::Shader
             | QuickRow::ScreenLight
+            | QuickRow::ScreenColour
             | QuickRow::PixelTransparency
             | QuickRow::LcdGhosting
             | QuickRow::SharpPixels
@@ -1446,6 +1717,7 @@ impl App {
             | QuickRow::Scanlines
             | QuickRow::Mask
             | QuickRow::Afterglow
+            | QuickRow::ScreenShape
             | QuickRow::TvSize => match self.playing_row(row) {
                 stood_in if stood_in != row => self.quick_value(stood_in),
                 _ => None,
@@ -1461,18 +1733,29 @@ impl App {
                 _ => QuickValue::BorderAuto,
             }),
             QuickRow::NesCable => Some(cable_value(self.state.tv_cable_nes)),
+            QuickRow::Disc => Some([QuickValue::Disc1, QuickValue::Disc2, QuickValue::Disc3, QuickValue::Disc4, QuickValue::Disc5][self.current_disc().min(4) as usize]),
             QuickRow::SnesCable => Some(cable_value(self.state.tv_cable_snes)),
+            QuickRow::PsxCable => Some(cable_value(self.state.tv_cable_psx)),
             QuickRow::NesColors => Some(colors_value(self.state.nes_colors)),
             QuickRow::SnesColors => Some(colors_value(self.state.snes_colors)),
-            QuickRow::NesScanlines => Some(QuickValue::flag(self.state.tv_scanlines_nes)),
-            QuickRow::SnesScanlines => Some(QuickValue::flag(self.state.tv_scanlines_snes)),
+            QuickRow::PsxColors => Some(colors_value(self.state.psx_colors)),
+            QuickRow::NesScanlines => Some(QuickValue::flag(
+                self.state.tv_scanlines_nes || self.state.tv_mask_nes || self.state.tv_afterglow_nes,
+            )),
+            QuickRow::SnesScanlines => Some(QuickValue::flag(
+                self.state.tv_scanlines_snes || self.state.tv_mask_snes || self.state.tv_afterglow_snes,
+            )),
             QuickRow::NesMask => Some(QuickValue::flag(self.state.tv_mask_nes)),
             QuickRow::SnesMask => Some(QuickValue::flag(self.state.tv_mask_snes)),
+            QuickRow::PsxMask => Some(QuickValue::flag(self.state.tv_mask_psx)),
+            QuickRow::PsxScanlines => Some(QuickValue::flag(
+                self.state.tv_scanlines_psx || self.state.tv_mask_psx || self.state.tv_afterglow_psx,
+            )),
             QuickRow::NesAfterglow => Some(QuickValue::flag(self.state.tv_afterglow_nes)),
             QuickRow::SnesAfterglow => Some(QuickValue::flag(self.state.tv_afterglow_snes)),
-            QuickRow::ScreenNes | QuickRow::ScreenSnes => None,
+            QuickRow::PsxAfterglow => Some(QuickValue::flag(self.state.tv_afterglow_psx)),
+            QuickRow::ScreenNes | QuickRow::ScreenSnes | QuickRow::NightSchedule => None,
             QuickRow::FastForward => QuickValue::speed(self.state.ff_speed),
-            QuickRow::FastForwardSound => Some(QuickValue::flag(self.state.ff_sound)),
             QuickRow::GbTransparency => Some(QuickValue::flag(self.state.pixel_transparency_gb)),
             QuickRow::GbcTransparency => Some(QuickValue::flag(self.state.pixel_transparency_gbc)),
             QuickRow::GbaTransparency => Some(QuickValue::flag(self.state.pixel_transparency_gba)),
@@ -1483,17 +1766,20 @@ impl App {
             QuickRow::GbcSharp => Some(QuickValue::flag(self.state.sharp_pixels_gbc)),
             QuickRow::GbaSharp => Some(QuickValue::flag(self.state.sharp_pixels_gba)),
             QuickRow::ScreenColors => None,
-            QuickRow::CalibrationOn => Some(QuickValue::flag(!self.state.calibration_off)),
             QuickRow::NesSharp => Some(QuickValue::flag(self.state.sharp_pixels_nes)),
             QuickRow::SnesSharp => Some(QuickValue::flag(self.state.sharp_pixels_snes)),
+            QuickRow::PsxSharp => Some(QuickValue::flag(self.state.sharp_pixels_psx)),
+            // The PlayStation: the TV's 4:3, or across a 3:2 panel; no 8:7 of its own.
+            QuickRow::PsxSize => Some(tv_size_value(if self.state.tv_full_psx && slot_gfx::framed(self.panel) { TvSize::Full } else { TvSize::Tv })),
             QuickRow::NesSize | QuickRow::SnesSize => {
-                let full = match row {
-                    QuickRow::NesSize => self.state.tv_full_nes,
-                    _ => self.state.tv_full_snes,
-                };
-                Some(if full { QuickValue::Ratio3x2 } else { QuickValue::Ratio4x3 })
+                Some(tv_size_value(self.tv_size(row == QuickRow::SnesSize)))
             }
-            QuickRow::GbaShape | QuickRow::ScreenShape => Some(if self.state.gba_shape {
+            QuickRow::GbSize | QuickRow::GbcSize => Some(match self.picture_mode(row == QuickRow::GbcSize) {
+                VideoMode::Stretch => QuickValue::Ratio4x3,
+                VideoMode::FillHeight => QuickValue::Ratio10x9,
+                VideoMode::Actual => QuickValue::Integer,
+            }),
+            QuickRow::GbaShape => Some(if self.state.gba_shape {
                 QuickValue::Ratio3x2
             } else {
                 QuickValue::Ratio4x3
@@ -1518,26 +1804,22 @@ impl App {
             | QuickRow::BtOther5 => None,
             QuickRow::AutoTime => Some(QuickValue::flag(self.auto_time_on())),
             QuickRow::Clock24 => Some(QuickValue::flag(self.state.clock_24h)),
-            QuickRow::CheatIcon => Some(QuickValue::flag(self.state.cheat_icon)),
+            QuickRow::Brightness | QuickRow::Temperature | QuickRow::NightTemp => Some(QuickValue::Slider),
+            QuickRow::NightShift => Some(QuickValue::flag(self.state.night_shift)),
+            QuickRow::NightFrom | QuickRow::NightTo => Some(QuickValue::Text),
             QuickRow::RaToggle => Some(QuickValue::flag(self.state.achievements && self.ra_login())),
             QuickRow::GbcBlackBorder => Some(QuickValue::flag(self.state.gbc_black_border)),
             QuickRow::GbcLight => Some(GBC_LIGHTS[usize::from(self.state.gbc_light.min(2))]),
+            QuickRow::GbcColour => Some(GBC_COLOURS[usize::from(self.state.gbc_colour.min(2))]),
             QuickRow::GbBlackBorder => Some(QuickValue::flag(self.state.gb_black_border)),
             QuickRow::GbaBlackBorder => Some(QuickValue::flag(self.state.gba_black_border)),
             QuickRow::EjectSave => Some(QuickValue::flag(self.state.eject_save)),
             QuickRow::Turbo => Some(QuickValue::flag(self.state.turbo)),
+            QuickRow::FpsCounter => Some(QuickValue::flag(self.state.show_fps)),
             QuickRow::Rewind => Some(QuickValue::flag(self.state.rewind)),
 
-            QuickRow::Recents => Some(match (self.state.show_recents, self.state.recents_memory) {
-                (false, _) => QuickValue::OffChoice,
-                (true, false) => QuickValue::RecentsColor,
-                (true, true) => QuickValue::Memory,
-            }),
-            QuickRow::Deck => Some(match (self.state.show_deck, self.state.deck_spotlight) {
-                (false, _) => QuickValue::OffChoice,
-                (true, true) => QuickValue::Spotlight,
-                (true, false) => QuickValue::NoSpotlight,
-            }),
+            QuickRow::Recents => Some(QuickValue::flag(self.state.show_recents)),
+            QuickRow::Deck => Some(QuickValue::flag(self.state.show_deck)),
             QuickRow::DustWear => Some(QuickValue::flag(self.state.dust_wear)),
             QuickRow::ShowTitles => Some(match (self.state.show_titles, self.state.fade_titles) {
                 (false, _) => QuickValue::BorderOff,
@@ -1555,6 +1837,10 @@ impl App {
                 FavoriteMark::Highlight => QuickValue::WhiteGlow,
                 FavoriteMark::Star => QuickValue::StarMark,
                 FavoriteMark::Off => QuickValue::OffChoice,
+            }),
+            QuickRow::Booklet => Some(match self.state.book_light {
+                true => QuickValue::Light,
+                false => QuickValue::Dark,
             }),
             QuickRow::Theme => Some(match self.state.appearance {
                 slot_store::Appearance::Dark => QuickValue::Dark,
@@ -1576,6 +1862,11 @@ impl App {
             | QuickRow::Nearby7
             | QuickRow::NearbyHeading
             | QuickRow::OtherNetwork
+            | QuickRow::MineHeading
+            | QuickRow::Mine0
+            | QuickRow::Mine1
+            | QuickRow::Mine2
+            | QuickRow::Mine3
             | QuickRow::NetStatus
             | QuickRow::NetSignal
             | QuickRow::NetSecurity
@@ -1592,7 +1883,12 @@ impl App {
             | QuickRow::Wallpaper
             | QuickRow::Resume
             | QuickRow::States
+            | QuickRow::Instructions
             | QuickRow::Cheats
+            | QuickRow::NoStates
+            | QuickRow::NoCheats
+            | QuickRow::NoInstructions
+            | QuickRow::ClearCache
             | QuickRow::Achievements
             | QuickRow::GameScreenshots
             | QuickRow::Settings
@@ -1614,19 +1910,19 @@ impl App {
             | QuickRow::PowerOff => None,
             QuickRow::AutoSleep => Some(auto_sleep_value(self.state.auto_sleep_secs)),
             QuickRow::DeepSleep => Some(deep_sleep_value(self.state.deep_sleep_mins)),
-            QuickRow::InGameMenu => Some(if self.state.in_game_menu {
-                QuickValue::Show
-            } else {
-                QuickValue::Hide
-            }),
             QuickRow::ResumeGame => Some(QuickValue::flag(self.state.resume_game)),
             QuickRow::Vibration => Some(QuickValue::flag(self.state.vibration)),
             QuickRow::BootPicture => Some(QuickValue::flag(self.state.boot_picture)),
-            QuickRow::RememberPosition => Some(if self.state.remember_position {
-                QuickValue::Show
-            } else {
-                QuickValue::Hide
-            }),
+            QuickRow::RememberPosition => Some(
+                self.state
+                    .start_shelf
+                    .as_deref()
+                    .and_then(|k| START_SHELVES.iter().find(|(key, _)| *key == k))
+                    .map_or(
+                        if self.state.remember_position { QuickValue::StartLast } else { QuickValue::Hide },
+                        |(_, v)| *v,
+                    ),
+            ),
         }
     }
 
@@ -1647,7 +1943,15 @@ impl App {
     /// A on Screen Calibration: the colours kept on the card, the screen stays open.
     fn save_screen_colors(&mut self) {
         match self.calibrate.save_console(self.root.as_deref()) {
-            Ok(()) => self.show_toast(Toast::ScreenSaved),
+            Ok(()) => {
+                // No switch any more (Roy 21-nov): a saved calibration is on; a card that
+                // never saved one keeps the bare panel, as the old switch's Off default did.
+                if self.state.calibration_off {
+                    self.state.calibration_off = false;
+                    self.persist();
+                }
+                self.show_toast(Toast::ScreenSaved)
+            }
             Err(e) => {
                 eprintln!("slot: display calibration: could not save: {e}");
                 self.show_toast(Toast::CardUnwritable);
@@ -1655,12 +1959,90 @@ impl App {
         }
     }
 
+    /// A on an explain page: what it explains opens.
+    fn open_explained(&mut self) {
+        if self.explain_row == QuickRow::Screen {
+            self.open_game_settings();
+        } else {
+            self.open_screen_colors();
+        }
+    }
+
+    /// The consoles Game Settings goes round, in the shelf's order.
+    const GS_CONSOLES: [Platform; 6] = [Platform::Gb, Platform::Gbc, Platform::Gba, Platform::Nes, Platform::Snes, Platform::Psx];
+
+    /// Game Settings opens on the console last played, else the Game Boy.
+    fn open_game_settings(&mut self) {
+        let console = self.state.recents.first().map_or(Platform::Gb, |r| r.platform);
+        self.phase = Phase::GameSettings { console };
+        self.in_game_menu = Some(QuickRow::PlayScreen);
+    }
+
+    /// Game Settings' console, whose test card shows behind its menu (Roy 28-nov: a test card,
+    /// not a game's picture, so nobody takes it for a game).
+    pub fn game_settings_console(&self) -> Option<Platform> {
+        match self.phase {
+            Phase::GameSettings { console } => Some(console),
+            _ => None,
+        }
+    }
+
+    /// B on Game Settings' first list: back to the booklet at its page, as Calibrate.
+    fn close_game_settings(&mut self) {
+        if self.gs_closing.is_none() {
+            self.gs_closing = Some(self.now() as u64);
+        }
+    }
+
+    fn game_settings_input(&mut self, console: Platform, action: Action) {
+        if self.gs_closing.is_some() {
+            return;
+        }
+        let Some(row) = self.in_game_menu else {
+            return self.close_game_settings();
+        };
+        let hidden = self.in_game_hidden();
+        let start = row.page() == QuickRow::PLAY.as_slice();
+        match action {
+            Action::GbaDown(Btn::Up) => self.in_game_menu = Some(row.up(&hidden)),
+            Action::GbaDown(Btn::Down) => self.in_game_menu = Some(row.down(&hidden)),
+            Action::GbaDown(Btn::Left) if !start => self.change_setting(row, false),
+            Action::GbaDown(Btn::Right) if !start => self.change_setting(row, true),
+            Action::GbaDown(Btn::A) if start => {
+                if let Some(child) = row.child().and_then(|c| c.shown(&hidden).first().copied()) {
+                    self.in_game_menu = Some(child);
+                }
+            }
+            Action::GbaDown(Btn::A) if self.quick_value(row).is_some() => self.change_setting(row, true),
+            Action::GbaDown(Btn::B) if start => self.close_game_settings(),
+            Action::GbaDown(Btn::B) => {
+                self.persist();
+                self.in_game_menu = row.parent_in_game();
+            }
+            Action::GbaDown(b @ (Btn::L1 | Btn::R1)) => {
+                let n = Self::GS_CONSOLES.len();
+                let at = Self::GS_CONSOLES.iter().position(|c| *c == console).unwrap_or(0);
+                let next = Self::GS_CONSOLES[if b == Btn::R1 { (at + 1) % n } else { (at + n - 1) % n }];
+                self.phase = Phase::GameSettings { console: next };
+                // The rows this console shows: the same one if it has it, else its first.
+                let hidden = self.in_game_hidden();
+                if hidden.contains(&row) || !row.shown(&hidden).contains(&row) {
+                    self.in_game_menu = row.shown(&hidden).first().copied();
+                }
+            }
+            Action::QuickMenu => {
+                self.in_game_menu = None;
+                self.persist();
+                self.phase = Phase::Shelf;
+            }
+            _ => {}
+        }
+    }
+
     /// B closes Screen Calibration: the saved colours back, unsaved changes go.
     fn close_screen_colors(&mut self) {
-        self.calibrate.close_console(self.root.as_deref());
-        self.phase = Phase::QuickMenu {
-            row: QuickRow::ScreenColors,
-        };
+        self.calibrate.close_console(self.root.as_deref(), self.now() as u64);
+        self.phase = Phase::QuickMenu { row: self.explain_row };
         if let Some(power) = &mut self.power {
             power.set_backlight(self.state.brightness + 1);
         }
@@ -1738,7 +2120,7 @@ impl App {
 
     fn bezel_pick(&mut self, platform: Platform) -> &mut BezelPick {
         match platform {
-            Platform::Gba | Platform::Nes | Platform::Snes => &mut self.state.bezel_gba,
+            Platform::Gba | Platform::Nes | Platform::Snes | Platform::Psx => &mut self.state.bezel_gba,
             Platform::Gb => &mut self.state.bezel_gb,
             Platform::Gbc => &mut self.state.bezel_gbc,
         }
@@ -1746,7 +2128,7 @@ impl App {
 
     pub fn resolved_bezel(&self, platform: Platform) -> BezelPick {
         let pick = match platform {
-            Platform::Gba | Platform::Nes | Platform::Snes => &self.state.bezel_gba,
+            Platform::Gba | Platform::Nes | Platform::Snes | Platform::Psx => &self.state.bezel_gba,
             Platform::Gb => &self.state.bezel_gb,
             Platform::Gbc => &self.state.bezel_gbc,
         };
@@ -1898,10 +2280,76 @@ impl App {
     }
 
     /// Dark ink on a light wallpaper, light ink on a dark one or on black (Wallpaper Off).
+    /// The light booklet (dark ink on light paper) or the dark one.
+    pub fn book_light(&self) -> bool {
+        self.state.book_light
+    }
+
     pub fn menu_ink(&self) -> slot_ui::theme::Ink {
         // One menu for every wallpaper: the Dark and Light ones get the same wash, shadow and
         // see-through as your own wallpapers (Roy 2026-11-12, ui9).
+        // The system menu follows the wallpaper again, as in v1.3.2 (Roy 5-dec).
+        let mut ink = slot_ui::theme::ink(self.light_ground());
+        // Over your own wallpaper the wash is a touch darker (Roy 6-dec).
+        if self.own_wallpaper_shown() && !self.light_ground() {
+            ink.wash[3] = (ink.wash[3] + OWN_WALLPAPER_EXTRA_WASH).min(1.0);
+        }
+        ink
+    }
+
+    /// The booklet picks its own paper, apart from the wallpaper (Roy 2026-11-16).
+    pub fn book_ink(&self) -> slot_ui::theme::Ink {
+        slot_ui::theme::ink(self.state.book_light)
+    }
+
+    /// Words that stand on the wallpaper itself (the slot's name, the game's title, the core
+    /// picker's keys): dark on a light wallpaper, light on a dark one, whatever paper the
+    /// booklet has (Roy 2026-11-16).
+    pub fn wall_ink(&self) -> slot_ui::theme::Ink {
         slot_ui::theme::ink(self.light_ground())
+    }
+
+    /// What the held booklet lies over (Roy 16-nov): the shelf as it is, carts and slot.
+    fn draw_under_book(&self, out: &mut Vec<Draw>) {
+        self.draw_background(out);
+        self.shelf().draw_row(self.canvas(), None, 0.0, 0.0, 1.0, out);
+        self.draw_idle_slot(out);
+        // The clock and battery go as the veil comes, not at once (Roy 22-nov).
+        let left = 1.0 - slot_ui::shelf_veil(self.now() as u64);
+        if left > 0.01 {
+            let from = out.len();
+            self.draw_shelf_footer(out);
+            for d in &mut out[from..] {
+                match d {
+                    Draw::Rect { colour, .. } | Draw::Tint { colour, .. } | Draw::Shade { colour, .. } | Draw::Slice { colour, .. } => colour[3] *= left,
+                    Draw::Tex { alpha, .. } | Draw::Part { alpha, .. } => *alpha *= left,
+                    _ => {}
+                }
+            }
+        }
+        // Back from Screen Calibration: its picture lies under the booklet and fades.
+        let now = self.now() as u64;
+        let _ = now;
+    }
+
+    fn draw_about_page(&self, out: &mut Vec<Draw>) {
+        slot_ui::draw_about(self.canvas(), self.sticker_face, out);
+        if let Some(back) = self.buttons_faces.as_ref().map(|f| [f.legend[0]]) {
+            // The About back is always the DMG grey, so always the dark Back (Roy).
+            let ink = slot_ui::theme::ink(true);
+            for (tex, w, x) in
+                slot_ui::centred_hints(self.canvas(), &back, slot_ui::LEGEND_GAP)
+            {
+                out.push(Draw::Tint {
+                    x,
+                    y: slot_ui::MENU_LEGEND_Y,
+                    w: w as f32,
+                    h: slot_ui::HINT_H as f32,
+                    tex,
+                    colour: ink.text,
+                });
+            }
+        }
     }
 
     fn draw_background(&self, out: &mut Vec<Draw>) {
@@ -1943,23 +2391,30 @@ impl App {
         if !own {
             hidden.push(QuickRow::WallpaperTint);
         }
+        if !slot_ui::theme::DARK_BOOK {
+            hidden.push(QuickRow::Booklet);
+        }
         if cfg!(not(feature = "retroachievements")) {
             hidden.push(QuickRow::RaToggle);
         }
         if !self.framed_panel() {
             hidden.push(QuickRow::GbaBezel);
-            // A 4:3 panel is the TV's own shape: the NES and SNES always fill it.
-            hidden.extend([QuickRow::NesSize, QuickRow::SnesSize]);
         } else {
-            // A 3:2 panel is the GBA's own shape: its picture is always 3:2 there (Roy).
-            hidden.push(QuickRow::GbaShape);
+            // A 3:2 panel draws the GBA and the Game Boys as they are, always.
+            hidden.extend([QuickRow::GbaShape, QuickRow::GbSize, QuickRow::GbcSize]);
         }
         // With Wi-Fi on the joined network's row is always there, saying how it is going; the
         // networks nearby show as many rows as were heard.
         if self.state.home_wifi_enabled {
             hidden.extend_from_slice(&QuickRow::NEARBY[self.nearby.len().min(8)..]);
+            hidden.extend_from_slice(&QuickRow::MINE[self.mine.len().min(4)..]);
+            if self.mine.is_empty() {
+                hidden.push(QuickRow::MineHeading);
+            }
         } else {
+            hidden.extend_from_slice(&QuickRow::MINE);
             hidden.extend_from_slice(&[
+                QuickRow::MineHeading,
                 QuickRow::ConnectedTo,
                 QuickRow::NearbyHeading,
                 QuickRow::OtherNetwork,
@@ -2014,6 +2469,36 @@ impl App {
     }
 
     /// X on a paired device: forgotten, pairing again needs its pairing mode.
+    /// X on a saved network: off the card; the cursor moves to the row above.
+    fn forget_mine(&mut self, row: QuickRow) {
+        let Some(ssid) = row.mine_slot().and_then(|k| self.mine.get(k)).cloned() else {
+            return;
+        };
+        self.drop_network(&ssid);
+        self.hud.toast(Toast::WifiForgotten, self.now());
+        self.refresh_mine();
+        let k = row.mine_slot().unwrap_or(0).min(self.mine.len().saturating_sub(1));
+        self.phase = Phase::QuickMenu {
+            row: if self.mine.is_empty() { QuickRow::ConnectedTo } else { QuickRow::MINE[k] },
+        };
+    }
+
+    /// The saved networks under My Networks, read from the card.
+    fn refresh_mine(&mut self) {
+        let away = [self.home_network(), self.joining.as_ref().map(|j| j.ssid().to_owned())];
+        self.mine = self
+            .root
+            .as_deref()
+            .map(slot_store::wifi::read)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|n| n.ssid)
+            .filter(|n| !away.iter().flatten().any(|a| a == n))
+            .take(QuickRow::MINE.len())
+            .collect();
+        self.nearby.retain(|s| !self.mine.contains(&s.ssid));
+    }
+
     fn forget_bt(&mut self, row: QuickRow) {
         let Some(d) = self.bt_device(row) else { return };
         if self.bt_busy.is_some() {
@@ -2088,6 +2573,14 @@ impl App {
         matches!(self.random_wallpaper, Some(Some(_)))
     }
 
+    pub fn set_about_sheet(&mut self, faces: Vec<(TexId, u32, u32)>) {
+        self.about_sheet = faces;
+    }
+
+    pub fn set_about_book(&mut self, faces: Vec<(TexId, u32, u32)>) {
+        self.about_book = faces;
+    }
+
     pub fn set_sticker_face(&mut self, face: TexId) {
         self.sticker_face = Some(face);
     }
@@ -2100,13 +2593,14 @@ impl App {
     pub fn set_spot_faces(
         &mut self,
         beam: TexId,
+        pool: [TexId; 3],
         rays: [TexId; 3],
         room: TexId,
-        under: TexId,
+        under: (TexId, TexId),
         edges: [TexId; Mould::ALL.len()],
     ) {
         for (_, shelf) in &mut self.shelves {
-            shelf.set_spot_faces(beam, rays, room, under, edges);
+            shelf.set_spot_faces(beam, pool, rays, room, under, edges);
         }
     }
 
@@ -2142,7 +2636,7 @@ impl App {
             // Every cart on the Favorites shelf is a favourite and carries its own mark (Roy).
             let on_favorites = *rack == Rack::Favorites;
             shelf.mark_starred(|c| on_favorites || state.is_favorite(c.platform, &c.stem));
-            shelf.set_spotlight(*rack == Rack::Deck && state.deck_spotlight);
+            shelf.set_spotlight(*rack == Rack::Deck);
             shelf.set_light_ground(light_ground);
             shelf.set_own_ground(own_ground);
         }
@@ -2266,6 +2760,11 @@ impl App {
 
     /// The empty slot of the shelf with its switch, off, its tab in the wall.
     fn draw_idle_slot(&self, out: &mut Vec<Draw>) {
+        let case = self.ps_case();
+        if let (true, Some(atlas)) = (case != 0, self.ps_atlas[case]) {
+            slot_ui::draw_ps_rest(self.canvas(), atlas[0], out);
+            return;
+        }
         slot_ui::draw_empty_slot_power(self.canvas(), self.slot_faces(), self.power_switch(), out);
     }
 
@@ -2312,9 +2811,32 @@ impl App {
         self.sgb_zoom_faces = Some(faces);
     }
 
-    pub fn set_slot_sets(&mut self, sets: Vec<(TexId, TexId)>, nes_lids: [TexId; 5]) {
+    pub fn set_slot_sets(&mut self, sets: Vec<(TexId, TexId)>, nes_lids: [TexId; 5], ps_atlas: [TexId; 2]) {
         self.slot_sets = Some(sets);
+        self.ps_atlas[0] = Some(ps_atlas);
         self.nes_lids = Some(nes_lids);
+    }
+
+    /// The PlayStation case whose band the shelf shows: its gold on the Favorites shelf, else with
+    /// Originals the one kept (or the studio's), else the Original grey.
+    fn ps_case(&self) -> usize {
+        if self.slot_platform() != Platform::Psx {
+            return 0;
+        }
+        if self.fav_gold().is_some() {
+            return slot_ui::PS_GOLD;
+        }
+        if self.originals() { self.tv_slot_case() } else { 0 }
+    }
+
+    /// The PlayStation case the frontend has to upload before it can be drawn.
+    pub fn ps_case_wanted(&self) -> Option<usize> {
+        let case = self.ps_case();
+        (case > 0 && self.ps_atlas[case].is_none()).then_some(case)
+    }
+
+    pub fn set_ps_atlas(&mut self, case: usize, atlas: [TexId; 2]) {
+        self.ps_atlas[case] = Some(atlas);
     }
 
     pub fn set_shelf_platform_face(&mut self, face: TexId, w: u32) {
@@ -2471,6 +2993,21 @@ impl App {
         self.shelves.get_mut(shelf)?.1.set_face(index, tex)
     }
 
+    /// Carts on the Recents shelf whose last-moment photo is still to find.
+    pub fn recents_photo_wants(&mut self) -> Vec<(usize, Platform, String)> {
+        let shelf = &mut self.shelves[RECENTS_AT].1;
+        shelf.recents_look = true;
+        shelf
+            .photo_wants()
+            .into_iter()
+            .filter_map(|i| shelf.carts.get(i).map(|c| (i, c.platform, c.stem.clone())))
+            .collect()
+    }
+
+    pub fn set_recents_photo(&mut self, i: usize, photo: Option<(TexId, f32)>) {
+        self.shelves[RECENTS_AT].1.set_photo(i, photo);
+    }
+
     pub fn set_cart_interior(&mut self, shelf: usize, index: usize, tex: TexId) -> Option<TexId> {
         self.shelves.get_mut(shelf)?.1.set_interior(index, tex)
     }
@@ -2545,9 +3082,45 @@ impl App {
     /// came out wrong in the SGB).
     fn video_mode(&self) -> VideoMode {
         match self.screen_platform() {
-            Platform::Gb | Platform::Gbc if self.state.gb_fullscreen => VideoMode::Stretch,
-            Platform::Gb | Platform::Gbc if self.state.gb_fill_height => VideoMode::FillHeight,
+            Platform::Gb => self.picture_mode(false),
+            Platform::Gbc => self.picture_mode(true),
             _ => VideoMode::Actual,
+        }
+    }
+
+    /// The Game Boy's or the Game Boy Color's picture size, each kept on its own.
+    fn picture_mode(&self, gbc: bool) -> VideoMode {
+        let (full, tall) = match gbc {
+            true => (self.state.gbc_fullscreen, self.state.gbc_fill_height),
+            false => (self.state.gb_fullscreen, self.state.gb_fill_height),
+        };
+        match (full, tall) {
+            (true, _) => VideoMode::Stretch,
+            (_, true) => VideoMode::FillHeight,
+            _ => VideoMode::Actual,
+        }
+    }
+
+    /// How the NES or SNES picture is drawn: the TV's 4:3, the console's own 8:7, or (on a
+    /// 3:2 panel) across the whole screen.
+    fn tv_size(&self, snes: bool) -> TvSize {
+        let (full, narrow) = match snes {
+            true => (self.state.tv_full_snes, self.state.tv_8x7_snes),
+            false => (self.state.tv_full_nes, self.state.tv_8x7_nes),
+        };
+        match (full && slot_gfx::framed(self.panel), narrow) {
+            (true, _) => TvSize::Full,
+            (_, true) => TvSize::Native,
+            _ => TvSize::Tv,
+        }
+    }
+
+    /// The playing NES or SNES picture is narrowed to 8:7.
+    pub fn tv_native(&self) -> bool {
+        match self.playing_platform() {
+            Platform::Nes => self.tv_size(false) == TvSize::Native,
+            Platform::Snes => self.tv_size(true) == TvSize::Native,
+            _ => false,
         }
     }
 
@@ -2579,14 +3152,33 @@ impl App {
         }
     }
 
+    /// L1 / R1 resize the Game Boy picture, also over the in-game menu pages and Save States
+    /// (they have no tabs there). Returns whether the button was taken.
+    fn picture_shoulder(&mut self, action: Action) -> bool {
+        if !matches!(self.screen_platform(), Platform::Gb | Platform::Gbc) {
+            return false;
+        }
+        match action {
+            Action::GbaDown(Btn::L1) => self.set_picture(self.video_mode().bigger()),
+            Action::GbaDown(Btn::R1) => self.set_picture(self.video_mode().smaller()),
+            _ => return false,
+        }
+        true
+    }
+
     fn set_picture(&mut self, mode: VideoMode) {
         let full = mode == VideoMode::Stretch;
         let tall = mode == VideoMode::FillHeight;
-        if (self.state.gb_fullscreen, self.state.gb_fill_height) == (full, tall) {
+        let gbc = self.screen_platform() == Platform::Gbc;
+        let (now_full, now_tall) = match gbc {
+            true => (&mut self.state.gbc_fullscreen, &mut self.state.gbc_fill_height),
+            false => (&mut self.state.gb_fullscreen, &mut self.state.gb_fill_height),
+        };
+        if (*now_full, *now_tall) == (full, tall) {
             return;
         }
-        self.state.gb_fullscreen = full;
-        self.state.gb_fill_height = tall;
+        *now_full = full;
+        *now_tall = tall;
         self.persist_soon();
     }
 
@@ -2645,7 +3237,9 @@ impl App {
     }
 
     fn screen_platform(&self) -> Platform {
-        if self.sgb_playing() {
+        if let Phase::GameSettings { console } = self.phase {
+            console
+        } else if self.sgb_playing() {
             Platform::Snes
         } else {
             self.platform
@@ -2818,6 +3412,7 @@ impl App {
             out.splice(snes_from..snes_from, shades);
         }
         slot_ui::set_sgb_band(self.sgb_band());
+        slot_ui::set_ps_band(self.slot_platform() == Platform::Psx);
     }
 
     /// Whether the slot is the Super Game Boy's top: the Game Boy carts go into it.
@@ -3070,16 +3665,12 @@ impl App {
         self.state.ff_speed
     }
 
-    pub fn ff_sound(&self) -> bool {
-        self.state.ff_sound
-    }
-
     pub fn screen_shader(&self) -> Shader {
         match self.playing_platform() {
             Platform::Gba => self.state.shader_gba,
             Platform::Gb => self.state.shader_gb,
             Platform::Gbc => self.state.shader_gbc,
-            Platform::Nes | Platform::Snes => Shader::Off,
+            Platform::Nes | Platform::Snes | Platform::Psx => Shader::Off,
         }
     }
 
@@ -3102,7 +3693,16 @@ impl App {
 
     /// The console the game plays on, for its screen and menus: the SNES for a Game Boy game in
     /// the Super Game Boy.
+    /// The console the game manual belongs to: the game's own, so a Game Boy game in the Super
+    /// Game Boy keeps the Game Boy booklet while its menu looks like the SNES's.
+    pub fn manual_platform(&self) -> Platform {
+        self.seated_cart().map_or(self.platform, |c| c.platform)
+    }
+
     pub fn playing_platform(&self) -> Platform {
+        if let Phase::GameSettings { console } = self.phase {
+            return console;
+        }
         if self.sgb_playing() {
             return Platform::Snes;
         }
@@ -3120,7 +3720,7 @@ impl App {
             Platform::Gb => self.state.gb_black_border,
             Platform::Gbc => self.state.gbc_black_border,
             Platform::Gba => self.state.gba_black_border,
-            Platform::Nes | Platform::Snes => false,
+            Platform::Nes | Platform::Snes | Platform::Psx => false,
         }
     }
 
@@ -3151,6 +3751,10 @@ impl App {
     }
 
     fn slot_index(&self) -> usize {
+        // The PlayStation's band, the last set.
+        if self.slot_platform() == Platform::Psx {
+            return self.slot_sets.as_ref().map_or(0, |s| s.len().saturating_sub(1));
+        }
         // With the Super Game Boy in, the Game Boy carts go into its top: its own colours,
         // whatever the theme.
         if let (true, Platform::Gb | Platform::Gbc) = (self.sgb, self.slot_platform()) {
@@ -3183,7 +3787,7 @@ impl App {
             Platform::Gba => 0,
             Platform::Gb | Platform::Gbc => 1,
             Platform::Nes => 2,
-            Platform::Snes => 3,
+            Platform::Snes | Platform::Psx => 3,
         };
         kind * 2 + usize::from(self.light())
     }
@@ -3196,6 +3800,7 @@ impl App {
     fn tv_slot_kept(&self) -> u8 {
         match self.slot_platform() {
             Platform::Snes => self.state.slot_case_snes,
+            Platform::Psx => self.state.slot_case_psx,
             _ => self.state.slot_case_nes,
         }
     }
@@ -3207,7 +3812,8 @@ impl App {
             .as_ref()
             .and_then(|p| p.slot_case())
             .unwrap_or(usize::from(self.tv_slot_kept()));
-        if case < slot_ui::TV_SLOT_CASES.len() { case } else { 0 }
+        let cases = if self.slot_platform() == Platform::Psx { slot_ui::PS_SLOT_CASES.len() } else { slot_ui::TV_SLOT_CASES.len() };
+        if case < cases { case } else { 0 }
     }
 
     /// The Game Boy slot case the shelf shows (1.. in slot_ui::GB_SLOT_CASES), for the
@@ -3277,7 +3883,7 @@ impl App {
             Platform::Gbc => 2,
             Platform::Gba => 3,
             Platform::Nes => 4,
-            Platform::Snes => 5,
+            Platform::Snes | Platform::Psx => 5,
         })
     }
 
@@ -3296,10 +3902,15 @@ impl App {
         if self.fav_gold().is_some() {
             return true;
         }
+        // the PlayStation's band is its grey whatever the theme: dark ink on it
+        if self.slot_platform() == Platform::Psx && !self.originals() {
+            return true;
+        }
         match self.originals() {
             true => match self.slot_platform() {
                 Platform::Gb | Platform::Gbc | Platform::Gba => slot_ui::GB_SLOT_CASES[self.gb_slot_case()].light,
                 Platform::Nes | Platform::Snes => slot_ui::TV_SLOT_CASES[self.tv_slot_case()].light,
+                Platform::Psx => slot_ui::PS_SLOT_CASES[self.tv_slot_case()].light,
             },
             false => self.light(),
         }
@@ -3339,7 +3950,7 @@ impl App {
             Platform::Gb => self.state.pixel_transparency_gb,
             Platform::Gbc => self.state.pixel_transparency_gbc,
             Platform::Gba => self.state.pixel_transparency_gba,
-            Platform::Nes | Platform::Snes => false,
+            Platform::Nes | Platform::Snes | Platform::Psx => false,
         }
     }
 
@@ -3358,6 +3969,7 @@ impl App {
             Platform::Gba => self.state.sharp_pixels_gba,
             Platform::Nes => self.state.sharp_pixels_nes,
             Platform::Snes => self.state.sharp_pixels_snes,
+            Platform::Psx => self.state.sharp_pixels_psx,
         }
     }
 
@@ -3370,7 +3982,7 @@ impl App {
             Platform::Gb => self.state.lcd_ghosting_gb,
             Platform::Gbc => self.state.lcd_ghosting_gbc,
             Platform::Gba => self.state.lcd_ghosting_gba,
-            Platform::Nes | Platform::Snes => false,
+            Platform::Nes | Platform::Snes | Platform::Psx => false,
         }
     }
 
@@ -3393,6 +4005,13 @@ impl App {
                 mask: s.tv_mask_snes,
                 afterglow: s.tv_afterglow_snes,
             },
+            Platform::Psx if s.tv_filter_psx => TvLook {
+                cable: s.tv_cable_psx,
+                colors: s.psx_colors,
+                scanlines: s.tv_scanlines_psx,
+                mask: s.tv_mask_psx,
+                afterglow: s.tv_afterglow_psx,
+            },
             _ => return None,
         };
         Some(look)
@@ -3404,14 +4023,30 @@ impl App {
         match row {
             QuickRow::NesCable => s.tv_cable_nes = step_cable(s.tv_cable_nes, right),
             QuickRow::SnesCable => s.tv_cable_snes = step_cable(s.tv_cable_snes, right),
+            QuickRow::PsxCable => s.tv_cable_psx = step_cable(s.tv_cable_psx, right),
             QuickRow::NesColors => s.nes_colors = step_colors(s.nes_colors, right),
             QuickRow::SnesColors => s.snes_colors = step_colors(s.snes_colors, right),
-            QuickRow::NesScanlines => s.tv_scanlines_nes = !s.tv_scanlines_nes,
-            QuickRow::SnesScanlines => s.tv_scanlines_snes = !s.tv_scanlines_snes,
+            QuickRow::PsxColors => s.psx_colors = step_colors(s.psx_colors, right),
+            // CRT Filter is the old Scanlines, Mask and Afterglow in one switch: any of them
+            // on shows as on, a press sets all three.
+            QuickRow::NesScanlines => {
+                let on = !(s.tv_scanlines_nes || s.tv_mask_nes || s.tv_afterglow_nes);
+                (s.tv_scanlines_nes, s.tv_mask_nes, s.tv_afterglow_nes) = (on, on, on);
+            }
+            QuickRow::SnesScanlines => {
+                let on = !(s.tv_scanlines_snes || s.tv_mask_snes || s.tv_afterglow_snes);
+                (s.tv_scanlines_snes, s.tv_mask_snes, s.tv_afterglow_snes) = (on, on, on);
+            }
+            QuickRow::PsxScanlines => {
+                let on = !(s.tv_scanlines_psx || s.tv_mask_psx || s.tv_afterglow_psx);
+                (s.tv_scanlines_psx, s.tv_mask_psx, s.tv_afterglow_psx) = (on, on, on);
+            }
             QuickRow::NesMask => s.tv_mask_nes = !s.tv_mask_nes,
             QuickRow::SnesMask => s.tv_mask_snes = !s.tv_mask_snes,
+            QuickRow::PsxMask => s.tv_mask_psx = !s.tv_mask_psx,
             QuickRow::NesAfterglow => s.tv_afterglow_nes = !s.tv_afterglow_nes,
             QuickRow::SnesAfterglow => s.tv_afterglow_snes = !s.tv_afterglow_snes,
+            QuickRow::PsxAfterglow => s.tv_afterglow_psx = !s.tv_afterglow_psx,
             _ => return false,
         }
         // A choice made in the menu shows: the effects come back on with it.
@@ -3421,6 +4056,11 @@ impl App {
             | QuickRow::NesScanlines
             | QuickRow::NesMask
             | QuickRow::NesAfterglow => s.tv_filter_nes = true,
+            QuickRow::PsxCable
+            | QuickRow::PsxColors
+            | QuickRow::PsxScanlines
+            | QuickRow::PsxMask
+            | QuickRow::PsxAfterglow => s.tv_filter_psx = true,
             _ => s.tv_filter_snes = true,
         }
         true
@@ -3429,6 +4069,9 @@ impl App {
     /// Whether this game shows in one of the Game Boy palettes, rather than in its own GBC
     /// colours (Color Palettes off), which take the GBC's screen.
     pub fn gb_palette_live(&self) -> bool {
+        if let Phase::GameSettings { console } = self.phase {
+            return console == Platform::Gb && self.state.gb_palettes;
+        }
         self.palette_live
     }
 
@@ -3491,6 +4134,14 @@ impl App {
         self.link_player
     }
 
+    pub fn gbc_colour(&self) -> u8 {
+        self.state.gbc_colour.min(2)
+    }
+
+    pub fn take_gbc_colour(&mut self) -> Option<u8> {
+        self.gbc_colour_pending.take()
+    }
+
     pub fn take_lcd_ghosting(&mut self) -> Option<bool> {
         self.lcd_ghosting_pending.take()
     }
@@ -3501,6 +4152,28 @@ impl App {
 
     pub fn sgb_border(&self) -> u8 {
         self.state.sgb_border
+    }
+
+    pub fn take_disc(&mut self) -> Option<u32> {
+        self.disc_pending.take()
+    }
+
+    /// How many discs the PlayStation game in the slot has (1 for a single disc).
+    fn disc_count(&self) -> u32 {
+        match self.seated_cart() {
+            Some(c) if c.platform == Platform::Psx && c.rom.file_stem().and_then(|s| s.to_str()).and_then(slot_store::disc_number).is_some() => {
+                slot_store::sibling_discs(&c.rom).len() as u32
+            }
+            _ => 1,
+        }
+    }
+
+    /// The disc in the drive, from 0: the first for a game just put in.
+    fn current_disc(&self) -> u32 {
+        match self.seated_cart() {
+            Some(c) if c.stem == self.disc.0 => self.disc.1,
+            _ => 0,
+        }
     }
 
     pub fn take_tv_changed(&mut self) -> bool {
@@ -3594,6 +4267,10 @@ impl App {
         self.refuse_seated();
     }
 
+    pub fn selected_cart(&self) -> Option<&Cart> {
+        self.shelf().carts.get(self.shelf().index)
+    }
+
     pub fn selected_stem(&self) -> Option<&str> {
         self.shelf()
             .carts
@@ -3606,6 +4283,9 @@ impl App {
     }
 
     pub fn poweroff(&mut self) {
+        if let Some(stem) = self.eject_flush.take() {
+            self.flush_eject(&stem);
+        }
         self.settle_saves();
         if let Some(power) = &mut self.power {
             power.poweroff();
@@ -3613,6 +4293,9 @@ impl App {
     }
 
     pub fn apply(&mut self, action: Action) {
+        if matches!(action, Action::PowerPress | Action::PowerTap | Action::PowerHold | Action::PowerCancel | Action::PowerOff) {
+            eprintln!("slot: power: {action:?} at {} ms, {}", self.now(), if matches!(self.phase, Phase::Doze { .. }) { "asleep" } else { "awake" });
+        }
         // Asleep by POWER: the buttons are locked, only POWER (or the lid) wakes it.
         if self.doze_locked
             && matches!(self.phase, Phase::Doze { .. })
@@ -3697,7 +4380,7 @@ impl App {
             return self.shots_input(action);
         }
         if let Phase::SetClock {
-            picker, from_menu, ..
+            picker, from_menu, night, ..
         } = &mut self.phase
         {
             match action {
@@ -3708,7 +4391,7 @@ impl App {
                 Action::GbaDown(Btn::A) | Action::Insert => self.confirm_clock(),
                 Action::GbaDown(Btn::B) if *from_menu => {
                     self.phase = Phase::QuickMenu {
-                        row: QuickRow::DateTime,
+                        row: night.unwrap_or(QuickRow::DateTime),
                     }
                 }
                 _ => {}
@@ -3728,14 +4411,26 @@ impl App {
         }
         if self.in_game_menu.is_none() {
             self.cheat_page = None;
+            self.ach_page = None;
             self.ra_view = None;
+            self.reader = None;
+        }
+        if let (Some(_), Some(_), Phase::Playing { .. }) =
+            (self.in_game_menu, self.ach_page, &self.phase)
+        {
+            if action != Action::Eject {
+                return self.ach_input(action);
+            }
         }
         if let (Some(_), Some(_), Phase::Playing { .. }) =
             (self.in_game_menu, self.ra_view, &self.phase)
         {
-            if action != Action::Eject {
-                return self.ra_input(action);
-            }
+            return self.ra_input(action);
+        }
+        if let (Some(_), Some(_), Phase::Playing { .. }) =
+            (self.in_game_menu, self.reader, &self.phase)
+        {
+            return self.reader_input(action);
         }
         if let (Some(_), Some(_), Phase::Playing { .. }) =
             (self.in_game_menu, self.cheat_page, &self.phase)
@@ -3805,11 +4500,37 @@ impl App {
                 }
                 Action::Eject => self.eject(),
                 Action::GameMenu => self.game_menu_shortcut(),
-                Action::QuickMenu if self.state.in_game_menu => {
+                Action::QuickMenu if self.reader_back() => {}
+                Action::QuickMenu if self.ra_back() => {}
+                Action::QuickMenu => {
                     // The menu opens on its first row: the achievements button when it shows.
                     let hidden = self.in_game_hidden();
                     let first = QuickRow::Achievements.shown(&hidden).first().copied();
-                    self.tap_in_game_menu(Some(first.unwrap_or(QuickRow::States)))
+                    // ... or, put away while reading the manual, at that page again (Roy
+                    // 20-nov: only there; anywhere else it opens at the cover).
+                    let last = self
+                        .game_menu_last
+                        .take()
+                        .filter(|(r, spread)| {
+                            (*r == QuickRow::Instructions && spread.is_some() && self.man_ready() || *r == QuickRow::Achievements && self.ra_last.is_some())
+                                && !hidden.contains(r)
+                        });
+                    match last {
+                        Some((row, spread)) => {
+                            self.tap_in_game_menu(Some(row));
+                            self.man_view = spread;
+                            if row == QuickRow::Achievements {
+                                if let Some((view, cover)) = self.ra_last.take() {
+                                    self.ra_view = Some(view);
+                                    self.ra_cover = cover;
+                                    self.ra_dirty = true;
+                                }
+                            }
+                            // Straight back up at the page: no cover in between.
+                            slot_ui::book_skip_cover();
+                        }
+                        None => self.tap_in_game_menu(Some(first.unwrap_or(QuickRow::States))),
+                    }
                 }
                 Action::Polaroids => self.double_tap_states(),
                 Action::SaveState => self.save_state(),
@@ -3831,6 +4552,7 @@ impl App {
                 }
             }
             Phase::Polaroids { .. } => match action {
+                _ if self.picture_shoulder(action) => {}
                 Action::ShelfLeft | Action::GbaDown(Btn::Left) => self.flick(Polaroids::left),
                 Action::ShelfRight | Action::GbaDown(Btn::Right) => self.flick(Polaroids::right),
                 Action::GbaDown(Btn::A) => self.load_selected(),
@@ -3838,11 +4560,34 @@ impl App {
                 Action::GbaDown(Btn::Y) => self.ask_state_delete(),
                 _ => {}
             },
-            Phase::About if action == Action::GbaDown(Btn::B) || action == Action::QuickMenu => {
+            Phase::About if action == Action::QuickMenu => {
+                self.about_sheet_open = 0;
+                self.phase = Phase::Shelf
+            }
+            Phase::About if action == Action::GbaDown(Btn::A) && !self.about_sheet.is_empty() => {
+                self.about_sheet_open = (self.about_sheet_open + 1) % (slot_ui::SHEET_PAGES + 1);
+            }
+            Phase::About if action == Action::GbaDown(Btn::B) && self.about_sheet_open > 0 => {
+                self.about_sheet_open = 0;
+            }
+            Phase::About if action == Action::GbaDown(Btn::B) => {
                 self.phase = Phase::QuickMenu {
                     row: QuickRow::About,
                 }
             }
+            Phase::GameSettings { console } => self.game_settings_input(console, action),
+            Phase::ScreenColorsPage => match action {
+                Action::GbaDown(Btn::A) => self.open_explained(),
+                Action::GbaDown(Btn::B) => {
+                    self.phase = Phase::QuickMenu {
+                        row: self.explain_row,
+                    }
+                }
+                Action::QuickMenu => {
+                    self.menu_home();
+                }
+                _ => {}
+            },
             Phase::ScreenColors => {
                 let now = self.now() as u64;
                 let cal = &mut self.calibrate;
@@ -3858,14 +4603,15 @@ impl App {
                         cal.console_input(now, |_| {});
                         self.save_screen_colors();
                     }
-                    Action::GbaDown(Btn::B) | Action::QuickMenu => self.close_screen_colors(),
+                    Action::GbaDown(Btn::B) => self.close_screen_colors(),
+                    Action::QuickMenu => {}
                     // Any other button only brings the bars back.
                     Action::GbaDown(_) => cal.console_input(now, |_| {}),
                     _ => {}
                 }
             }
             Phase::Buttons { page } => {
-                let n = slot_ui::BUTTON_PAGES.len();
+                let n = slot_ui::BUTTON_SHEETS;
                 match action {
                     Action::ShelfLeft | Action::GbaDown(Btn::Left) | Action::GbaDown(Btn::L1) => {
                         self.phase = Phase::Buttons {
@@ -3877,11 +4623,13 @@ impl App {
                             page: (page + 1) % n,
                         }
                     }
-                    Action::GbaDown(Btn::B) | Action::QuickMenu => {
+                    Action::GbaDown(Btn::B) => {
+                        self.set_contents_sub(page.min(n - 1));
                         self.phase = Phase::QuickMenu {
                             row: QuickRow::Buttons,
                         }
                     }
+                    Action::QuickMenu => self.phase = Phase::Shelf,
                     _ => {}
                 }
             }
@@ -3891,19 +4639,22 @@ impl App {
     }
 
     /// MENU on a main-menu page (General, Wi-Fi, Manager, Achievements, About, Buttons, Screen
-    /// Calibration, the clock, a list or keyboard page): everything closes and the shelf shows.
+    /// Calibration (back to the booklet), the clock, a list or keyboard page): everything closes and the shelf shows.
     /// In a game, and on the shelf itself, MENU keeps its own job.
     fn menu_home(&mut self) -> bool {
         let in_menu = match &self.phase {
-            Phase::QuickMenu { .. } | Phase::About | Phase::Buttons { .. } | Phase::ScreenColors => true,
+            Phase::QuickMenu { .. } | Phase::About | Phase::Buttons { .. } | Phase::ScreenColors | Phase::ScreenColorsPage => true,
             Phase::SetClock { from_menu, .. } => *from_menu,
             _ => false,
         };
         if !in_menu || self.game_menu.is_some() || self.in_game_menu.is_some() {
             return false;
         }
+        // Screen Calibration: MENU saves and closes the menu, B goes one page back (Roy 6-dec).
         if matches!(self.phase, Phase::ScreenColors) {
             self.close_screen_colors();
+            self.phase = Phase::Shelf;
+            return true;
         }
         // A list page stops what it runs (Manager, WPS) as on B.
         if self.list_page.as_ref().is_some_and(|p| !p.closing()) {
@@ -3916,13 +4667,80 @@ impl App {
     }
 
     fn open_quick_menu(&mut self) {
+        self.calib_tab = false;
+        slot_ui::set_calib_tab(false);
+        self.set_contents_sub(0);
         self.phase = Phase::QuickMenu {
             row: QuickRow::MAIN[0],
         };
     }
 
+    /// The pages of a contents chapter that has its own entries (General, Wi-Fi & Bluetooth).
+    fn contents_pages(&self, row: QuickRow) -> Vec<QuickRow> {
+        let g = match row {
+            QuickRow::General => 1,
+            QuickRow::Network => 2,
+            // The Buttons sheets: three entries, each opens its sheet.
+            QuickRow::Buttons => return vec![QuickRow::Buttons; slot_ui::BUTTON_SHEETS],
+            _ => return Vec::new(),
+        };
+        let hidden = self.hidden_rows();
+        QuickRow::TAB_GROUPS[g].iter().filter_map(|(page, _)| page[0].shown(&hidden).first().copied()).collect()
+    }
+
+    fn set_contents_sub(&mut self, n: usize) {
+        self.contents_sub = n;
+        slot_ui::set_contents_sub(n);
+    }
+
+    /// The contents lists Shelf, Clock, Device, Wi-Fi and Bluetooth as entries of their own:
+    /// the focus steps over them and A opens that page (Roy 28-nov).
     fn quick_menu_input(&mut self, row: QuickRow, action: Action) {
+        // The main menu is the v1.3.2 list again: Up and Down step over its rows.
+        let contents = false && row.page() == QuickRow::MAIN.as_slice();
+        if contents {
+            let pages = self.contents_pages(row);
+            match action {
+                Action::GbaDown(Btn::Down) if self.contents_sub + 1 < pages.len() => {
+                    return self.set_contents_sub(self.contents_sub + 1);
+                }
+                Action::GbaDown(Btn::Up) if self.contents_sub > 0 => {
+                    return self.set_contents_sub(self.contents_sub - 1);
+                }
+                Action::GbaDown(Btn::A) if !pages.is_empty() => {
+                    let page = pages[self.contents_sub.min(pages.len() - 1)];
+                    if row == QuickRow::Buttons {
+                        self.phase = Phase::Buttons { page: self.contents_sub };
+                        return;
+                    }
+                    self.phase = Phase::QuickMenu { row: page };
+                    return;
+                }
+                _ => {}
+            }
+        }
+        let tab = row.tabs(&self.hidden_rows());
+        self.quick_menu_rows(row, action);
+        if let Phase::QuickMenu { row: new } = self.phase {
+            if contents && new != row && new.page() == QuickRow::MAIN.as_slice() {
+                let n = if action == Action::GbaDown(Btn::Up) { self.contents_pages(new).len().saturating_sub(1) } else { 0 };
+                self.set_contents_sub(n);
+            } else if !contents && new.page() == QuickRow::MAIN.as_slice() {
+                // Back on the contents from a page: the focus on that page's entry.
+                let n = match tab {
+                    Some((1 | 2, t)) => t,
+                    _ => 0,
+                };
+                self.set_contents_sub(n);
+            }
+        }
+    }
+
+    fn quick_menu_rows(&mut self, row: QuickRow, action: Action) {
         let row = match action {
+            Action::GbaDown(Btn::Up | Btn::Down) if row == QuickRow::ScreenColors && !self.calib_tab => {
+                row.step_on(&QuickRow::MAIN, &self.hidden_rows(), action == Action::GbaDown(Btn::Down))
+            }
             Action::GbaDown(Btn::Up) => row.up(&self.hidden_rows()),
             Action::GbaDown(Btn::Down) => row.down(&self.hidden_rows()),
             Action::GbaDown(Btn::Left) => return self.change_setting(row, false),
@@ -3933,11 +4751,19 @@ impl App {
             },
             Action::GbaDown(Btn::A) => return self.open_quick_row(row),
             Action::GbaDown(Btn::X) if row.bt_mine().is_some() => return self.forget_bt(row),
-            Action::GbaDown(Btn::B) | Action::QuickMenu => {
+            Action::GbaDown(Btn::X) if row.mine_slot().is_some() => return self.forget_mine(row),
+            Action::GbaDown(Btn::B) => {
+                self.calib_tab = false;
+                slot_ui::set_calib_tab(false);
                 self.phase = match row.parent() {
                     Some(row) => Phase::QuickMenu { row },
                     None => Phase::Shelf,
                 };
+                return;
+            }
+            // MENU closes the booklet from any page (Roy 16-nov).
+            Action::QuickMenu => {
+                self.phase = Phase::Shelf;
                 return;
             }
             _ => return,
@@ -3946,6 +4772,13 @@ impl App {
     }
 
     fn in_game_menu_input(&mut self, row: QuickRow, action: Action) {
+        if self.picture_shoulder(action) {
+            return;
+        }
+        // The explain page only shows while the booklet moves: no buttons then.
+        if self.game_explain.is_some() {
+            return;
+        }
         let hidden = self.in_game_hidden();
         self.in_game_menu = match action {
             Action::GbaDown(Btn::Up) => Some(row.up(&hidden)),
@@ -3953,24 +4786,62 @@ impl App {
             Action::GbaDown(Btn::Left) => return self.change_setting(row, false),
             Action::GbaDown(Btn::Right) => return self.change_setting(row, true),
             Action::GbaDown(Btn::A) => return self.open_in_game_row(row),
-            Action::GbaDown(Btn::B) => row.parent_in_game(),
+            // The Screen page is the console's own menu: B saves and closes it, and the booklet
+            // comes back at the page it dropped from (Roy 21-nov: always back to the booklet).
+            Action::GbaDown(Btn::B) if Self::console_page(row) && row.page() != QuickRow::PLAY.as_slice() => {
+                let up = row.parent_in_game();
+                self.screen_linger = Some((row, self.now() as u64 + slot_ui::SLOW_LEAD + 400));
+                return self.tap_in_game_menu(up);
+            }
+            Action::GbaDown(Btn::B) => {
+                let up = row.parent_in_game();
+                if up.is_none() {
+                    self.game_menu_last = Some((row, None));
+                }
+                up
+            }
             Action::QuickMenu => return self.tap_in_game_menu(None),
             Action::Polaroids => return self.double_tap_states(),
             _ => return,
         };
     }
 
+    /// A on a row that leaves the booklet for a screen of its own: its explain page turns in
+    /// first, then the booklet drops (Roy 21-nov).
     fn open_in_game_row(&mut self, row: QuickRow) {
+        // The main menu is the console's own now: no booklet explain page in between.
+        let kind: Option<usize> = None;
+        match kind {
+            Some(kind) => {
+                self.explain_drawn.set(false);
+                self.game_explain = Some((kind, self.now() as u64 + GAME_EXPLAIN_GO_MS, true, row));
+            }
+            None => self.open_in_game_now(row),
+        }
+    }
+
+    fn open_in_game_now(&mut self, row: QuickRow) {
         match row {
             QuickRow::Resume => self.in_game_menu = None,
+            QuickRow::States if self.no_states() => self.refuse(),
             QuickRow::States => self.open_states(),
+            QuickRow::Instructions if !self.man_ready() && self.man_net_failed && !self.man_busy => self.hud.toast(Toast::ConnectionFailed, self.now()),
+            QuickRow::Instructions if !self.man_ready() => self.refuse(),
+            QuickRow::Instructions => self.open_reader(),
             QuickRow::Cheats => self.open_cheats(),
             // Cheats on: achievements wait, so the button is off and shakes no, like States
             // with nothing saved (Roy 2026-11-12).
-            QuickRow::Achievements if Self::ra_paused() => self.refuse(),
+            QuickRow::Achievements if Self::ra_paused() || !Self::ra_on() => self.refuse(),
+            // The console window (Roy 27-nov); the Panini booklet stays behind it, unused.
+            QuickRow::Achievements if self.screen_menu_on() => self.ach_page = Some((0, false, false)),
             QuickRow::Achievements => {
                 self.ra_view = Some((0, 0, false));
+                self.ra_cover = 1;
                 self.ra_dirty = true;
+                self.reader_since = self.now();
+                self.reader_hint_at = self.now();
+                self.reader_from_menu = true;
+                self.reader_drop_until = 0;
             }
             QuickRow::GameScreenshots => self.open_shots(true),
             QuickRow::ExitGame => self.eject(),
@@ -3980,8 +4851,8 @@ impl App {
                 let hidden = self.in_game_hidden();
                 if let Some(child) = row.child().and_then(|c| c.shown(&hidden).first().copied()) {
                     self.in_game_menu = Some(child);
-                } else if self.quick_value(row).and_then(QuickValue::switch).is_some() {
-                    // A on a switch flips it, as Left / Right do, like the main menu.
+                } else if self.quick_value(row).is_some() {
+                    // A steps a setting on, as Right does, like the main menu.
                     self.change_setting(row, true);
                 }
             }
@@ -3989,6 +4860,12 @@ impl App {
     }
 
     /// The seated or playing cart, and its platform.
+    /// The game is up and its screen fully lit: only then the booklet's cover and manual are
+    /// fetched, decoded and uploaded, so none of that work lands in the opening animation.
+    pub fn booklet_settled(&self) -> bool {
+        matches!(self.phase, Phase::Playing { .. } | Phase::Polaroids { .. }) && self.screen >= 1.0
+    }
+
     pub fn cart_in_slot(&self) -> Option<(Platform, String)> {
         let stem = match &self.phase {
             Phase::Playing { cart } | Phase::Inserting { cart, .. } => cart.clone(),
@@ -4026,9 +4903,10 @@ impl App {
         self.cheats_pending.take()
     }
 
-    /// Whether the robber shows: a cheat is on and the Cheat Icon setting allows it.
-    fn cheat_icon_shown(&self) -> bool {
-        self.state.cheat_icon && self.cheats_on()
+    /// Whether the struck-out trophy shows: a cheat is on while RetroAchievements would count
+    /// for this game (nothing when RetroAchievements is off).
+    pub fn cheat_icon_shown(&self) -> bool {
+        Self::ra_on() && self.cheats_on()
     }
 
     pub fn cheats_on(&self) -> bool {
@@ -4092,6 +4970,11 @@ impl App {
         }
     }
 
+    /// This build has RetroAchievements at all.
+    fn ra_capable() -> bool {
+        cfg!(feature = "retroachievements")
+    }
+
     /// RetroAchievements counts for the playing game.
     fn ra_on() -> bool {
         #[cfg(feature = "retroachievements")]
@@ -4125,6 +5008,24 @@ impl App {
         self.ra_button = Some(t);
     }
 
+    /// The achievements of this game are still being fetched (login, set): the button shows
+    /// a spinner until the list is there or RetroAchievements has answered no.
+    fn ach_loading(&self) -> bool {
+        #[cfg(feature = "retroachievements")]
+        {
+            use slot_achievements::State;
+            if Self::ra_paused() {
+                return false;
+            }
+            let st = crate::ra::STATUS.lock().unwrap();
+            st.list.is_empty() && st.info.as_ref().is_some_and(|i| matches!(i.state, State::LoggingIn | State::LoggedIn | State::Loading))
+        }
+        #[cfg(not(feature = "retroachievements"))]
+        {
+            false
+        }
+    }
+
     /// Achievements wait while cheats are on.
     pub fn ra_paused() -> bool {
         #[cfg(feature = "retroachievements")]
@@ -4142,44 +5043,85 @@ impl App {
         self.ra_toast_at.is_some_and(|at| self.now().saturating_sub(at) < RA_TOAST_MS)
     }
 
-    pub fn ra_toast_tex(&self) -> Option<(TexId, u32, u32)> {
-        self.ra_toast
-    }
-
-    /// Show the unlock bar drawn into `tex`.
-    pub fn show_ra_toast(&mut self, tex: (TexId, u32, u32)) {
-        self.ra_toast = Some(tex);
+    /// Show an unlock: a tab drawn into the game picture at the console's own pixels.
+    pub fn show_ra_unlock(&mut self, title: String) {
+        self.ra_unlock = Some(title);
         self.ra_toast_at = Some(self.now());
         self.buzz(Buzz::Achievement);
     }
 
-    /// The bar drops in from above with a little overshoot, waits, and slides back up.
-    fn draw_ra_toast(&self, out: &mut Vec<Draw>) {
-        let (Some((tex, w, h)), Some(at)) = (self.ra_toast, self.ra_toast_at) else {
-            return;
-        };
-        let t = self.now().saturating_sub(at);
-        if t >= RA_TOAST_MS {
-            return;
+    /// The tab drops in with a little overshoot, waits, and slides back up: how far down it is.
+    fn ra_unlock_down(&self) -> Option<f32> {
+        Self::tab_down(self.now().saturating_sub(self.ra_toast_at?), RA_TOAST_MS)
+    }
+
+    fn tab_down(t: Millis, total: Millis) -> Option<f32> {
+        if t >= total {
+            return None;
         }
-        let h = h as f32;
         let ease_back = |x: f32| {
             let (c1, c3) = (1.70158, 2.70158);
             1.0 + c3 * (x - 1.0).powi(3) + c1 * (x - 1.0).powi(2)
         };
-        let shown = match t {
+        Some(match t {
             t if t < 320 => ease_back(t as f32 / 320.0),
-            t if t > RA_TOAST_MS - 260 => 1.0 - ((t - (RA_TOAST_MS - 260)) as f32 / 260.0).powi(2),
+            t if t > total - 260 => 1.0 - ((t - (total - 260)) as f32 / 260.0).powi(2),
             _ => 1.0,
+        })
+    }
+
+    /// The picture shape was switched in play: a tab with its name drops into the picture.
+    fn show_ratio_note(&mut self, text: &str) {
+        self.ratio_note = Some((text.to_string(), self.now()));
+    }
+
+    /// What the console draws over its own picture while playing: the unlock's tab and the
+    /// struck trophy while cheats keep RetroAchievements waiting. None with a menu over it.
+    pub fn show_fps(&self) -> bool {
+        self.state.show_fps
+    }
+
+    /// The tab for a toast or a switched picture shape, and how far it is down.
+    pub fn console_note(&self) -> Option<(String, f32)> {
+        let said = self.hud.said_at().filter(|(t, _)| *t != Toast::Achievement).map(|(t, at)| (t.text().to_uppercase(), at));
+        self.ratio_note.iter().cloned().chain(said).max_by_key(|(_, at)| *at).and_then(|(t, at)| {
+            Self::tab_down(self.now().saturating_sub(at), RATIO_NOTE_MS).map(|d| (t, d))
+        })
+    }
+
+    /// Whether the console paints toasts into the picture (also over its own menu).
+    pub fn toast_in_picture(&self) -> bool {
+        matches!(self.phase, Phase::Playing { .. })
+            && self.screen >= 1.0
+            && !self.shot_pending
+            && (self.console_marks().is_some() || self.screen_menu().is_some())
+    }
+
+    pub fn console_marks(&self) -> Option<(slot_ui::ConsoleLook, Option<(String, f32)>, bool, Option<(String, f32)>)> {
+        if !matches!(self.phase, Phase::Playing { .. })
+            || self.screen < 1.0
+            || self.in_game_menu_shown().is_some()
+            || self.game_menu.is_some()
+            || self.shot_pending
+        {
+            return None;
+        }
+        let unlock = self.ra_unlock_down().and_then(|d| self.ra_unlock.clone().map(|t| (t, d)));
+        let off = self.cheat_icon_shown();
+        let note = self.console_note();
+        (unlock.is_some() || off || note.is_some() || self.state.show_fps || self.console_speed().is_some())
+            .then(|| (self.console_look(), unlock, off, note))
+    }
+
+    /// Fast-forward (0 off, 1 held, 2 latched) and the rewind fill, drawn as the console's marks.
+    pub fn console_speed(&self) -> Option<(u8, Option<u8>)> {
+        let ff = match self.hud.ff() {
+            FfState::Off => 0,
+            FfState::Held => 1,
+            FfState::Latched => 2,
         };
-        out.push(Draw::Tex {
-            x: self.canvas().centred(w as f32),
-            y: (-h + h * shown).round(),
-            w: w as f32,
-            h,
-            tex,
-            alpha: 1.0,
-        });
+        let rw = self.hud.rewind_fill();
+        (ff > 0 || rw.is_some()).then_some((ff, rw))
     }
 
     pub fn ra_take_dirty(&mut self) -> bool {
@@ -4198,11 +5140,52 @@ impl App {
         let Some((page, sel, detail)) = self.ra_view else {
             return;
         };
+        // The cover and the black back: the booklet opens on its cover; arrows and A turn on,
+        // and past the last page comes the back, then round to the cover again (Roy 22-nov).
+        if self.ra_cover > 0 {
+            let total: usize = {
+                #[cfg(feature = "retroachievements")]
+                {
+                    crate::ra_page::pages(&crate::ra::STATUS.lock().unwrap().list)
+                }
+                #[cfg(not(feature = "retroachievements"))]
+                {
+                    1
+                }
+            };
+            match (action, self.ra_cover) {
+                (Action::GbaDown(Btn::B), _) => self.ra_view = None,
+                (Action::QuickMenu, _) => self.ra_put_away(),
+                (Action::GbaDown(Btn::Right | Btn::R1 | Btn::Down), 1) => {
+                    self.ra_cover = 0;
+                    self.ra_view = Some((0, 0, false));
+                }
+                (Action::GbaDown(Btn::Left | Btn::L1 | Btn::Up), 1) => {
+                    slot_ui::book_force_back();
+                    self.ra_cover = 2;
+                }
+                (Action::GbaDown(Btn::Right | Btn::R1 | Btn::Down), _) => {
+                    slot_ui::book_force_forward();
+                    self.ra_cover = 1;
+                }
+                (Action::GbaDown(Btn::Left | Btn::L1 | Btn::Up), _) => {
+                    self.ra_cover = 0;
+                    self.ra_view = Some((total.saturating_sub(1), 0, false));
+                }
+                _ => {}
+            }
+            self.ra_dirty = true;
+            return;
+        }
         let dir = match (action, detail) {
-            (Action::GbaDown(Btn::Left), false) => 'l',
-            (Action::GbaDown(Btn::Right), false) => 'r',
-            (Action::GbaDown(Btn::Up), false) => 'u',
-            (Action::GbaDown(Btn::Down), false) => 'd',
+            // Pages one after another (Roy 19-nov): the arrows move over the grid and turn the
+            // page only past its outermost card left or right; L1 / R1 a page at a time.
+            (Action::GbaDown(Btn::Left), false) => 'L',
+            (Action::GbaDown(Btn::Right), false) => 'R',
+            (Action::GbaDown(Btn::Up), false) => 'U',
+            (Action::GbaDown(Btn::Down), false) => 'D',
+            (Action::GbaDown(Btn::L1), false) => '<',
+            (Action::GbaDown(Btn::R1), false) => '>',
             (Action::GbaDown(Btn::Left | Btn::L1), true) => 'p',
             (Action::GbaDown(Btn::Right | Btn::R1), true) => 'n',
             (Action::GbaDown(Btn::A), false) => 'a',
@@ -4211,13 +5194,14 @@ impl App {
                 self.ra_view = None;
                 return;
             }
+            (Action::Eject, _) => return,
             (Action::QuickMenu, _) => {
-                self.ra_view = None;
-                self.tap_in_game_menu(None);
+                self.ra_put_away();
                 return;
             }
             _ => return,
         };
+        let (cur_page, cur_sel) = (page, sel);
         let (page, sel, detail) = match dir {
             'a' => (page, sel, Self::ra_step(page, sel, 'x') != (usize::MAX, 0)),
             'b' => (page, sel, false),
@@ -4226,8 +5210,53 @@ impl App {
                 (p, s, detail)
             }
         };
+        // Past the outermost card of the first page: the cover; past the last page: the back.
+        if !detail && (page, sel) == (cur_page, cur_sel) {
+            let total = {
+                #[cfg(feature = "retroachievements")]
+                {
+                    crate::ra_page::pages(&crate::ra::STATUS.lock().unwrap().list)
+                }
+                #[cfg(not(feature = "retroachievements"))]
+                {
+                    1
+                }
+            };
+            match dir {
+                'L' | '<' if page == 0 => self.ra_cover = 1,
+                'R' | '>' if page + 1 >= total => self.ra_cover = 2,
+                _ => {}
+            }
+        }
         self.ra_view = Some((page, sel, detail));
         self.ra_dirty = true;
+    }
+
+    /// MENU tap in the booklet: it goes away to the game as the manual does, and a MENU tap in
+    /// the game brings it back at the same page (Roy 22-nov).
+    fn ra_put_away(&mut self) {
+        self.ra_last = self.ra_view.map(|v| (v, self.ra_cover));
+        self.reader_drop_until = self.now() + 720;
+        self.ra_view = None;
+        self.tap_in_game_menu(None);
+    }
+
+    /// MENU tapped in the game after the achievements booklet was put away: back at its page.
+    fn ra_back(&mut self) -> bool {
+        let Some((view, cover)) = self.ra_last.take() else { return false };
+        if !Self::ra_on() || Self::ra_paused() {
+            return false;
+        }
+        self.tap_in_game_menu(Some(QuickRow::Achievements));
+        self.ra_view = Some(view);
+        self.ra_cover = cover;
+        self.ra_dirty = true;
+        self.reader_since = self.now();
+        self.reader_hint_at = self.now();
+        self.reader_from_menu = false;
+        self.reader_drop_until = 0;
+        slot_ui::book_skip_cover();
+        true
     }
 
     /// One step on the achievements pages; 'x' only asks whether there is any.
@@ -4247,6 +5276,562 @@ impl App {
         }
     }
 
+
+    /// The manual is being looked for or fetched: Instructions shows a spinner.
+    /// The game's cheats are being fetched (a spinner on Cheats while it has none).
+    pub fn set_cheats_busy(&mut self, busy: bool) {
+        self.cheats_busy = busy;
+    }
+
+    /// Looks again for the cheat file of the game in the slot while the list is empty.
+    pub fn reload_cheats(&mut self) {
+        if self.cheats.is_empty() {
+            self.load_cheats();
+        }
+    }
+
+    pub fn set_net_failed(&mut self, manual: bool, cheats: bool) {
+        self.man_net_failed = manual;
+        self.cheats_net_failed = cheats;
+    }
+
+    pub fn set_man_busy(&mut self, busy: bool) {
+        self.man_busy = busy;
+    }
+
+    /// The manual's page count (0: none), as the card's note on it says.
+    pub fn set_man_count(&mut self, n: usize) {
+        self.man_count = n;
+    }
+
+    pub fn man_count(&self) -> usize {
+        self.man_count
+    }
+
+    pub fn set_man_whole(&mut self, whole: bool) {
+        self.man_whole = whole;
+    }
+
+    /// The manual can be opened: its page count is known and all its pages are on the card.
+    pub fn man_ready_now(&self) -> bool {
+        self.man_ready()
+    }
+
+    fn man_ready(&self) -> bool {
+        self.man_count > 0 && self.man_whole
+    }
+
+    /// The manual a different game brought: nothing of the last one stays.
+    pub fn man_reset(&mut self) {
+        self.man_count = 0;
+        self.man_whole = false;
+        self.reader = None;
+        self.reader_away = None;
+        self.man_pages.clear();
+        self.man_failed.clear();
+    }
+
+    /// Spreads in the manual: a page of the booklet each. The cover is not one (the booklet has
+    /// its own); SNES pages stand two to a spread.
+    pub fn man_spreads(&self) -> usize {
+        // SNES (Roy 21-nov): the first scan is the cover, the last the back, both on their own
+        if self.manual_platform() == Platform::Snes { self.man_count.saturating_sub(2).div_ceil(2) } else { self.man_count.saturating_sub(2) }
+    }
+
+    /// The manual's pages (counted from the cover as 0) a spread shows.
+    fn man_pages_of(&self, spread: usize) -> Vec<usize> {
+        if self.manual_platform() == Platform::Snes {
+            [1 + 2 * spread, 2 + 2 * spread].into_iter().filter(|p| *p + 1 < self.man_count).collect()
+        } else {
+            // (the first page is the cover's inside, Roy 22-nov: the booklet opens on page 2)
+            vec![2 + spread]
+        }
+    }
+
+    /// Pages the open spread and the next one still need, the open one first.
+    pub fn man_wanted(&self) -> Vec<usize> {
+        let Some(r) = self.reader else { return Vec::new() };
+        let s = r.saturating_sub(1);
+        let missing = |p: &usize| !self.man_failed.contains(p) && !self.man_pages.iter().any(|m| m.0 == *p);
+        let snes = self.manual_platform() == Platform::Snes;
+        let back = self.man_back_page();
+        let mut out = Vec::new();
+        // The page open first (Roy 21-nov: pages stayed away while the back came), then the
+        // ones ahead, then the cover and the back.
+        if snes && r == 0 {
+            out.push(0);
+        }
+        // the cover's inside, as it turns
+        if !snes && r <= 1 {
+            out.push(1);
+        }
+        if r > 0 && r > self.man_spreads() {
+            out.extend(back);
+        }
+        for spread in [s, s + 1, s + 2] {
+            if spread >= self.man_spreads() {
+                break;
+            }
+            out.extend(self.man_pages_of(spread));
+        }
+        if snes {
+            out.push(0);
+            // (the back too, from the cover on: turned round to before it had come, the leaf
+            // went blank and the scan faded in after, Roy 5-dec)
+            out.extend(back);
+        }
+        // The spread before the open one, last of all, so turning back finds its pages ready
+        // as turning on does (Roy 26-nov: back was slower than forward).
+        if s >= 1 {
+            out.extend(self.man_pages_of(s - 1));
+        }
+        // The backs of the leaves near the open one: a leaf's back is a page far off in the
+        // manual (Roy 7-dec: past a few pages the back stayed empty when turning back).
+        if !snes {
+            for spread in [Some(s), s.checked_sub(1), Some(s + 1)].into_iter().flatten() {
+                if spread < self.man_spreads() {
+                    out.extend(self.man_pages_of(spread).into_iter().map(|p| self.man_leaf_back(p)));
+                }
+            }
+        }
+        // The booklet's back is wanted once the last pages are near.
+        if r + 2 >= self.reader_pages() {
+            out.extend(back);
+        }
+        let mut seen = Vec::new();
+        out.retain(|p| missing(p) && !seen.contains(p) && {
+            seen.push(*p);
+            true
+        });
+        out
+    }
+
+    /// Pages worth keeping a texture for: the spread open, its neighbours.
+    pub fn man_keep(&self) -> Vec<usize> {
+        let Some(s) = self.reader.map(|r| r.saturating_sub(1)) else { return Vec::new() };
+        let mut out: Vec<usize> = self.man_back_page().into_iter().collect();
+        if self.manual_platform() == Platform::Snes {
+            out.push(0);
+        } else if s <= 1 {
+            out.push(1);
+        }
+        for spread in [s.saturating_sub(1), s, s + 1, s + 2] {
+            out.extend(self.man_pages_of(spread));
+        }
+        if self.manual_platform() != Platform::Snes {
+            for spread in [s.saturating_sub(1), s, s + 1, s + 2] {
+                if spread < self.man_spreads() {
+                    out.extend(self.man_pages_of(spread).into_iter().map(|p| self.man_leaf_back(p)));
+                }
+            }
+        }
+        out
+    }
+
+    pub fn man_has(&self, page: usize) -> Option<(TexId, u32, u32)> {
+        self.man_pages.iter().find(|m| m.0 == page).map(|m| m.1)
+    }
+
+    pub fn man_land(&mut self, page: usize, tex: (TexId, u32, u32)) {
+        let now = self.now();
+        self.man_pages.retain(|m| m.0 != page);
+        self.man_pages.push((page, tex, now));
+    }
+
+    pub fn man_set_holes(&mut self, page: usize, shift: Option<(f32, f32)>) {
+        self.man_holes.retain(|m| m.0 != page);
+        if let Some(s) = shift {
+            self.man_holes.push((page, s));
+        }
+    }
+
+    pub fn man_drop(&mut self, page: usize) {
+        self.man_pages.retain(|m| m.0 != page);
+    }
+
+    pub fn man_fail(&mut self, page: usize) {
+        if !self.man_failed.contains(&page) {
+            self.man_failed.push(page);
+        }
+    }
+
+    pub fn man_set_faces(&mut self, faces: slot_ui::ManualFaces) {
+        self.man_faces = Some(faces);
+    }
+
+    pub fn man_faces_wanted(&self) -> bool {
+        self.man_faces.is_none()
+    }
+
+
+    /// A on Instructions: the booklet comes in on its cover.
+    fn open_reader(&mut self) {
+        self.man_failed.clear();
+        self.reader = Some(0);
+        self.reader_since = self.now();
+        self.reader_hint_at = self.now();
+        self.reader_from_menu = true;
+        self.reader_away = None;
+    }
+
+    /// Clear Cache: asked for here, done by the front end (which owns the workers).
+    fn clear_cache(&mut self) {
+        self.cache_clear = true;
+        self.man_reset();
+        self.show_toast(Toast::CacheCleared);
+    }
+
+    /// The front end takes the ask to empty the booklet cache.
+    pub fn take_cache_clear(&mut self) -> bool {
+        std::mem::take(&mut self.cache_clear)
+    }
+
+    /// The booklet put away is still on its way off the screen.
+    pub fn booklet_leaving(&self) -> bool {
+        self.now() < self.reader_drop_until
+    }
+
+    /// The console menu behind a booklet fades with it: out as the booklet is put away, in as it
+    /// comes back from the game; every other opening and closing is at once.
+    pub fn menu_fades(&self) -> bool {
+        self.booklet_leaving() || ((self.reader.is_some() || self.ra_view.is_some()) && !self.reader_from_menu) || self.snes_reader_open()
+    }
+
+    /// The SNES booklet slides over the screen and leaves the picture beside it open: the
+    /// console menu left behind it, blurred, read as a light glow beside the spine (Roy 28-nov).
+    /// It fades out as the booklet opens.
+    fn snes_reader_open(&self) -> bool {
+        self.reader.is_some() && self.manual_platform() == Platform::Snes
+    }
+
+    pub fn reader_open(&self) -> bool {
+        self.reader.is_some()
+    }
+
+    /// The reader's pages: the cover, then the manual's spreads.
+    /// The cover and the manual's spreads. The last scan of a handheld's manual is the booklet's
+    /// back: it is no page, but the back of the last leaf (Roy 21-nov).
+    fn reader_pages(&self) -> usize {
+        if self.manual_platform() == Platform::Snes { 1 + self.man_spreads() + usize::from(self.man_back_page().is_some()) } else { self.man_spreads().max(1) }
+    }
+
+    /// The pdf page that is the booklet's back, where there is one.
+    /// The scan on the back of a leaf whose front is scan `p` (Roy 27-nov): every 4th page, so
+    /// page 1 has page 4 behind it, counting on round to the first pages at the end; the cover's
+    /// inside (scan 1) and the SNES's two-page spreads keep their own.
+    fn man_leaf_back(&self, p: usize) -> usize {
+        // (not the cover nor the back page: they are no leaf's back, Roy 7-dec)
+        let n = self.man_spreads() - usize::from(self.man_back_page().is_some() && self.man_spreads() > 0);
+        if self.manual_platform() == Platform::Snes || p < 2 || n < 4 || p - 2 >= n {
+            return p;
+        }
+        2 + (p - 2 + 3) % n
+    }
+
+    pub(crate) fn man_back_page(&self) -> Option<usize> {
+        let least = if self.manual_platform() == Platform::Snes { 3 } else { 2 };
+        (self.man_count > least).then(|| self.man_count - 1)
+    }
+
+    fn reader_input(&mut self, action: Action) {
+        let before = self.reader;
+        // The legend comes up with the booklet, and again on Y only (Roy 22-nov).
+        if matches!(action, Action::GbaDown(Btn::Y)) {
+            self.reader_hint_at = self.now();
+        }
+        self.reader_turn_input(action);
+        // A page that could not be had is tried again each time it is turned to.
+        if self.reader != before {
+            if let Some(r) = self.reader {
+                let mut again: Vec<usize> = self.man_pages_of(r.saturating_sub(1));
+                again.push(0);
+                again.extend(self.man_back_page());
+                self.man_failed.retain(|p| !again.contains(p));
+            }
+        }
+    }
+
+    fn reader_turn_input(&mut self, action: Action) {
+        let Some(page) = self.reader else { return };
+        let last = self.reader_pages() - 1;
+        match action {
+            // The last page turns over to the cover: its back is the booklet's back.
+            Action::GbaDown(Btn::Right | Btn::Down | Btn::R1) if page == last && (self.man_back_page().is_some() || self.manual_platform() == Platform::Snes) => {
+                self.reader_wrap_at = self.now();
+                self.reader_wrap_rev = false;
+                slot_ui::book_force_forward();
+                self.reader = Some(0);
+            }
+            Action::GbaDown(Btn::Right | Btn::Down | Btn::R1) if page < last => self.reader = Some(page + 1),
+            Action::GbaDown(Btn::Left | Btn::Up | Btn::L1) if page > 0 => self.reader = Some(page - 1),
+            // Back from the cover goes round to the back: the same turn as the one from the back
+            // to the cover, run the other way (Roy 22-nov). B and the arrows alike.
+            Action::GbaDown(Btn::Left | Btn::Up | Btn::L1) => {
+                if self.man_back_page().is_some() || self.manual_platform() == Platform::Snes {
+                    self.reader_wrap_at = self.now();
+                    self.reader_wrap_rev = true;
+                }
+                slot_ui::book_force_back();
+                self.reader = Some(last);
+            }
+            // B closes the booklet: the menu is back (Roy 22-nov). A and MENU hold do nothing.
+            Action::GbaDown(Btn::B) => self.reader = None,
+            // MENU tapped: back to the game, the booklet put away at this page; MENU tapped in
+            // the game brings it back there.
+            Action::QuickMenu => {
+                self.reader_away = Some(page);
+                self.reader_drop_until = self.now() + 720;
+                self.reader = None;
+                self.tap_in_game_menu(None);
+            }
+            _ => {}
+        }
+    }
+
+    /// MENU tapped in the game after the booklet was put away: it comes back at its page.
+    fn reader_back(&mut self) -> bool {
+        let Some(page) = self.reader_away.take() else { return false };
+        if self.man_count == 0 {
+            return false;
+        }
+        self.tap_in_game_menu(Some(QuickRow::Instructions));
+        self.reader = Some(page.min(self.reader_pages() - 1));
+        self.reader_since = self.now();
+        self.reader_hint_at = self.now();
+        self.reader_from_menu = false;
+        self.reader_drop_until = 0;
+        slot_ui::book_skip_cover();
+        true
+    }
+
+    /// The booklet's scan blur over the game while it is read.
+    fn reader_blur(&self) -> f32 {
+        let now = self.now();
+        let since = now.saturating_sub(self.reader_since) as f32;
+        if !self.reader_from_menu {
+            // Back from the game: the screen goes soft at once and stays soft for as long as
+            // the booklet is up (the booklet itself comes in from soft to sharp).
+            let t = (since / 200.0).clamp(0.0, 1.0);
+            return t * t * (3.0 - 2.0 * t);
+        }
+        // From the menu: the focus moves to the booklet as it comes in, and stays there.
+        let t = ((since - 220.0) / 300.0).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+
+    /// Sim only (SLOT_SIM_ZOOM=0.5): the reader drawn smaller and moved right, so a leaf that
+    /// opens out past the screen's left edge can be watched whole.
+    fn sim_zoom(draws: &mut [Draw]) {
+        static Z: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+        let Some(k) = *Z.get_or_init(|| std::env::var("SLOT_SIM_ZOOM").ok().and_then(|v| v.parse().ok())) else { return };
+        let (ox, oy) = (640.0 - 626.0 * k - 8.0, 240.0 * (1.0 - k));
+        for d in draws.iter_mut() {
+            match d {
+                Draw::Rect { x, y, w, h, .. }
+                | Draw::Tex { x, y, w, h, .. }
+                | Draw::Part { x, y, w, h, .. }
+                | Draw::Turned { x, y, w, h, .. }
+                | Draw::Tint { x, y, w, h, .. }
+                | Draw::Shade { x, y, w, h, .. }
+                | Draw::Light { x, y, w, h, .. } => {
+                    *x = ox + *x * k;
+                    *y = oy + *y * k;
+                    *w *= k;
+                    *h *= k;
+                }
+                Draw::Slice { x, y, w, h, slant, .. } => {
+                    *x = ox + *x * k;
+                    *y = oy + *y * k;
+                    *w *= k;
+                    *h *= k;
+                    slant[0] *= k;
+                    slant[1] *= k;
+                }
+                Draw::Tilt { x, y, .. } => {
+                    *x = ox + *x * k;
+                    *y = oy + *y * k;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn draw_reader(&self, page: usize, out: &mut Vec<Draw>) {
+        slot_ui::set_manual_spreads(self.man_spreads());
+        slot_ui::set_reader_flat(self.manual_platform() == Platform::Snes, self.reader_wrap_at > 0 && self.now() < self.reader_wrap_at + 800);
+        slot_ui::set_reader_wrap_rev(self.reader_wrap_rev);
+        // The leaf that turned from the last page shows the booklet's back.
+        let back = self.man_back_page().filter(|_| self.now() < self.reader_wrap_at + 800 && self.reader_wrap_at > 0);
+        // Otherwise the turning leaf's back is the next page, mirrored (Roy 21-nov), as its
+        // print shows through; not off the cover, whose inside is blank.
+        let (seen, hi) = self.reader_turn.get();
+        let hi = if seen != page { page.max(seen) } else { hi };
+        self.reader_turn.set((page, hi));
+        // (Roy 21-nov, later: the leaf's back carries the leaf's own page, the same as its front)
+        // (and the cover's inside carries the first page, Roy 22-nov: not a white inside)
+        let next = (hi >= 1 && self.manual_platform() != Platform::Snes).then(|| self.man_leaf_back(hi));
+        slot_ui::set_leaf_back(back.or(next).and_then(|b| self.man_pages.iter().find(|m| m.0 == b)).map(|m| m.1 .0));
+        slot_ui::set_reader(true);
+        // The PlayStation's manual is square: the Game Boy's booklet, less wide (Roy 28-nov).
+        let square = self.manual_platform() == Platform::Psx
+            || self.seated_cart().zip(self.root.as_deref()).is_some_and(|(c, r)| slot_labels::booklet_square(r, c));
+        slot_ui::set_book_inset(if square { slot_ui::SQUARE_INSET } else { 0.0 });
+        let snes = self.manual_platform() == Platform::Snes;
+        // Two staples on the SNES and the PlayStation booklets (Roy 28-nov).
+        slot_ui::set_staples(if snes || self.manual_platform() == Platform::Psx { 2 } else { 1 });
+        // The staples show on the cover and the middle page only, and on the SNES back (Roy 5-dec).
+        let middle = if snes { (self.man_count.saturating_sub(2) / 2).saturating_sub(1) / 2 + 1 } else { (self.man_count / 2).saturating_sub(1).max(1) };
+        slot_ui::set_staples_on(page == 0 || page == middle || (snes && page > self.man_spreads()));
+        slot_ui::set_staples_outside(page == 0 && !snes);
+        // (in the scan's own holes, not the SNES's: Roy 5-dec)
+        let open = if page >= 1 && !snes { self.man_pages_of(page - 1).first().copied() } else { None };
+        let (dx, dy) = open.and_then(|p| self.man_holes.iter().find(|m| m.0 == p)).map_or((0.0, 0.0), |m| m.1);
+        slot_ui::set_staple_shift(dx, dy);
+        // SNES: the cover and the back are the real scans, one page wide (Roy 21-nov).
+        // (never the label cover: the scan's page stands there, plain until it has come)
+        let got = |p: usize| self.man_pages.iter().find(|m| m.0 == p).map(|m| (m.1, ((self.now().saturating_sub(m.2)) as f32 / 320.0).min(1.0)));
+        let narrow = if !snes || self.man_count == 0 {
+            None
+        } else if page == 0 {
+            Some((got(0), false))
+        } else if page > self.man_spreads() {
+            self.man_back_page().map(|b| (got(b), true))
+        } else {
+            None
+        };
+        slot_ui::set_reader_narrow(narrow.map_or(0, |(_, back)| if back { 2 } else { 1 }));
+        if let Some((scan, back)) = narrow {
+            slot_ui::BookPage {
+                canvas: self.canvas(),
+                ink: self.book_ink(),
+                chapter: None,
+                head: slot_ui::BookHead::None,
+                over_game: true,
+                now: self.now(),
+                key: 0xb00b_fff0 + usize::from(back),
+                depth: if back { page } else { 0 },
+                tabbed: false,
+                sheet: page,
+            }
+            .reader_narrow(out, scan.map(|s| s.0), scan.map_or(0.0, |s| s.1), back);
+        } else if page == 0 {
+            slot_ui::BookPage {
+                canvas: self.canvas(),
+                ink: self.book_ink(),
+                chapter: None,
+                head: slot_ui::BookHead::None,
+                over_game: true,
+                now: self.now(),
+                key: 0xb00b_ffff,
+                depth: 0,
+                tabbed: false,
+                sheet: 0,
+            }
+            .reader_cover(out);
+        } else {
+            let spread = page - 1;
+            let sides: Vec<slot_ui::ManualSide> = self
+                .man_pages_of(spread)
+                .into_iter()
+                .map(|p| {
+                    let got = self.man_pages.iter().find(|m| m.0 == p);
+                    slot_ui::ManualSide { tex: got.map(|m| m.1), since: got.map_or(0, |m| m.2), failed: self.man_failed.contains(&p) }
+                })
+                .collect();
+            // What shows through from the other side of each leaf (Roy 21-nov: subtle).
+            let two = self.manual_platform() == Platform::Snes;
+            let through: Vec<Option<(slot_ui::TexId, u32, u32)>> = self
+                .man_pages_of(spread)
+                .into_iter()
+                .enumerate()
+                .map(|(i, p)| {
+                    // (the cover's and the back's insides are blank: nothing of theirs shows)
+                    let q = if two && i == 0 { p.checked_sub(1).filter(|q| *q > 0) } else { Some(self.man_leaf_back(p)).filter(|q| Some(*q) != self.man_back_page()) };
+                    q.and_then(|q| self.man_pages.iter().find(|m| m.0 == q)).map(|m| m.1)
+                })
+                .collect();
+            slot_ui::ManualPage { spread, through: &through, two, sides: &sides, faces: self.man_faces.as_ref(), canvas: self.canvas(), ink: self.book_ink(), now: self.now() }.draw(out);
+        }
+        slot_ui::set_reader(false);
+        slot_ui::set_book_inset(0.0);
+        slot_ui::set_staples(1);
+        slot_ui::set_staples_on(true);
+        slot_ui::set_staples_outside(false);
+        slot_ui::set_staple_shift(0.0, 0.0);
+        slot_ui::set_reader_narrow(0);
+        self.draw_reader_legend(out);
+    }
+
+    /// A dim black strip along the foot with what the keys do; it fades in as the booklet
+    /// comes up (or a key is pressed) and out again after a few seconds.
+    /// The achievements booklet: its cover, the pages on white paper, the black back; turned
+    /// like the instructions reader (the same leaf), no thumb tabs, plain page numbers.
+    fn draw_ra_booklet(&self, out: &mut Vec<Draw>) {
+        slot_ui::set_reader_flat(false, false);
+        slot_ui::set_reader_wrap_rev(false);
+        slot_ui::set_reader_narrow(0);
+        slot_ui::set_reader(true);
+        let (page, sel, detail) = self.ra_view.unwrap_or((0, 0, false));
+        // The leaf that turns from the last page has the booklet's black back on its reverse.
+        #[cfg(feature = "retroachievements")]
+        let total = crate::ra_page::pages(&crate::ra::STATUS.lock().unwrap().list);
+        #[cfg(not(feature = "retroachievements"))]
+        let total = 1;
+        let last = self.ra_cover == 2 || (self.ra_cover == 0 && page + 1 >= total);
+        slot_ui::set_leaf_back(if last { slot_ui::ra_back_tex() } else { None });
+        let back = self.ra_cover == 2;
+        let mk = |key: usize, depth: usize, sheet: usize| slot_ui::BookPage {
+            canvas: self.canvas(),
+            ink: self.book_ink(),
+            chapter: None,
+            head: slot_ui::BookHead::Row(slot_ui::BookRow::Achievements),
+            over_game: true,
+            now: self.now(),
+            key,
+            depth,
+            tabbed: false,
+            sheet,
+        };
+        if self.ra_cover > 0 {
+            let book = mk(if back { 0x9ffe } else { 0x9fff }, if back { 1000 } else { 0 }, 0);
+            if back {
+                book.reader_ra_back(out);
+            } else {
+                book.reader_ra_cover(out);
+            }
+        } else if let Some((tex, w, h)) = self.ra_tex {
+            let book = mk(0xa000 + page * 64 + if detail { sel + 1 } else { 0 }, page * 2 + 1 + usize::from(detail), page);
+            slot_ui::book_no_wear(true);
+            let cx = book.begin(out);
+            slot_ui::book_no_wear(false);
+            if let Some(f) = &self.quick_menu_faces {
+                let (back, on) = if detail { ('p', 'n') } else { ('<', '>') };
+                let can = |d| Self::ra_step(page, sel, d) != (page, sel);
+                slot_ui::book_page_marks(f.carets[0], f.carets[1], can(back), can(on));
+            }
+            let x = self.canvas().centred(w as f32);
+            let cut = slot_ui::BookPage::LEGEND_TOP - 4.0;
+            let v = cut / h as f32;
+            out.push(Draw::Part { x, y: 0.0, w: w as f32, h: cut, tex, alpha: 1.0, uv: [0.0, 0.0, 1.0, v] });
+            book.finish(out, cx, None, &[]);
+            out.push(Draw::Part { x, y: cut, w: w as f32, h: h as f32 - cut, tex, alpha: 1.0, uv: [0.0, v, 1.0, 1.0 - v] });
+        }
+        self.draw_reader_legend(out);
+    }
+
+    fn draw_reader_legend(&self, out: &mut Vec<Draw>) {
+        let Some(faces) = self.man_faces.as_ref().filter(|f| !f.legend.is_empty()) else { return };
+        let t = self.now().saturating_sub(self.reader_hint_at) as f32;
+        let a = (t / 250.0).min(1.0) * (1.0 - ((t - 2800.0) / 400.0).clamp(0.0, 1.0));
+        if a <= 0.0 {
+            return;
+        }
+        out.push(Draw::Rect { x: 0.0, y: 408.0, w: 640.0, h: 72.0, colour: [0.0, 0.0, 0.0, 0.62 * a] });
+        for (tex, w, x) in slot_ui::centred_hints(self.canvas(), &faces.legend, 28.0) {
+            out.push(Draw::Tex { x, y: 431.0, w: w as f32, h: slot_ui::HINT_H as f32, tex, alpha: a });
+        }
+    }
+
     pub fn cheat_page_open(&self) -> bool {
         self.cheat_page.is_some()
     }
@@ -4255,6 +5840,9 @@ impl App {
         self.load_cheats();
         // No cheats for this game (yet): shake no, like States with nothing saved (Roy).
         if self.cheats.is_empty() {
+            if self.cheats_net_failed && !self.cheats_busy {
+                return self.hud.toast(Toast::ConnectionFailed, self.now());
+            }
             return self.refuse();
         }
         self.cheat_page = Some((0, 0));
@@ -4283,7 +5871,7 @@ impl App {
                 let sel = if sel + 1 >= n { 0 } else { sel + 1 };
                 self.cheat_page = Some((sel, slot_ui::first_shown(sel, n, first)));
             }
-            Action::GbaDown(Btn::A) if sel < n => {
+            Action::GbaDown(Btn::A | Btn::Left | Btn::Right) if sel < n => {
                 self.cheats[sel].on = !self.cheats[sel].on;
                 self.cheats_changed();
             }
@@ -4302,7 +5890,221 @@ impl App {
         }
     }
 
+    /// The in-game Screen page is up: the console's own menu, painted into the game's frame.
+    pub fn screen_menu_on(&self) -> bool {
+        if matches!(self.phase, Phase::GameSettings { .. }) {
+            return self.in_game_menu.is_some();
+        }
+        matches!(self.phase, Phase::Playing { .. })
+            && self.screen >= 1.0
+            && self.in_game_menu_shown().is_some_and(Self::console_page)
+    }
+
+    /// The in-game Screen and Gameplay pages are the console's own menu, painted into the game.
+    fn console_page(row: QuickRow) -> bool {
+        row.page() == QuickRow::PLAY.as_slice()
+            || row.page() == QuickRow::PLAY_SCREEN.as_slice()
+            || row.page() == QuickRow::GAME.as_slice()
+    }
+
+    /// The picture behind the console menu goes dark, but not behind a booklet: there the focus
+    /// blur alone shows what is behind (Roy 26-nov).
+    fn menu_dim(&self) -> u8 {
+        if self.reader.is_some() || self.ra_view.is_some() { (45.0 * (1.0 - self.reader_blur())) as u8 } else { 45 }
+    }
+
+    /// The lines and look of that menu.
+    pub fn screen_menu(&self) -> Option<slot_ui::ConsoleMenu> {
+        if !self.screen_menu_on() || self.snes_reader_open() {
+            return None;
+        }
+        let row = self.in_game_menu_shown()?;
+        if let (Some((sel, _)), true) = (self.cheat_page, self.screen_menu_on()) {
+            let rows = self
+                .cheats
+                .iter()
+                .map(|c| slot_ui::MenuRow { label: c.name.clone(), value: if c.on { "ON" } else { "OFF" }.to_string(), choice: false, dim: false, busy: false, book: false })
+                .collect();
+            let look = match self.playing_platform() {
+                Platform::Gb => slot_ui::ConsoleLook::Gb,
+                Platform::Gbc => slot_ui::ConsoleLook::Gbc,
+                Platform::Gba => slot_ui::ConsoleLook::Gba,
+                Platform::Nes => slot_ui::ConsoleLook::Nes,
+                Platform::Snes => slot_ui::ConsoleLook::Snes,
+            Platform::Psx => slot_ui::ConsoleLook::Psx,
+            };
+            return Some(slot_ui::ConsoleMenu { look, rows, sel, tab: slot_ui::TAB_CHEATS, head: "", centred: true, now: self.now() as u64, dim: self.menu_dim(), big: None, ach: None });
+        }
+        if let Some((sel, detail, todo)) = self.ach_page {
+            let (entries, sum) = self.ach_entries();
+            let shown: Vec<usize> = (0..entries.len()).filter(|i| !todo || !entries[*i].got).collect();
+            let sel = sel.min(shown.len().saturating_sub(1));
+            let ach = slot_ui::AchMenu { entries, sum, shown, sel, detail, todo };
+            return Some(slot_ui::ConsoleMenu { look: self.console_look(), rows: vec![], sel: 0, tab: "", head: "", centred: true, now: self.now() as u64, dim: self.menu_dim(), big: None, ach: Some(ach) });
+        }
+        let hidden = self.in_game_hidden();
+        let shown = row.shown(&hidden);
+        let sel = shown.iter().position(|r| *r == row)?;
+        let rows = shown
+            .iter()
+            .map(|r| {
+                let stood = self.playing_row(*r);
+                let value = self.quick_value(*r);
+                let (text, choice) = match (stood, value) {
+                    // The Game Boy palettes: off, or the one chosen.
+                    (QuickRow::Palette | QuickRow::GbPalettes, _) => (
+                        if self.state.gb_palettes { self.state.gb_palette.label().to_string() } else { "Off".to_string() },
+                        true,
+                    ),
+                    (_, Some(v)) => (v.text().to_string(), v.switch().is_none()),
+                    _ => (String::new(), false),
+                };
+                // The main menu's rows that have nothing to open say so and are drawn faded,
+                // as before: no saves, no cheats, no manual, achievements off or waiting.
+                let (label, dim) = match stood {
+                    QuickRow::States if self.link_active() || self.entries().is_empty() => ("No Save States", true),
+                    QuickRow::Cheats if self.cheats.is_empty() => ("No Cheats", true),
+                    QuickRow::Instructions if !self.man_ready() => ("No Game Manual", true),
+                    QuickRow::Achievements if Self::ra_paused() || !Self::ra_on() => ("Achievements", true),
+                    other => (other.label(), false),
+                };
+                let busy = match stood {
+                    QuickRow::Cheats => self.cheats.is_empty() && self.cheats_busy,
+                    QuickRow::Instructions => !self.man_ready() && self.man_busy,
+                    QuickRow::Achievements => self.ach_loading(),
+                    _ => false,
+                };
+                let (label, dim, busy) = if busy { (stood.label(), true, true) } else { (label, dim, busy) };
+                let book = stood == QuickRow::Instructions && !label.starts_with("No ");
+                slot_ui::MenuRow { label: label.to_string(), value: text.to_uppercase(), choice, dim, busy, book }
+            })
+            .collect();
+        let look = match self.playing_platform() {
+            Platform::Gb => slot_ui::ConsoleLook::Gb,
+            Platform::Gbc => slot_ui::ConsoleLook::Gbc,
+            Platform::Gba => slot_ui::ConsoleLook::Gba,
+            Platform::Nes => slot_ui::ConsoleLook::Nes,
+            Platform::Snes => slot_ui::ConsoleLook::Snes,
+            Platform::Psx => slot_ui::ConsoleLook::Psx,
+        };
+        let tab = if row.page() == QuickRow::PLAY.as_slice() {
+            slot_ui::TAB_RESUME
+        } else {
+            slot_ui::TAB_CLOSE
+        };
+        let head = if row.page() == QuickRow::PLAY.as_slice() { "PAUSED" } else { "" };
+        // Game Settings from the main menu: the console's name on top between L1 and R1, which go round them.
+        let (head, tab) = match self.phase {
+            Phase::GameSettings { .. } if row.page() == QuickRow::GAME.as_slice() => ("GAMEPLAY  ALL CONSOLES", tab),
+            Phase::GameSettings { console } => (
+                match console {
+                    Platform::Gb => "L1 < GAME BOY > R1",
+                    Platform::Gbc => "L1 < GAME BOY COLOR > R1",
+                    Platform::Gba => "L1 < GAME BOY ADVANCE > R1",
+                    Platform::Nes => "L1 < NES > R1",
+                    Platform::Snes => "L1 < SUPER NINTENDO > R1",
+                    Platform::Psx => "L1 < PLAYSTATION > R1",
+                },
+                if row.page() == QuickRow::PLAY.as_slice() { "A SELECT   B CLOSE" } else { tab },
+            ),
+            _ => (head, tab),
+        };
+        // The big Achievements button on top of the main page (Roy 27-nov).
+        let big = (row.page() == QuickRow::PLAY.as_slice() && shown.first() == Some(&QuickRow::Achievements)).then(|| self.ach_entries().1);
+        Some(slot_ui::ConsoleMenu { look, rows, sel, tab, head, centred: true, now: self.now() as u64, dim: self.menu_dim(), big, ach: None })
+    }
+
+    fn console_look(&self) -> slot_ui::ConsoleLook {
+        match self.playing_platform() {
+            Platform::Gb => slot_ui::ConsoleLook::Gb,
+            Platform::Gbc => slot_ui::ConsoleLook::Gbc,
+            Platform::Gba => slot_ui::ConsoleLook::Gba,
+            Platform::Nes => slot_ui::ConsoleLook::Nes,
+            Platform::Snes => slot_ui::ConsoleLook::Snes,
+            Platform::Psx => slot_ui::ConsoleLook::Psx,
+        }
+    }
+
+    /// The game's achievements for the console window, with their badges made small, and the
+    /// progress over them. Made again only when the list, the unlocks or the badges change.
+    fn ach_entries(&self) -> (std::sync::Arc<Vec<slot_ui::AchEntry>>, slot_ui::AchSum) {
+        #[cfg(feature = "retroachievements")]
+        {
+            let st = crate::ra::STATUS.lock().unwrap();
+            let list = &st.list;
+            let sum = slot_ui::AchSum {
+                got: list.iter().filter(|a| a.unlocked).count() as u32,
+                total: list.len() as u32,
+                points: list.iter().filter(|a| a.unlocked).map(|a| a.points).sum(),
+                points_total: list.iter().map(|a| a.points).sum(),
+                beaten: st.info.as_ref().is_some_and(|i| i.beaten_time > 0),
+            };
+            let badges = crate::ra_page::BADGES.lock().ok();
+            let nb = badges.as_ref().and_then(|b| b.as_ref().map(|b| b.len())).unwrap_or(0);
+            let key = (list.len(), sum.got, nb, list.iter().map(|a| a.progress_pct as u32).sum::<u32>());
+            if let Some((k, e)) = self.ach_cache.borrow().as_ref() {
+                if *k == key {
+                    return (e.clone(), sum);
+                }
+            }
+            let offset = i64::from(self.state.utc_offset_min) * 60;
+            let entries: Vec<slot_ui::AchEntry> = list
+                .iter()
+                .map(|a| {
+                    let name = if a.unlocked { a.badge.clone() } else { format!("{}_lock", a.badge) };
+                    let px = badges.as_ref().and_then(|b| b.as_ref()?.get(&name).or_else(|| b.as_ref()?.get(&a.badge)).cloned());
+                    let small = |n: usize| px.as_deref().map(|p| shrink_rgba(p, n)).unwrap_or_default();
+                    let date = if a.unlocked && a.unlock_time > 0 {
+                        let (_, m, d) = slot_store::civil_from_days((a.unlock_time + offset).div_euclid(86400));
+                        let month = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"][((m - 1).clamp(0, 11)) as usize];
+                        format!("{d} {month}")
+                    } else {
+                        String::new()
+                    };
+                    slot_ui::AchEntry { title: a.title.clone(), description: a.description.clone(), points: a.points, got: a.unlocked, rarity: a.rarity, date, badge16: small(16), badge32: small(32), progress: a.progress.clone(), progress_pct: a.progress_pct }
+                })
+                .collect();
+            let entries = std::sync::Arc::new(entries);
+            *self.ach_cache.borrow_mut() = Some((key, entries.clone()));
+            (entries, sum)
+        }
+        #[cfg(not(feature = "retroachievements"))]
+        {
+            (std::sync::Arc::new(Vec::new()), slot_ui::AchSum::default())
+        }
+    }
+
+    /// Keys in the achievements window: up/down over the list, A one open, left/right from
+    /// one to the next, Y all or only those to earn, B back.
+    fn ach_input(&mut self, action: Action) {
+        let Some((sel, detail, todo)) = self.ach_page else { return };
+        let (entries, _) = self.ach_entries();
+        let n = (0..entries.len()).filter(|i| !todo || !entries[*i].got).count();
+        let next = |s: usize| if n == 0 { 0 } else if s + 1 >= n { 0 } else { s + 1 };
+        let prev = |s: usize| if n == 0 { 0 } else if s == 0 { n - 1 } else { s - 1 };
+        self.ach_page = match (action, detail) {
+            (Action::GbaDown(Btn::Up), false) => Some((prev(sel), false, todo)),
+            (Action::GbaDown(Btn::Down), false) => Some((next(sel), false, todo)),
+            (Action::GbaDown(Btn::L1), false) => Some((sel.saturating_sub(4), false, todo)),
+            (Action::GbaDown(Btn::R1), false) => Some(((sel + 4).min(n.saturating_sub(1)), false, todo)),
+            (Action::GbaDown(Btn::A), false) if n > 0 => Some((sel, true, todo)),
+            (Action::GbaDown(Btn::Y), false) => Some((0, false, !todo)),
+            (Action::GbaDown(Btn::Left | Btn::Up | Btn::L1), true) => Some((prev(sel), true, todo)),
+            (Action::GbaDown(Btn::Right | Btn::Down | Btn::R1), true) => Some((next(sel), true, todo)),
+            (Action::GbaDown(Btn::B), true) => Some((sel, false, todo)),
+            (Action::GbaDown(Btn::B), false) => None,
+            (Action::QuickMenu, _) => {
+                self.ach_page = None;
+                return self.tap_in_game_menu(None);
+            }
+            _ => return,
+        };
+    }
+
     fn tap_in_game_menu(&mut self, to: Option<QuickRow>) {
+        if let (None, Some(row)) = (to, self.in_game_menu) {
+            self.game_menu_last = Some((row, self.man_view));
+        }
         self.menu_tap = Some((self.now(), self.in_game_menu));
         self.in_game_menu = to;
     }
@@ -4353,6 +6155,17 @@ impl App {
                     true,
                 );
             }
+            // The sliders move with the arrows only (Roy 6-dec).
+            QuickRow::Brightness | QuickRow::Temperature | QuickRow::NightTemp => {}
+            QuickRow::NightFrom | QuickRow::NightTo => {
+                let at = if row == QuickRow::NightFrom { self.state.night_from } else { self.state.night_to };
+                self.phase = Phase::SetClock {
+                    picker: ClockPicker::of_minutes(at, self.state.clock_24h),
+                    seed: 0,
+                    from_menu: true,
+                    night: Some(row),
+                };
+            }
             QuickRow::AddNetwork | QuickRow::SavedNetworks | QuickRow::Wps => self.wifi_page(row),
             QuickRow::Nearby0
             | QuickRow::Nearby1
@@ -4362,7 +6175,24 @@ impl App {
             | QuickRow::Nearby5
             | QuickRow::Nearby6
             | QuickRow::Nearby7 => self.choose_nearby(row),
-            QuickRow::OtherNetwork => self.open_other_network(),
+            QuickRow::OtherNetwork => {
+                let now = self.now();
+                self.open_list_page(ListPage::other_network(now));
+            }
+            QuickRow::Mine0 | QuickRow::Mine1 | QuickRow::Mine2 | QuickRow::Mine3 => {
+                if let Some(ssid) = row.mine_slot().and_then(|k| self.mine.get(k)).cloned() {
+                    let password = self
+                        .root
+                        .as_deref()
+                        .map(slot_store::wifi::read)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .find(|n| n.ssid == ssid)
+                        .and_then(|n| n.password);
+                    self.join_now(ssid, password);
+                }
+            }
+            QuickRow::MineHeading => {}
             QuickRow::BtMine0
             | QuickRow::BtMine1
             | QuickRow::BtMine2
@@ -4384,9 +6214,18 @@ impl App {
             QuickRow::ConnectedTo => self.open_network_details(),
             QuickRow::TimeZone => self.open_zones(),
             QuickRow::About => self.phase = Phase::About,
-            // Screen Calibration off: nothing to calibrate, the row shakes no.
-            QuickRow::ScreenColors if self.state.calibration_off => self.refuse(),
-            QuickRow::ScreenColors => self.open_screen_colors(),
+            QuickRow::ClearCache => self.clear_cache(),
+            // Straight to the screen; the menu fades out over it (Roy 3-dec).
+            QuickRow::ScreenColors => {
+                self.explain_row = row;
+                self.menu_leave = Some((self.now() as u64, row));
+                self.open_explained();
+            }
+            QuickRow::Screen if row.page() == QuickRow::MAIN.as_slice() => {
+                self.explain_row = row;
+                self.menu_leave = Some((self.now() as u64, row));
+                self.open_explained();
+            }
             QuickRow::Screenshots => self.open_shots(false),
             QuickRow::Buttons => self.phase = Phase::Buttons { page: 0 },
             QuickRow::Screen
@@ -4397,6 +6236,7 @@ impl App {
             | QuickRow::ScreenGbc
             | QuickRow::ScreenGb
             | QuickRow::ScreenNes
+            | QuickRow::NightSchedule
             | QuickRow::ScreenSnes => {
                 if let Some(row) = row.child() {
                     let row = row.shown(&self.hidden_rows())[0];
@@ -4406,9 +6246,9 @@ impl App {
             QuickRow::EjectSave
             | QuickRow::SgbBorder
             | QuickRow::Turbo
+            | QuickRow::FpsCounter
             | QuickRow::Rewind
             | QuickRow::FastForward
-            | QuickRow::FastForwardSound
             | QuickRow::GbaShader
             | QuickRow::GbShader
             | QuickRow::GbcShader
@@ -4418,7 +6258,7 @@ impl App {
             | QuickRow::Bluetooth
             | QuickRow::AutoTime
             | QuickRow::Clock24
-            | QuickRow::CheatIcon
+            | QuickRow::NightShift
             | QuickRow::RaToggle
             | QuickRow::GbcBlackBorder
             | QuickRow::GbBlackBorder
@@ -4432,9 +6272,14 @@ impl App {
             | QuickRow::DustWear
             | QuickRow::Wallpaper
             | QuickRow::WallpaperTint
+            | QuickRow::Booklet
             | QuickRow::Resume
             | QuickRow::States
+            | QuickRow::Instructions
             | QuickRow::Cheats
+            | QuickRow::NoStates
+            | QuickRow::NoCheats
+            | QuickRow::NoInstructions
             | QuickRow::Achievements
             | QuickRow::GameScreenshots
             | QuickRow::Settings
@@ -4449,6 +6294,8 @@ impl App {
             | QuickRow::Bezel
             | QuickRow::ScreenLight
             | QuickRow::GbcLight
+            | QuickRow::ScreenColour
+            | QuickRow::GbcColour
             | QuickRow::PixelTransparency
             | QuickRow::LcdGhosting
             | QuickRow::SharpPixels
@@ -4463,16 +6310,19 @@ impl App {
             | QuickRow::GbcSharp
             | QuickRow::GbaSharp
             | QuickRow::GbaShape
+            | QuickRow::GbSize
+            | QuickRow::GbcSize
             | QuickRow::ScreenShape
             | QuickRow::NesSharp
             | QuickRow::SnesSharp
+            | QuickRow::PsxSharp
+            | QuickRow::Disc
             | QuickRow::NesSize
             | QuickRow::SnesSize
+            | QuickRow::PsxSize
             | QuickRow::TvSize
-            | QuickRow::CalibrationOn
             | QuickRow::AutoSleep
             | QuickRow::DeepSleep
-            | QuickRow::InGameMenu
             | QuickRow::RememberPosition
             | QuickRow::ResumeGame
             | QuickRow::Vibration
@@ -4482,21 +6332,27 @@ impl App {
             | QuickRow::PowerOff
             | QuickRow::NesCable
             | QuickRow::SnesCable
+            | QuickRow::PsxCable
             | QuickRow::NesColors
             | QuickRow::SnesColors
+            | QuickRow::PsxColors
             | QuickRow::NesScanlines
             | QuickRow::SnesScanlines
+            | QuickRow::PsxScanlines
             | QuickRow::NesMask
             | QuickRow::SnesMask
+            | QuickRow::PsxMask
             | QuickRow::NesAfterglow
             | QuickRow::SnesAfterglow
+            | QuickRow::PsxAfterglow
             | QuickRow::Cable
             | QuickRow::Colors
             | QuickRow::Scanlines
             | QuickRow::Mask
             | QuickRow::Afterglow => {
-                // A on a switch flips it, as Left / Right do.
-                if self.quick_value(row).and_then(QuickValue::switch).is_some() {
+                // A steps a setting on, as Right does: a switch flips, a choice goes round
+                // (Roy 19-nov).
+                if self.quick_value(row).is_some() {
                     self.change_setting(row, true);
                 }
             }
@@ -4505,6 +6361,16 @@ impl App {
 
     fn change_setting(&mut self, row: QuickRow, right: bool) {
         let row = self.playing_row(row);
+        if row == QuickRow::Disc {
+            let n = self.disc_count().clamp(1, 5);
+            let at = self.current_disc();
+            let to = if right { (at + 1) % n } else { (at + n - 1) % n };
+            if let Some(c) = self.seated_cart() {
+                self.disc = (c.stem.clone(), to);
+                self.disc_pending = Some(to);
+            }
+            return;
+        }
         let now_ms = self.now();
         if row == QuickRow::SgbBorder {
             // Auto, the SGB's own that are in BIOS, slot.'s, none, and round again.
@@ -4528,6 +6394,17 @@ impl App {
                 (at + n - 1) % n
             }];
             self.sgb_border_changed = true;
+            self.persist();
+            return;
+        }
+        if row == QuickRow::GbcColour {
+            let s = &mut self.state;
+            s.gbc_colour = if right {
+                (s.gbc_colour.min(2) + 1) % 3
+            } else {
+                (s.gbc_colour.min(2) + 2) % 3
+            };
+            self.gbc_colour_pending = Some(s.gbc_colour);
             self.persist();
             return;
         }
@@ -4587,40 +6464,26 @@ impl App {
             return;
         }
         if row == QuickRow::Recents {
-            // Memory, Color, Off, round and round: Memory first (Roy 2026-11-13).
-            let s = &mut self.state;
-            let at = match (s.show_recents, s.recents_memory) {
-                (true, true) => 0,
-                (true, false) => 1,
-                (false, _) => 2,
-            };
-            let next = if right { (at + 1) % 3 } else { (at + 2) % 3 };
-            s.show_recents = next < 2;
-            if next < 2 {
-                s.recents_memory = next == 0;
-            }
+            // On or off (Roy 2026-11-27: the memory and colour looks are gone).
+            let _ = right;
+            self.state.show_recents = !self.state.show_recents;
             self.restock_recents();
             self.persist();
             return;
         }
         if row == QuickRow::Deck {
-            // Spotlight, No Spotlight, Off, round and round, as the Favorites row goes.
-            let s = &mut self.state;
-            let at = match (s.show_deck, s.deck_spotlight) {
-                (true, true) => 0,
-                (true, false) => 1,
-                (false, _) => 2,
-            };
-            let next = if right { (at + 1) % 3 } else { (at + 2) % 3 };
-            s.show_deck = next < 2;
-            if next < 2 {
-                s.deck_spotlight = next == 0;
-            }
+            // On or off (Roy 29-nov); the Deck always has its spotlight.
+            let _ = right;
+            self.state.show_deck = !self.state.show_deck;
+            self.state.deck_spotlight = true;
             self.restock_deck();
             self.persist();
             return;
         }
         if row == QuickRow::FavoriteGold && self.state.favorite_mark == FavoriteMark::Off {
+            return;
+        }
+        if QuickRow::NIGHT_ROWS.contains(&row) && !self.state.night_shift {
             return;
         }
         if row == QuickRow::FavoriteGold {
@@ -4665,6 +6528,9 @@ impl App {
         if row == QuickRow::RaToggle && !self.ra_login() {
             return self.refuse();
         }
+        let gb_now = [self.picture_mode(false), self.picture_mode(true)];
+        let tv_now = [self.tv_size(false), self.tv_size(true)];
+        let framed = slot_gfx::framed(self.panel);
         let s = &mut self.state;
         match row {
             QuickRow::FastForward => {
@@ -4674,7 +6540,6 @@ impl App {
                 }
                 s.ff_speed = to;
             }
-            QuickRow::FastForwardSound => s.ff_sound = !s.ff_sound,
             QuickRow::GbaShader => {
                 let to = s.shader_gba.step(&Shader::GBA, right);
                 if to == s.shader_gba {
@@ -4726,17 +6591,37 @@ impl App {
                 self.radio.ask(RadioJob::Time(s.auto_time));
             }
             QuickRow::Clock24 => s.clock_24h = !s.clock_24h,
-            QuickRow::CheatIcon => s.cheat_icon = !s.cheat_icon,
+            QuickRow::Brightness => {
+                self.in_menu_slider = true;
+                self.step_brightness(right);
+                self.in_menu_slider = false;
+                return;
+            }
+            QuickRow::NightShift => s.night_shift = !s.night_shift,
+            // From and To are set with A, on the clock page (Roy 6-dec).
+            QuickRow::NightFrom | QuickRow::NightTo => return,
+            QuickRow::NightTemp => {
+                s.night_temp = if right { up(s.night_temp, 1, BLUE_LIGHT_MAX) } else { s.night_temp.saturating_sub(1) };
+                self.night_preview = Some((s.night_temp, self.now() + 1500));
+            }
+            QuickRow::Temperature => {
+                self.in_menu_slider = true;
+                self.adjust(if right { Action::BlueLightUp } else { Action::BlueLightDown });
+                self.in_menu_slider = false;
+                return;
+            }
             QuickRow::RaToggle => s.achievements = !s.achievements,
             QuickRow::GbcBlackBorder => s.gbc_black_border = !s.gbc_black_border,
             QuickRow::GbBlackBorder => s.gb_black_border = !s.gb_black_border,
             QuickRow::GbaBlackBorder => s.gba_black_border = !s.gba_black_border,
             QuickRow::EjectSave => s.eject_save = !s.eject_save,
             QuickRow::Turbo => s.turbo = !s.turbo,
+            QuickRow::FpsCounter => s.show_fps = !s.show_fps,
             QuickRow::Rewind => s.rewind = !s.rewind,
 
             QuickRow::Theme => s.appearance = s.appearance.step(right),
             QuickRow::WallpaperTint => s.wallpaper_tint = s.wallpaper_tint.step(right),
+            QuickRow::Booklet => s.book_light = !s.book_light,
             QuickRow::Wallpaper
             | QuickRow::Recents
             | QuickRow::Deck
@@ -4764,6 +6649,11 @@ impl App {
             | QuickRow::Nearby7
             | QuickRow::NearbyHeading
             | QuickRow::OtherNetwork
+            | QuickRow::MineHeading
+            | QuickRow::Mine0
+            | QuickRow::Mine1
+            | QuickRow::Mine2
+            | QuickRow::Mine3
             | QuickRow::NetStatus
             | QuickRow::NetSignal
             | QuickRow::NetSecurity
@@ -4789,13 +6679,19 @@ impl App {
             | QuickRow::ConnectedTo
             | QuickRow::Resume
             | QuickRow::States
+            | QuickRow::Instructions
             | QuickRow::Cheats
+            | QuickRow::NoStates
+            | QuickRow::NoCheats
+            | QuickRow::NoInstructions
+            | QuickRow::ClearCache
             | QuickRow::Achievements
             | QuickRow::GameScreenshots
             | QuickRow::Settings
             | QuickRow::ExitGame
             | QuickRow::PlayScreen
             | QuickRow::PlayGameplay
+            | QuickRow::Disc
             | QuickRow::Shader
             | QuickRow::Palette
             | QuickRow::ScreenGba
@@ -4813,22 +6709,30 @@ impl App {
             // Mapped to this system's own row above.
             | QuickRow::ScreenLight
             | QuickRow::GbcLight
+            | QuickRow::ScreenColour
+            | QuickRow::GbcColour
             | QuickRow::PixelTransparency
             | QuickRow::LcdGhosting
             | QuickRow::SharpPixels
             | QuickRow::BlackBorder
             | QuickRow::ScreenNes
+            | QuickRow::NightSchedule
             | QuickRow::ScreenSnes
             | QuickRow::NesCable
             | QuickRow::SnesCable
+            | QuickRow::PsxCable
             | QuickRow::NesColors
             | QuickRow::SnesColors
+            | QuickRow::PsxColors
             | QuickRow::NesScanlines
             | QuickRow::SnesScanlines
+            | QuickRow::PsxScanlines
             | QuickRow::NesMask
             | QuickRow::SnesMask
+            | QuickRow::PsxMask
             | QuickRow::NesAfterglow
             | QuickRow::SnesAfterglow
+            | QuickRow::PsxAfterglow
             | QuickRow::Cable
             | QuickRow::Colors
             | QuickRow::Scanlines
@@ -4842,11 +6746,45 @@ impl App {
             QuickRow::GbcSharp => s.sharp_pixels_gbc = !s.sharp_pixels_gbc,
             QuickRow::GbaSharp => s.sharp_pixels_gba = !s.sharp_pixels_gba,
             QuickRow::GbaShape | QuickRow::ScreenShape => s.gba_shape = !s.gba_shape,
-            QuickRow::CalibrationOn => s.calibration_off = !s.calibration_off,
+            QuickRow::GbSize | QuickRow::GbcSize => {
+                let gbc = row == QuickRow::GbcSize;
+                let order = [VideoMode::Stretch, VideoMode::FillHeight, VideoMode::Actual];
+                let at = order.iter().position(|m| *m == gb_now[usize::from(gbc)]).unwrap_or(2);
+                let to = order[if right { (at + 1) % 3 } else { (at + 2) % 3 }];
+                let (full, tall) = (to == VideoMode::Stretch, to == VideoMode::FillHeight);
+                if gbc {
+                    s.gbc_fullscreen = full;
+                    s.gbc_fill_height = tall;
+                } else {
+                    s.gb_fullscreen = full;
+                    s.gb_fill_height = tall;
+                }
+            }
             QuickRow::NesSharp => s.sharp_pixels_nes = !s.sharp_pixels_nes,
             QuickRow::SnesSharp => s.sharp_pixels_snes = !s.sharp_pixels_snes,
-            QuickRow::NesSize => s.tv_full_nes = !s.tv_full_nes,
-            QuickRow::SnesSize => s.tv_full_snes = !s.tv_full_snes,
+            QuickRow::PsxSharp => s.sharp_pixels_psx = !s.sharp_pixels_psx,
+            // 4:3, or on a 3:2 panel the whole screen too.
+            QuickRow::PsxSize => s.tv_full_psx = framed && !s.tv_full_psx,
+            QuickRow::NesSize | QuickRow::SnesSize => {
+                let snes = row == QuickRow::SnesSize;
+                // 4:3, 8:7, and on a 3:2 panel the whole screen too.
+                let order: &[TvSize] = if framed {
+                    &[TvSize::Tv, TvSize::Native, TvSize::Full]
+                } else {
+                    &[TvSize::Tv, TvSize::Native]
+                };
+                let at = order.iter().position(|v| *v == tv_now[usize::from(snes)]).unwrap_or(0);
+                let n = order.len();
+                let to = order[if right { (at + 1) % n } else { (at + n - 1) % n }];
+                let (full, narrow) = (to == TvSize::Full, to == TvSize::Native);
+                if snes {
+                    s.tv_full_snes = full;
+                    s.tv_8x7_snes = narrow;
+                } else {
+                    s.tv_full_nes = full;
+                    s.tv_8x7_nes = narrow;
+                }
+            }
             QuickRow::GbGhosting | QuickRow::GbcGhosting | QuickRow::GbaGhosting => {
                 let on = match row {
                     QuickRow::GbGhosting => &mut s.lcd_ghosting_gb,
@@ -4877,8 +6815,17 @@ impl App {
                 let next = if right { (at + 1) % n } else { (at + n - 1) % n };
                 s.deep_sleep_mins = DEEP_SLEEP_OPTIONS_MINS[next];
             }
-            QuickRow::InGameMenu => s.in_game_menu = !s.in_game_menu,
-            QuickRow::RememberPosition => s.remember_position = !s.remember_position,
+            QuickRow::RememberPosition => {
+                // Last Position, then the fixed shelves (GB by default).
+                let n = START_SHELVES.len() + 1;
+                let at = match s.start_shelf.as_deref().and_then(|k| START_SHELVES.iter().position(|(key, _)| *key == k)) {
+                    Some(i) => i + 1,
+                    None => 0,
+                };
+                let next = if right { (at + 1) % n } else { (at + n - 1) % n };
+                s.remember_position = next == 0;
+                s.start_shelf = next.checked_sub(1).map(|i| START_SHELVES[i].0.to_string());
+            }
             QuickRow::Vibration => s.vibration = !s.vibration,
             QuickRow::ResumeGame => s.resume_game = !s.resume_game,
             QuickRow::BootPicture => s.boot_picture = !s.boot_picture,
@@ -4906,6 +6853,32 @@ impl App {
         const GHOSTING: u8 = 4;
         const BORDER: u8 = 8;
         let platform = self.playing_platform();
+        if platform == Platform::Psx {
+            // The PlayStation's TV look, the same way as the SNES's below.
+            let s = &mut self.state;
+            s.tv_filter_psx = !s.tv_filter_psx;
+            let chosen = s.tv_cable_psx != TvCable::Off
+                || s.psx_colors != NesColors::Authentic
+                || s.tv_scanlines_psx
+                || s.tv_mask_psx
+                || s.tv_afterglow_psx;
+            let on = if !s.tv_filter_psx && !chosen {
+                let d = SlotState::default();
+                s.tv_filter_psx = true;
+                s.tv_cable_psx = d.tv_cable_psx;
+                s.psx_colors = d.psx_colors;
+                s.tv_scanlines_psx = d.tv_scanlines_psx;
+                s.tv_mask_psx = d.tv_mask_psx;
+                s.tv_afterglow_psx = d.tv_afterglow_psx;
+                true
+            } else {
+                s.tv_filter_psx
+            };
+            self.tv_changed = true;
+            self.persist();
+            self.hud.toast(if on { Toast::EffectsOn } else { Toast::EffectsOff }, self.now());
+            return;
+        }
         if platform.tv() {
             // A TV console's chosen screen effects go off and back on together; with none
             // chosen, on brings the standard TV look.
@@ -4995,7 +6968,7 @@ impl App {
                 &mut s.effects_saved_gba,
                 Shader::GbaLcd,
             ),
-            Platform::Nes | Platform::Snes => (
+            Platform::Nes | Platform::Snes | Platform::Psx => (
                 &mut s.shader_gba,
                 &mut s.pixel_transparency_gba,
                 &mut s.lcd_ghosting_gba,
@@ -5069,6 +7042,21 @@ impl App {
             }
             _ => action,
         };
+        // NES and SNES have no palettes either: SELECT + L2 / R2 steps the picture size.
+        if let Action::PaletteNext | Action::PalettePrev = action {
+            if matches!(self.playing_platform(), Platform::Nes | Platform::Snes) {
+                if matches!(self.phase, Phase::Playing { .. }) {
+                    self.change_setting(QuickRow::TvSize, action == Action::PaletteNext);
+                    let ratio = match self.tv_size(self.playing_platform() == Platform::Snes) {
+                        TvSize::Tv => "4:3",
+                        TvSize::Native => "8:7",
+                        TvSize::Full => "3:2",
+                    };
+                    self.show_ratio_note(&format!("SCREEN SIZE {ratio}"));
+                }
+                return true;
+            }
+        }
         if action == Action::ShaderPrev {
             self.toggle_effects();
             return true;
@@ -5093,6 +7081,8 @@ impl App {
             {
                 self.state.gba_shape = !self.state.gba_shape;
                 self.persist_soon();
+                let ratio = if self.state.gba_shape { "3:2" } else { "4:3" };
+                self.show_ratio_note(&format!("SCREEN SIZE {ratio}"));
             }
             return true;
         }
@@ -5122,7 +7112,9 @@ impl App {
         *level = value;
         let unmuted = kind == HudKind::Volume && std::mem::take(self.muted_mut());
         let (shown, now) = (self.hud_value(kind, value), self.now());
-        self.hud.show(kind, shown, self.muted(), now);
+        if !self.in_menu_slider {
+            self.hud.show(kind, shown, self.muted(), now);
+        }
         if let (HudKind::Brightness, Some(power)) = (kind, &mut self.power) {
             power.set_backlight(value + 1);
         }
@@ -5177,8 +7169,10 @@ impl App {
         self.state.dim = dim;
         self.state.brightness = brightness;
         let now = self.now();
-        self.hud
-            .show(HudKind::Brightness, self.brightness_level(), self.muted(), now);
+        if !self.in_menu_slider {
+            self.hud
+                .show(HudKind::Brightness, self.brightness_level(), self.muted(), now);
+        }
         if let Some(power) = &mut self.power {
             power.set_backlight(brightness + 1);
         }
@@ -5194,36 +7188,7 @@ impl App {
     }
 
     pub fn screen_saturation(&self) -> f32 {
-        // The Recents memory takes most of the colour out of the whole screen.
-        self.calibrate.saturation() * (1.0 - ease(self.memory) * (1.0 - MEMORY_COLOUR))
-    }
-
-    pub fn set_memory_veil(&mut self, tex: TexId) {
-        self.memory_veil = Some(tex);
-    }
-
-    /// On the Recents shelf (as a memory) the colour drains away; going to another shelf, a
-    /// game or the studio, it comes back. The fade runs with the shelf change, as long as it.
-    fn fade_memory(&mut self, dt: f32) {
-        let on = self.state.show_recents
-            && self.state.recents_memory
-            && self.shelf_at == RECENTS_AT
-            // The menu comes up in colour, as the studio does (Roy 2026-11-13).
-            && matches!(self.phase, Phase::Shelf)
-            // Only the shelf itself: menus, studios and the core picker stay in colour.
-            && self.shell_picker.is_none()
-            && self.core_picker.is_none();
-        let step = dt / MEMORY_FADE_S;
-        self.memory = if on { (self.memory + step).min(1.0) } else { (self.memory - step).max(0.0) };
-    }
-
-    fn draw_memory_veil(&self, out: &mut Vec<Draw>) {
-        let (Some(tex), a) = (self.memory_veil, ease(self.memory)) else {
-            return;
-        };
-        if a > 0.0 {
-            out.push(Draw::Tex { x: 0.0, y: 0.0, w: OUT_W as f32, h: OUT_H as f32, tex, alpha: a });
-        }
+        self.calibrate.saturation()
     }
 
     pub fn dim(&self) -> u8 {
@@ -5232,6 +7197,14 @@ impl App {
             return 0;
         }
         self.state.dim
+    }
+
+    fn set_slider_levels(&self) {
+        slot_ui::set_sliders(
+            (self.brightness_level(), DIM_MAX + BRIGHTNESS_MAX),
+            (self.state.blue_light, BLUE_LIGHT_MAX),
+            (self.state.night_temp, BLUE_LIGHT_MAX),
+        );
     }
 
     fn brightness_level(&self) -> u8 {
@@ -5266,7 +7239,37 @@ impl App {
         if self.calibrate.picture().is_some() {
             return 0;
         }
-        self.state.blue_light
+        match self.night_preview {
+            Some((level, until)) if self.now() < until => level,
+            _ => self.night_level(),
+        }
+    }
+
+    /// The Temperature in force: the set one by day; with Night Shift on it walks to the night
+    /// one over the hour before From, holds until To, and walks back over the hour after.
+    fn night_level(&self) -> u8 {
+        let s = &self.state;
+        if !s.night_shift {
+            return s.blue_light;
+        }
+        let now = (self.wall_secs().div_euclid(60)).rem_euclid(1440) as i32;
+        let (from, to) = (i32::from(s.night_from), i32::from(s.night_to));
+        let span = (to - from).rem_euclid(1440);
+        let (before, after) = ((from - now).rem_euclid(1440), (now - to).rem_euclid(1440));
+        let into = (now - from).rem_euclid(1440);
+        let progress = if span == 0 {
+            0.0
+        } else if into < span {
+            1.0
+        } else if before < NIGHT_RAMP_MIN {
+            1.0 - before as f32 / NIGHT_RAMP_MIN as f32
+        } else if after < NIGHT_RAMP_MIN {
+            1.0 - after as f32 / NIGHT_RAMP_MIN as f32
+        } else {
+            0.0
+        };
+        let (day, night) = (f32::from(s.blue_light), f32::from(s.night_temp));
+        (day + (night - day) * progress).round().clamp(0.0, f32::from(BLUE_LIGHT_MAX)) as u8
     }
 
     pub fn brightness(&self) -> u8 {
@@ -5332,12 +7335,49 @@ impl App {
     }
 
     pub fn update(&mut self, dt: f32) {
+        // Putting a game in or out: a frame the card or the core kept long (a save read or
+        // written) holds the motion back rather than skipping it, so the picture's opening
+        // and closing are seen every time.
+        let moving = matches!(self.phase, Phase::Inserting { .. } | Phase::Ejecting { .. })
+            || (matches!(self.phase, Phase::Playing { .. }) && self.screen < 1.0);
+        let dt = if moving { dt.min(1.0 / 30.0) } else { dt };
         self.clock += dt as f64 * 1000.0;
-        self.fade_memory(dt);
         if self.effects_off && !self.effects_all_off() {
             self.effects_off = false;
         }
         self.keep_shots(dt);
+        if let (Some((at, going)), Phase::ScreenColorsPage) = (self.cal_page, &self.phase) {
+            if self.now() as u64 >= at && self.explain_drawn.get() {
+                self.cal_page = None;
+                if going {
+                    self.open_explained();
+                } else {
+                    self.phase = Phase::QuickMenu { row: self.explain_row };
+                }
+            }
+        } else if !matches!(self.phase, Phase::ScreenColorsPage) {
+            self.cal_page = None;
+        }
+        if let Some(at) = self.gs_closing {
+            if !matches!(self.phase, Phase::GameSettings { .. }) {
+                self.gs_closing = None;
+            } else if self.now() as u64 >= at + (POWER_OFF_S * 1000.0) as u64 {
+                self.gs_closing = None;
+                self.in_game_menu = None;
+                self.persist();
+                self.phase = Phase::QuickMenu { row: self.explain_row };
+            }
+        }
+        if let Some((_, at, going, row)) = self.game_explain {
+            if !matches!(self.phase, Phase::Playing { .. }) || self.in_game_menu.is_none() && !going {
+                self.game_explain = None;
+            } else if self.now() as u64 >= at && self.explain_drawn.get() {
+                self.game_explain = None;
+                if going {
+                    self.open_in_game_now(row);
+                }
+            }
+        }
         if self.name_pending && self.shelf_platform.face.is_some() {
             self.name_pending = false;
             self.shelf_named = Some(self.now());
@@ -5388,6 +7428,15 @@ impl App {
         // The Super Game Boy runs nothing of its own: once it is in, the Game Boy shelf.
         let sgb_going_in = self.sgb_seated() && matches!(self.phase, Phase::Inserting { .. });
         let mut sgb_in = false;
+        // The picture is shut: the save is written now, behind the black, and the pak waits
+        // for the next frame so the write does not eat its motion.
+        let mut flushing = false;
+        if matches!(self.phase, Phase::Ejecting { .. }) && self.screen <= 0.0 {
+            if let Some(stem) = self.eject_flush.take() {
+                self.flush_eject(&stem);
+                flushing = true;
+            }
+        }
         let next = match &mut self.phase {
             Phase::Shelf => {
                 if let Some(i) = self.shelf_leaving {
@@ -5429,7 +7478,7 @@ impl App {
                 }
             }
             Phase::Ejecting { t, .. } => {
-                if self.screen <= 0.0 {
+                if self.screen <= 0.0 && !flushing {
                     let was = *t;
                     // Every cart comes out as quickly as a Game Boy pak, an NES or SNES one the
                     // way it went in (Roy).
@@ -5465,7 +7514,9 @@ impl App {
     }
 
     fn step_screen(&mut self, dt: f32) {
-        let lit = matches!(self.phase, Phase::Playing { .. } | Phase::Polaroids { .. });
+        // Leaving Game Settings, the picture shuts like a TV going off (Roy 6-dec).
+        let lit = matches!(self.phase, Phase::Playing { .. } | Phase::Polaroids { .. })
+            || (matches!(self.phase, Phase::GameSettings { .. }) && self.gs_closing.is_none());
         // Coming back from the boot screen's picture, the game is simply there: no fade.
         if self.resume_picture.is_some() || self.picture_wanted {
             self.screen = if lit { 1.0 } else { 0.0 };
@@ -5508,6 +7559,7 @@ impl App {
                 // The TV's 4:3 picture, unless chosen across the whole screen.
                 Platform::Nes => self.state.tv_full_nes,
                 Platform::Snes => self.state.tv_full_snes,
+                Platform::Psx => false,
             }
     }
 
@@ -5515,7 +7567,10 @@ impl App {
         if self.game_fills() {
             return Layout::Native;
         }
-        if matches!(self.phase, Phase::Playing { .. }) && self.in_game_menu_shown().is_some() {
+        if matches!(self.phase, Phase::Playing { .. }) && self.in_game_menu_shown().is_some() && self.reader.is_none() {
+            return IN_GAME_MENU;
+        }
+        if matches!(self.phase, Phase::GameSettings { .. }) {
             return IN_GAME_MENU;
         }
         match &self.phase {
@@ -5625,9 +7680,11 @@ impl App {
         if let Some(since) = self.power_held_since {
             // A tap sleeps; held past it, the bar counts down to powering off.
             let held = self.now().saturating_sub(since);
-            if held >= slot_input::POWER_TAP_MS {
-                let span = slot_input::POWER_HOLD_MS - slot_input::POWER_TAP_MS;
-                let done = (held - slot_input::POWER_TAP_MS).min(span) * 100 / span;
+            // The bar waits a beat past the tap, so a tap never flashes it.
+            let start = slot_input::POWER_TAP_MS + POWER_BAR_DELAY_MS;
+            if held >= start {
+                let span = slot_input::POWER_HOLD_MS - start;
+                let done = (held - start).min(span) * 100 / span;
                 self.hud.show(HudKind::Power, done as u8, false, self.now());
             }
         }
@@ -5682,6 +7739,26 @@ impl App {
         if self.now() >= self.headphones_at {
             self.headphones_at = self.now() + HEADPHONES_POLL_MS;
             self.bt_connected = crate::audio::bt_route().is_some();
+            // Connected devices that drop say so (Roy 22-nov).
+            let wifi = self.home_wifi_on() && self.radio.home_connected();
+            if self.was_bt && !self.bt_connected {
+                self.hud.toast(Toast::BtDisconnected, self.now());
+            }
+            if self.was_wifi && !wifi && self.home_wifi_on() {
+                self.hud.toast(Toast::WifiDisconnected, self.now());
+            }
+            if self.links_seen {
+                if !self.was_bt && self.bt_connected {
+                    self.hud.toast(Toast::BtConnected, self.now());
+                }
+                // A join in progress says so itself when it is through.
+                if !self.was_wifi && wifi && self.joining.is_none() {
+                    self.hud.toast(Toast::ManagerOn, self.now());
+                }
+            }
+            self.links_seen = true;
+            self.was_bt = self.bt_connected;
+            self.was_wifi = wifi;
             let on = self.power.as_ref().is_some_and(|p| p.headphones()) || self.bt_connected;
             if on != self.headphones {
                 self.headphones = on;
@@ -5765,6 +7842,9 @@ impl App {
             false => Vec::new(),
         };
         self.restock(RECENTS_AT, carts);
+        // A game just put away has a new last moment: look its photos up again.
+        let old = self.shelves[RECENTS_AT].1.forget_photos();
+        self.orphaned.extend(old);
         self.mark_stars();
     }
 
@@ -6086,7 +8166,13 @@ impl App {
 
     /// Screen Calibration's bars over its test picture, while buttons are being pressed.
     fn draw_screen_colors(&self, out: &mut Vec<Draw>) {
-        let (Some(console), Some(faces)) = (self.calibrate.console(), &self.screen_cal_faces) else {
+        if let Some(console) = self.calibrate.console() {
+            self.draw_cal_bars(console, out);
+        }
+    }
+
+    fn draw_cal_bars(&self, console: &crate::calibrate::Console, out: &mut Vec<Draw>) {
+        let Some(faces) = &self.screen_cal_faces else {
             return;
         };
         let sliders = crate::calibrate::sliders(console.step)
@@ -6102,26 +8188,112 @@ impl App {
             row: console.row,
             sliders,
             shown: console.bars(self.now() as u64),
+            opening: console.opening(self.now() as u64),
             faces,
         }
         .draw(out);
     }
 
     pub fn draw(&self, out: &mut Vec<Draw>) {
+        slot_ui::book_frame();
+        slot_ui::set_clear_ground(false);
+        slot_ui::theme::set_book_light(self.state.book_light);
         slot_ui::set_sgb_band(self.sgb_band());
+        slot_ui::set_ps_band(self.slot_platform() == Platform::Psx);
         let face = self.ground_face();
         let ground = self.shadow_grounds.iter().find(|(f, _)| Some(*f) == face);
         slot_ui::set_shadow_ground(ground.map(|(_, g)| g.clone()), self.canvas().w);
         // Screen Calibration's test picture covers everything.
         if self.calibrate.picture().is_some() {
+            // The picture opens from a line like a game's screen turning on.
+            let fade = self.calibrate.console().map_or(1.0, |c| (c.opening(self.now() as u64) * 680.0 / 1000.0 / POWER_ON_S).min(1.0));
+            if fade < 1.0 {
+                // The menu it came from stays under the picture as that fades in.
+                match self.menu_leave {
+                    Some((_, row)) => self.draw_quick_page(&row, true, out),
+                    None => self.draw_under_book(out),
+                }
+            }
+            let pic = out.len();
             self.calibrate.draw(out, self.now() as u64);
+            // The booklet drops off the picture as when the menu closes, the picture coming
+            // into focus (Roy 19-nov).
+            // The screen, bars and all, lies under the booklet: it never shows through it.
+            let bars = out.len();
             self.draw_screen_colors(out);
+            let _ = bars;
+            crate::calibrate::squash(&mut out[pic..], fade);
+            slot_ui::book_closing(out, self.now(), self.canvas().w, true, true, true);
             // The black top bar over it: "saved" after A, the volume bar.
             self.hud.draw(self.canvas(), self.now(), out);
             return;
         }
         let start = out.len();
-        self.draw_every(out);
+        // Game Settings: the menu stays put under the turning-on and turning-off picture.
+        if matches!(self.phase, Phase::GameSettings { .. }) && (self.screen < 1.0 || self.gs_closing.is_some()) {
+            self.draw_quick_page(&self.explain_row, false, out);
+        }
+        if !self.draw_menu_scene(out) {
+            self.draw_every(out);
+        }
+        // To About and back: the menu stays put, the page fades in and out over it.
+        {
+            let now = self.now() as u64;
+            let is_about = matches!(self.phase, Phase::About);
+            let (was, at) = self.about_fade.get();
+            let at = if is_about != was { now } else { at };
+            self.about_fade.set((is_about, at));
+            let t = now.saturating_sub(at) as f32 / 150.0;
+            if at != 0 && t < 1.0 {
+                let k = t * t * (3.0 - 2.0 * t);
+                if is_about {
+                    let page: Vec<Draw> = out.drain(start..).collect();
+                    self.draw_quick_page(&QuickRow::About, false, out);
+                    let from = out.len();
+                    out.extend(page);
+                    Self::fade_draws(&mut out[from..], k);
+                } else {
+                    let from = out.len();
+                    self.draw_about_page(out);
+                    Self::fade_draws(&mut out[from..], 1.0 - k);
+                }
+            }
+        }
+        // The other menu screens (lists, keyboard, clock, Buttons) come in as one soft whole.
+        let page_key = match (&self.phase, &self.list_page) {
+            (Phase::QuickMenu { .. }, Some(p)) => Some(0x100 + p.kind as usize),
+            (Phase::Buttons { .. }, _) => Some(0x200),
+            (Phase::SetClock { .. }, _) => Some(0x300),
+            _ => None,
+        };
+        if let Some(key) = page_key {
+            let k = slot_ui::page_in(key, self.now() as u64, 1);
+            if k < 1.0 {
+                let w = self.canvas().w;
+                for d in &mut out[start..] {
+                    if matches!(d, Draw::Rect { w: rw, h, .. } if *rw >= w && *h >= OUT_H as f32) || matches!(d, Draw::Part { w: rw, h, .. } if *rw >= w && *h >= OUT_H as f32) {
+                        continue;
+                    }
+                    Self::fade_draws(std::slice::from_mut(d), k);
+                }
+            }
+        }
+        // Back from Screen Calibration: the picture fades out over the menu.
+        if matches!(self.phase, Phase::QuickMenu { .. }) {
+            let now = self.now() as u64;
+            let from = out.len();
+            self.calibrate.draw_fade_out(out, now, POWER_OFF_S * 1000.0, |o| {
+                if let Some(console) = self.calibrate.left_console(now) {
+                    self.draw_cal_bars(console, o);
+                }
+            });
+            let _ = from;
+        }
+        // The booklet coming back from a screen of its own is soft, and comes sharp.
+        slot_ui::book_slow_blur_draw(out, self.now());
+        // The booklet put away falls off the screen: to the game the slow way (soft while it
+        // drops, then the game sharp), to the menu it shuts as it goes.
+        if !self.shutting_down() { slot_ui::book_closing(out, self.now(), self.canvas().w, false, self.reader_away.is_some() || self.screen_menu_on() || matches!(self.phase, Phase::Polaroids { .. }), self.reader_away.is_some()); }
         // A refusal in a menu (States or Screenshots with nothing in them): its words shake no.
         let in_menu = matches!(self.phase, Phase::QuickMenu { .. }) || self.in_game_menu.is_some();
         let dx = self.refusal.map_or(0.0, |r| r.offset(self.now()));
@@ -6129,13 +8301,195 @@ impl App {
             let button = self.ra_button.map(|(t, _, _)| t);
             for d in &mut out[start..] {
                 match d {
-                    Draw::Tint { x, .. } => *x += dx,
+                    Draw::Tint { x, .. } | Draw::Slice { x, .. } => *x += dx,
                     // The achievements button shakes with its words.
                     Draw::Tex { x, tex, .. } if Some(*tex) == button => *x += dx,
                     _ => {}
                 }
             }
         }
+    }
+
+    /// The main menu's page for `row` (also drawn fading out as Screen Calibration or Game
+    /// Settings comes in).
+    /// The menu opening from the shelf and closing back (Roy 7-dec): the slot sinks, the carts
+    /// move aside and up, the picture dims and the menu grows out of the middle. True when it
+    /// drew the frame.
+    fn draw_menu_scene(&self, out: &mut Vec<Draw>) -> bool {
+        let now = self.now() as u64;
+        let is_menu = matches!(self.phase, Phase::QuickMenu { .. }) && !self.rom_manager_open();
+        // Opening 360 ms, closing 300 ms (was 600 both ways, Roy 9-dec: snappier).
+        let ms: f32 = if is_menu { 360.0 } else { 300.0 };
+        let (was, at, last, was_shelf, animate) = self.menu_scene.get();
+        let row = if let Phase::QuickMenu { row } = &self.phase { *row } else { last };
+        let on_shelf = matches!(self.phase, Phase::Shelf) && self.core_picker.is_none() && self.shell_picker.is_none() && self.shots.is_none();
+        let (at, animate) = if is_menu != was {
+            (now, if is_menu { was_shelf } else { on_shelf })
+        } else {
+            (at, animate)
+        };
+        self.menu_scene.set((is_menu, at, row, matches!(self.phase, Phase::Shelf), animate));
+        let t = now.saturating_sub(at) as f32 / ms;
+        if !animate || t >= 1.0 || self.calibrate.picture().is_some() {
+            return false;
+        }
+        // one steady glide over the whole time, so it never stops while the picture still dims
+        // One run u from 0 (shelf) to 1 (menu); closing runs it backwards. The shelf goes away
+        // and the picture darkens first, then the menu's words come in row by row.
+        let u = if is_menu { t } else { 1.0 - t }.clamp(0.0, 1.0);
+        let sm = |x: f32| {
+            let x = x.clamp(0.0, 1.0);
+            x * x * (3.0 - 2.0 * x)
+        };
+        let away = sm(u / 0.6);
+        // The move itself is one plain ease-out that ends together with the words coming in, so the
+        // shelf never stands still while the menu is still arriving.
+        let x = (u / 0.75).clamp(0.0, 1.0);
+        let e = 1.0 - (1.0 - x) * (1.0 - x);
+        let fadeamt = away;
+        let c = self.canvas();
+        self.draw_background(out);
+        let from = out.len();
+        self.shelf().draw_row(c, None, 0.0, 0.0, 1.0, out);
+        for d in &mut out[from..] {
+            // The dark/light room behind the carts stays put and fades away, it does not slide.
+            if let Draw::Mul { w, h, colour, .. } | Draw::Dim { w, h, colour, .. } | Draw::Shade { w, h, colour, .. } = d {
+                if *w >= c.w && *h >= c.h {
+                    let k = 1.0 - fadeamt;
+                    colour[0] *= k;
+                    colour[1] *= k;
+                    colour[2] *= k;
+                    colour[3] *= k;
+                    continue;
+                }
+            }
+            // The spotlight's light (floor pool, halos) fades out with the room, so no glow
+            // stays behind at the top when the carts have gone.
+            if let Draw::Light { alpha, .. } = d {
+                *alpha *= 1.0 - fadeamt;
+            }
+            let (x, w) = match d {
+                Draw::Rect { x, w, .. } | Draw::Tex { x, w, .. } | Draw::Part { x, w, .. } | Draw::Turned { x, w, .. } | Draw::Tint { x, w, .. } | Draw::Shade { x, w, .. } | Draw::Light { x, w, .. } | Draw::Dim { x, w, .. } | Draw::Mul { x, w, .. } | Draw::Slice { x, w, .. } => (*x, *w),
+                _ => continue,
+            };
+            let side = x + w / 2.0 - c.w / 2.0;
+            // a whole cart moves by the same amount, whichever of its parts this is
+            let dx = if side.abs() > 125.0 { side.signum() * 170.0 * e } else { 0.0 };
+            Self::shift_draw(d, dx, -380.0 * e);
+        }
+        let from = out.len();
+        self.draw_idle_slot(out);
+        for d in &mut out[from..] {
+            Self::shift_draw(d, 0.0, 150.0 * e);
+        }
+        let from = out.len();
+        slot_ui::set_clear_ground(true);
+        self.draw_quick_page(&row, false, out);
+        let m = ((u - 0.5) / 0.5).clamp(0.0, 1.0) * 1.5;
+        for d in &mut out[from..] {
+            let (y, h, wide) = match d {
+                Draw::Rect { y, h, w, .. } => (*y, *h, *w >= c.w && *h >= OUT_H as f32),
+                Draw::Tex { y, h, .. } | Draw::Part { y, h, .. } | Draw::Tint { y, h, .. } | Draw::Shade { y, h, .. } | Draw::Slice { y, h, .. } => (*y, *h, false),
+                _ => continue,
+            };
+            if wide {
+                // the dark see-through layer follows the shelf going away
+                Self::fade_draws(std::slice::from_mut(d), fadeamt);
+                continue;
+            }
+            // later rows start later
+            let p = sm(m - 0.5 * (y + h / 2.0) / OUT_H as f32);
+            Self::shift_draw(d, 0.0, 14.0 * (1.0 - p));
+            Self::fade_draws(std::slice::from_mut(d), p);
+        }
+        true
+    }
+
+    fn shift_draw(d: &mut Draw, dx: f32, dy: f32) {
+        match d {
+            Draw::Rect { x, y, .. } | Draw::Tex { x, y, .. } | Draw::Part { x, y, .. } | Draw::Turned { x, y, .. } | Draw::Tint { x, y, .. } | Draw::Shade { x, y, .. } | Draw::Light { x, y, .. } | Draw::Dim { x, y, .. } | Draw::Mul { x, y, .. } | Draw::Slice { x, y, .. } | Draw::Tilt { x, y, .. } => {
+                *x += dx;
+                *y += dy;
+            }
+            _ => {}
+        }
+    }
+
+    fn draw_quick_page(&self, row: &QuickRow, under: bool, out: &mut Vec<Draw>) {
+        if under {
+            slot_ui::set_clear_ground(!self.rom_manager_open());
+            // The shelf's carts and slot have moved away: only its wallpaper stays under the menu.
+            if self.rom_manager_open() {
+                self.draw_under_book(out);
+            } else {
+                self.draw_background(out);
+            }
+        }
+                QuickMenu {
+                row: *row,
+                hidden: &self.hidden_rows(),
+                nearby: &self.quick_nearby,
+                joined: self.joined().1,
+                signal: self.joined_seen().map_or(0, |s| bars(s.signal)),
+                texts: &self.quick_texts,
+                names: &self.quick_names,
+                busy: self.bt_busy.as_ref().and_then(|mac| {
+                    let (mine, other) = self.bt_split();
+                    mine.iter()
+                        .position(|d| &d.mac == mac)
+                        .map(|k| QuickRow::BT_MINE[k])
+                        .or_else(|| other.iter().position(|d| &d.mac == mac).map(|k| QuickRow::BT_OTHER[k]))
+                }),
+                busy_too: None,
+                bt_connected: self.bt_device(*row).is_some_and(|d| d.connected),
+                title: self.quick_title.filter(|_| row.page() == QuickRow::NET_DETAILS),
+                now: self.now(),
+                values: {
+                    self.set_slider_levels();
+                    QuickRow::ALL.map(|r| self.quick_value(r))
+                },
+                clock: self.quick_clock_faces,
+                network: self.quick_network_faces,
+                zone: self.quick_zone_faces,
+                // Each page has at most one locked row: Gameplay's Achievements without a login.
+                locked: if row.page() == QuickRow::SLEEP {
+                    (!self.ra_login()).then_some(QuickRow::RaToggle)
+                } else if row.page() == QuickRow::GAME {
+                    (!self.state.vibration).then_some(QuickRow::Rumble)
+                } else if row.page() == QuickRow::GENERAL {
+                    (self.state.favorite_mark == FavoriteMark::Off).then_some(QuickRow::FavoriteGold)
+                } else if !self.state.home_wifi_enabled {
+                    Some(QuickRow::AutoTime)
+                } else if self.joined().1 == slot_ui::Joined::NotConnected {
+                    Some(QuickRow::ConnectedTo)
+                } else {
+                    self.state.auto_time.then_some(QuickRow::DateTime)
+                },
+                locked_too: None,
+                locked_rows: if row.page() == QuickRow::GENERAL_SCREEN && !self.state.night_shift {
+                    &QuickRow::NIGHT_ROWS
+                } else {
+                    &[]
+                },
+                wallpaper: self.quick_wallpaper_faces,
+                faces: self.quick_menu_faces.as_ref(),
+                ground: self.menu_ground(),
+                palette: self.quick_palette_faces,
+                gba_bezel: self.quick_bezel_faces[bezel_slot(Platform::Gba)],
+                gb_bezel: self.quick_bezel_faces[bezel_slot(Platform::Gb)],
+                gbc_bezel: self.quick_bezel_faces[bezel_slot(Platform::Gbc)],
+                bezel: None,
+                over_game: false,
+                canvas: self.canvas(),
+                ink: self.menu_ink(),
+                first: self.menu_first(*row, &self.hidden_rows()),
+                named_as: if self.state.gb_palettes {
+                    &[]
+                } else {
+                    &[(QuickRow::GbShader, QuickRow::GbcShader)]
+                },
+            }
+            .draw(out)
     }
 
     fn draw_every(&self, out: &mut Vec<Draw>) {
@@ -6181,7 +8535,9 @@ impl App {
                 return;
             }
         }
-        if self.shutting_down() {
+        // An open booklet stays as it is while it powers down (Roy 22-nov, as the reader).
+        let book_up = self.reader.is_some() || self.in_game_menu.is_some() || matches!(self.phase, Phase::QuickMenu { .. });
+        if self.shutting_down() && !book_up {
             out.push(Draw::Rect {
                 x: 0.0,
                 y: 0.0,
@@ -6196,6 +8552,7 @@ impl App {
             Phase::SetClock {
                 picker, from_menu, ..
             } => {
+                self.draw_under_book(out);
                 let (line, hint) = match self.clock_faces {
                     Some((line, hint)) => (Some(line), Some(hint)),
                     None => (None, None),
@@ -6216,63 +8573,11 @@ impl App {
                 );
                 return;
             }
-            Phase::QuickMenu { row } => QuickMenu {
-                row: *row,
-                hidden: &self.hidden_rows(),
-                nearby: &self.quick_nearby,
-                joined: self.joined().1,
-                signal: self.joined_seen().map_or(0, |s| bars(s.signal)),
-                texts: &self.quick_texts,
-                names: &self.quick_names,
-                busy: self.bt_busy.as_ref().and_then(|mac| {
-                    let (mine, other) = self.bt_split();
-                    mine.iter()
-                        .position(|d| &d.mac == mac)
-                        .map(|k| QuickRow::BT_MINE[k])
-                        .or_else(|| other.iter().position(|d| &d.mac == mac).map(|k| QuickRow::BT_OTHER[k]))
-                }),
-                bt_connected: self.bt_device(*row).is_some_and(|d| d.connected),
-                title: self.quick_title.filter(|_| row.page() == QuickRow::NET_DETAILS),
-                now: self.now(),
-                values: QuickRow::ALL.map(|r| self.quick_value(r)),
-                clock: self.quick_clock_faces,
-                network: self.quick_network_faces,
-                zone: self.quick_zone_faces,
-                // Each page has at most one locked row: Gameplay's Achievements without a login.
-                locked: if row.page() == QuickRow::GAME {
-                    (!self.ra_login())
-                        .then_some(QuickRow::RaToggle)
-                        .or((!self.state.vibration).then_some(QuickRow::Rumble))
-                } else if row.page() == QuickRow::GENERAL {
-                    (self.state.favorite_mark == FavoriteMark::Off).then_some(QuickRow::FavoriteGold)
-                } else if !self.state.home_wifi_enabled {
-                    Some(QuickRow::AutoTime)
-                } else if self.joined().1 == slot_ui::Joined::NotConnected {
-                    Some(QuickRow::ConnectedTo)
-                } else {
-                    self.state.auto_time.then_some(QuickRow::DateTime)
-                },
-                locked_too: (row.page() == QuickRow::GENERAL && self.state.calibration_off)
-                    .then_some(QuickRow::ScreenColors),
-                wallpaper: self.quick_wallpaper_faces,
-                faces: self.quick_menu_faces.as_ref(),
-                ground: self.menu_ground(),
-                palette: self.quick_palette_faces,
-                gba_bezel: self.quick_bezel_faces[bezel_slot(Platform::Gba)],
-                gb_bezel: self.quick_bezel_faces[bezel_slot(Platform::Gb)],
-                gbc_bezel: self.quick_bezel_faces[bezel_slot(Platform::Gbc)],
-                bezel: None,
-                over_game: false,
-                canvas: self.canvas(),
-                ink: self.menu_ink(),
-                first: self.menu_first(*row, &self.hidden_rows()),
-                named_as: if self.state.gb_palettes {
-                    &[]
-                } else {
-                    &[(QuickRow::GbShader, QuickRow::GbcShader)]
-                },
+            Phase::QuickMenu { .. } if self.rom_manager_open() => {
+                // GRAVY Manager lies on the menu ground like the other menu pages (Roy 6-dec).
+                slot_ui::draw_menu_ground(self.canvas(), self.menu_ground(), self.menu_ink(), out)
             }
-            .draw(out),
+            Phase::QuickMenu { row } => self.draw_quick_page(row, true, out),
             Phase::Shelf if self.sgb_zoom().is_some() => {
                 self.draw_sgb_zoom(self.sgb_zoom().unwrap_or(1.0), self.shelf_at, out)
             }
@@ -6350,7 +8655,6 @@ impl App {
                         self.shelf()
                             .draw_row(self.canvas(), None, self.shelf_shake(), 0.0, 1.0, out);
                         self.draw_idle_slot(out);
-                        self.draw_memory_veil(out);
                         draw_slot_name(
                             self.canvas(),
                             self.shelf_platform,
@@ -6382,36 +8686,129 @@ impl App {
                 }
             }
             Phase::Buttons { page } => {
+                self.draw_under_book(out);
                 slot_ui::ButtonsHelp {
                     page: *page,
                     faces: self.buttons_faces.as_ref(),
                     ground: self.menu_ground(),
                     canvas: self.canvas(),
-                    ink: self.menu_ink(),
+                    ink: self.book_ink(),
+                    now: self.now(),
                 }
                 .draw(out);
                 return;
             }
             // Its test picture covers everything; see `draw`.
             Phase::ScreenColors => {}
-            Phase::About => {
-                slot_ui::draw_about(self.canvas(), self.sticker_face, out);
-                if let Some(back) = self.buttons_faces.as_ref().map(|f| [f.legend[0]]) {
-                    // The About back is always the DMG grey, so always the dark Back (Roy).
-                    let ink = slot_ui::theme::ink(true);
-                    for (tex, w, x) in
-                        slot_ui::centred_hints(self.canvas(), &back, slot_ui::LEGEND_GAP)
-                    {
-                        out.push(Draw::Tint {
-                            x,
-                            y: slot_ui::MENU_LEGEND_Y,
-                            w: w as f32,
-                            h: slot_ui::HINT_H as f32,
-                            tex,
-                            colour: ink.text,
-                        });
-                    }
+            // The console's own menu is painted into its picture; nothing over it.
+            Phase::GameSettings { .. } => {
+                if self.screen > 0.0 {
+                    out.push(Draw::Game);
                 }
+                return;
+            }
+            Phase::ScreenColorsPage => {
+                self.draw_under_book(out);
+                let Some(faces) = &self.screen_cal_faces else { return };
+                self.explain_drawn.set(true);
+                let row = self.explain_row;
+                let page = slot_ui::BookPage {
+                    canvas: self.canvas(),
+                    ink: self.book_ink(),
+                    chapter: slot_ui::book_chapter(row, false),
+                    head: slot_ui::BookHead::None,
+                    over_game: false,
+                    now: self.now(),
+                    key: 0xca1,
+                    depth: 2,
+                    tabbed: false,
+                    sheet: 0,
+                };
+                let cx = page.begin(out);
+                // As the manual's "How to" pages (Game Settings A, Calibration A).
+                let (howto, book) = match row {
+                    QuickRow::Screen => (&slot_ui::GAME_HOWTO, faces.explain.get(1).unwrap_or(&faces.book)),
+                    _ => (&slot_ui::CAL_HOWTO, &faces.book),
+                };
+                slot_ui::draw_howto(out, self.canvas().centred(640.0).round(), howto, book, page.ink());
+                page.finish(out, cx, None, &[]);
+                return;
+            }
+            Phase::About if false && !self.about_book.is_empty() => {
+                self.draw_under_book(out);
+                // The booklet's colophon (v1.4 experiment): no picture, the credits as text.
+                let page = slot_ui::BookPage {
+                    canvas: self.canvas(),
+                    ink: self.book_ink(),
+                    chapter: slot_ui::book_chapter(QuickRow::About, false),
+                    head: slot_ui::BookHead::Row(QuickRow::About),
+                    over_game: false,
+                    now: self.now(),
+                    key: 0xab0,
+                    depth: 1,
+                    tabbed: false,
+                    sheet: 0,
+                };
+                let cx = page.begin(out);
+                if self.about_sheet_open > 0 {
+                    // The type sheet: grey tag on the left, the sample beside it.
+                    let (m, _) = page.margins();
+                    let x0 = m + slot_ui::BookPage::INSET - 1.0;
+                    let mut y = page.row_top(0) + 2.0;
+                    for (pair, line) in self.about_sheet.chunks(2).zip(slot_ui::SHEET_LINES) {
+                        let [tag, sample] = pair else { continue };
+                        if line.0 != self.about_sheet_open {
+                            continue;
+                        }
+                        page.text(out, *sample, x0 + 104.0, y, false);
+                        page.text(out, *tag, x0, y + sample.2 as f32 * 0.79 - tag.2 as f32 * 0.79, true);
+                        y += (sample.2 as f32 / 1.4 * 1.14).round() + 1.0;
+                    }
+                    let back: Vec<(TexId, u32)> = self.buttons_faces.as_ref().map(|f| vec![f.legend[0]]).unwrap_or_default();
+                    page.finish(out, cx, None, &back);
+                    return;
+                }
+                // As the manual (About B): SPECIFICATIONS, a rule, the rows with a grey line
+                // under each; CREDITS, a rule, the credits.
+                let book = &self.about_book;
+                let n = slot_ui::ABOUT_ROWS;
+                let ink = page.ink();
+                let ox = self.canvas().centred(640.0).round();
+                let (l, r) = (ox + slot_ui::MANUAL_LEFT, ox + slot_ui::MANUAL_RIGHT);
+                let put = |out: &mut Vec<Draw>, f: (TexId, u32, u32), x: f32, base: f32, c: [f32; 4]| {
+                    let px = f.2 as f32 / 1.5;
+                    out.push(Draw::Tint { x: x - 1.0, y: base - (px * 1.1).round(), w: f.1 as f32, h: f.2 as f32, tex: f.0, colour: c });
+                };
+                let red = slot_ui::MANUAL_RED;
+                if let Some(&f) = book.get(2 * n) {
+                    put(out, f, l, 92.0, red);
+                }
+                out.push(Draw::Rect { x: l, y: 100.0, w: r - l, h: 1.0, colour: ink.text });
+                let mut y = 126.0;
+                for i in 0..n {
+                    let (Some(&name), Some(&value)) = (book.get(2 * i), book.get(2 * i + 1)) else { continue };
+                    if value.1 <= 10 {
+                        continue;
+                    }
+                    put(out, name, l, y, ink.text);
+                    put(out, value, ox + 220.0, y, ink.text);
+                    out.push(Draw::Rect { x: l, y: y + 10.0, w: r - l, h: 1.0, colour: [190.0 / 255.0, 190.0 / 255.0, 186.0 / 255.0, 1.0] });
+                    y += 30.0;
+                }
+                if let Some(&f) = book.get(2 * n + 1) {
+                    put(out, f, l, y + 14.0, red);
+                }
+                out.push(Draw::Rect { x: l, y: y + 22.0, w: r - l, h: 1.0, colour: ink.text });
+                for (k, &line) in book[2 * n + 2..].iter().enumerate() {
+                    put(out, line, l, y + 44.0 + 17.0 * k as f32, ink.text);
+                }
+                slot_ui::manual_page_no(18);
+                let back: Vec<(TexId, u32)> = self.buttons_faces.as_ref().map(|f| vec![f.legend[0]]).unwrap_or_default();
+                page.finish(out, cx, None, &back);
+                return;
+            }
+            Phase::About => {
+                self.draw_about_page(out);
                 return;
             }
             Phase::Inserting { cart, resumed, .. } => {
@@ -6457,20 +8854,9 @@ impl App {
                 self.chrome(cart, 0.0, out);
             }
             Phase::Playing { .. } => self.push_game(out),
-            Phase::Polaroids { .. } => {
-                self.push_game(out);
-                if let Some(p) = &self.polaroids {
-                    p.draw(
-                        self.canvas(),
-                        self.battery,
-                        self.battery_percent,
-                        self.hud_bolt,
-                        self.shelf_clock,
-                        self.wifi_shown(self.hud_wifi),
-                        out,
-                    );
-                }
-            }
+            // Save States on the console itself: the saved picture is the game's frame, its
+            // window drawn into it (save_window), so the screen's look goes over both.
+            Phase::Polaroids { .. } => self.push_game(out),
             Phase::Doze { .. } => {
                 out.push(Draw::Rect {
                     x: 0.0,
@@ -6482,31 +8868,39 @@ impl App {
                 return;
             }
         }
-        if let (Some(_), Some((tex, w, h)), Phase::Playing { .. }, true) =
-            (self.ra_view, self.ra_tex, &self.phase, self.screen >= 1.0)
-        {
-            if self.in_game_menu_shown().is_some() {
-                out.push(Draw::Rect {
-                    x: 0.0,
-                    y: 0.0,
-                    w: self.canvas().w,
-                    h: OUT_H as f32,
-                    colour: slot_ui::theme::OVER_GAME.wash,
-                });
-                out.push(Draw::Tex {
-                    x: self.canvas().centred(w as f32),
-                    y: 0.0,
-                    w: w as f32,
-                    h: h as f32,
-                    tex,
-                    alpha: 1.0,
-                });
+        if let (Some(page), Phase::Playing { .. }, true) = (self.reader, &self.phase, self.screen >= 1.0) {
+            self.menu_fade.set((None, 0, None));
+            self.push_game(out);
+            out.push(Draw::Blur { amount: self.reader_blur() });
+            // The menu fades out behind the booklet as that comes in.
+            let age = self.now().saturating_sub(self.reader_since) as f32;
+            if let (true, Some(row)) = (false && self.reader_from_menu && age < READER_MENU_HOLD_MS + READER_MENU_FADE_MS, self.in_game_menu) {
+                let from = out.len();
+                self.draw_in_game_menu(row, out);
+                let a = 1.0 - ((age - READER_MENU_HOLD_MS) / READER_MENU_FADE_MS).clamp(0.0, 1.0);
+                Self::fade_draws(&mut out[from..], a);
+            }
+            let from = out.len();
+            self.draw_reader(page, out);
+            Self::sim_zoom(&mut out[from..]);
+            // Print look: a hair of softness over the paper, covers included (Roy 26-nov).
+            // (print-look pass off: a second full-screen blur per frame made the booklets slow on the console)
+            return;
+        }
+        if let (Some(_), Phase::Playing { .. }, true) = (self.ra_view, &self.phase, self.screen >= 1.0) {
+            if self.in_game_menu_shown().is_some() && (self.ra_cover > 0 || self.ra_tex.is_some()) {
+                self.menu_fade.set((None, 0, None));
+                self.push_game(out);
+                out.push(Draw::Blur { amount: self.reader_blur() });
+                let from = out.len();
+                self.draw_ra_booklet(out);
+                Self::sim_zoom(&mut out[from..]);
+                // (print-look pass off: a second full-screen blur per frame made the booklets slow on the console)
                 return;
             }
         }
-        let page = self
-            .cheat_page
-            .filter(|_| self.in_game_menu_shown().is_some());
+        // (the cheats are the console's own menu now, see screen_menu)
+        let page: Option<(usize, usize)> = None;
         if let (Some((sel, first)), Phase::Playing { .. }, true) =
             (page, &self.phase, self.screen >= 1.0)
         {
@@ -6517,18 +8911,116 @@ impl App {
                 on: &on,
                 faces: self.cheat_faces.as_ref(),
                 canvas: self.canvas(),
+                ink: self.menu_ink(),
+                now: self.now(),
             }
             .draw(out);
-        } else if let (Some(row), Phase::Playing { .. }, true) =
-            (self.in_game_menu_shown(), &self.phase, self.screen >= 1.0)
+        } else if let (Some(row), Phase::Playing { .. }, true, false) =
+            (self.in_game_menu_shown(), &self.phase, self.screen >= 1.0, self.screen_menu_on())
         {
+            let a = self.menu_fade_in(Some(row));
+            let from = out.len();
+            self.draw_in_game_menu(row, out);
+            if a < 1.0 {
+                Self::fade_draws(&mut out[from..], a);
+            }
+        } else if let (Some((row, a)), Phase::Playing { .. }, true) =
+            (self.menu_fade_out(), &self.phase, self.screen >= 1.0)
+        {
+            let from = out.len();
+            self.draw_in_game_menu(row, out);
+            Self::fade_draws(&mut out[from..], a);
+        }
+        // The struck trophy over the game is the console's own now (console_marks).
+        if let Some(picker) = self.core_picker_shown() {
+            self.draw_core_picker(&picker, out);
+        }
+        if let Some(picker) = &self.shell_picker {
+            self.draw_shell_picker(picker, out);
+        }
+        if let Some(search) = &self.label_search {
+            self.draw_label_search(search, out);
+        }
+        if let Some(page) = &self.list_page {
+            self.draw_list_page(page, out);
+        }
+        if let Some(menu) = self.game_menu {
+            self.draw_game_menu(menu, out);
+        }
+        if !self.shot_pending {
+            // Over the game, a toast is the console's own tab in the picture (console_marks).
+            let in_picture = self.toast_in_picture();
+            self.hud.draw_over_game(self.canvas(), self.now(), out, !in_picture);
+        }
+    }
+
+    /// The in-game menu's page for `row`, over the game.
+    /// Fades what was drawn from `from` on to `a`.
+    fn fade_draws(draws: &mut [Draw], a: f32) {
+        for d in draws {
+            match d {
+                Draw::Rect { colour, .. } | Draw::Tint { colour, .. } | Draw::Shade { colour, .. } | Draw::Slice { colour, .. } => colour[3] *= a,
+                Draw::Tex { alpha, .. } | Draw::Part { alpha, .. } => *alpha *= a,
+                _ => {}
+            }
+        }
+    }
+
+    /// The in-game menu as it comes in: 0 to 1 over MENU_FADE_MS from when it appeared (it
+    /// also notes a menu that just went, to fade it out).
+    fn menu_fade_in(&self, shown: Option<QuickRow>) -> f32 {
+        let now = self.now();
+        let (last, since, leaving) = self.menu_fade.get();
+        let (since, leaving) = match (last, shown) {
+            (None, Some(_)) => (now, None),
+            _ => (since, leaving),
+        };
+        self.menu_fade.set((shown, since, leaving));
+        let t = (now.saturating_sub(since) as f32 / MENU_FADE_MS).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+
+    /// The menu that just went, fading out.
+    fn menu_fade_out(&self) -> Option<(QuickRow, f32)> {
+        let now = self.now();
+        let (last, since, leaving) = self.menu_fade.get();
+        let mut leaving = leaving;
+        if let (Some(row), true) = (last, self.reader.is_none()) {
+            leaving = Some((row, now));
+        }
+        self.menu_fade.set((None, since, leaving));
+        let (row, at) = leaving?;
+        let t = now.saturating_sub(at) as f32 / MENU_FADE_MS;
+        (t < 1.0).then(|| (row, (1.0 - t) * (1.0 - t)))
+    }
+
+    fn draw_in_game_menu(&self, row: QuickRow, out: &mut Vec<Draw>) {
             let hidden = self.in_game_hidden();
             // A Game Boy game in its own colors has the GBC's LCD Filter, not the Dot Matrix.
             let shader = match self.playing_row(QuickRow::Shader) {
                 QuickRow::GbShader if !self.palette_live => QuickRow::GbcShader,
                 row => row,
             };
-            let named_as = [(QuickRow::Shader, shader)];
+            let mut named_as = vec![(QuickRow::Shader, shader)];
+            // One rule: a row with nothing to open is faded and A shakes no, and says so
+            // (not while it is still being looked for: the spinner shows then).
+            let mut empty_rows = Vec::new();
+            if !self.man_ready() {
+                empty_rows.push(QuickRow::Instructions);
+                if !self.man_busy {
+                    named_as.push((QuickRow::Instructions, QuickRow::NoInstructions));
+                }
+            }
+            if self.cheats.is_empty() {
+                empty_rows.push(QuickRow::Cheats);
+                if !self.cheats_busy {
+                    named_as.push((QuickRow::Cheats, QuickRow::NoCheats));
+                }
+            }
+            if self.no_states() {
+                empty_rows.push(QuickRow::States);
+                named_as.push((QuickRow::States, QuickRow::NoStates));
+            }
             QuickMenu {
                 row,
                 hidden: &hidden,
@@ -6537,17 +9029,22 @@ impl App {
                 signal: 0,
                 texts: &[],
                 names: &[],
-                busy: None,
+                busy: (!self.man_ready() && self.man_busy).then_some(QuickRow::Instructions),
+                busy_too: (self.cheats.is_empty() && self.cheats_busy).then_some(QuickRow::Cheats),
                 bt_connected: false,
                 title: None,
-                now: 0,
+                now: self.now(),
                 named_as: &named_as,
-                values: QuickRow::ALL.map(|r| self.quick_value(r)),
+                values: {
+                    self.set_slider_levels();
+                    QuickRow::ALL.map(|r| self.quick_value(r))
+                },
                 clock: None,
                 network: None,
                 zone: None,
                 locked: None,
                 locked_too: None,
+                locked_rows: &empty_rows,
                 wallpaper: None,
                 faces: self.quick_menu_faces.as_ref(),
                 ground: None,
@@ -6562,11 +9059,11 @@ impl App {
                 first: self.menu_first(row, &hidden),
             }
             .draw(out);
-            if let (true, Some((tex, w, h))) = (Self::ra_on() && row.page() == QuickRow::PLAY.as_slice(), self.ra_button) {
+            if let (true, Some((tex, w, h))) = (Self::ra_capable() && row.page() == QuickRow::PLAY.as_slice(), self.ra_button) {
                 let y = slot_ui::BUTTON_TOP;
                 // Cheats on: achievements wait, and the button is off: see-through at rest
                 // (its chosen look is drawn faint in the face itself), Roy 2026-11-12.
-                let alpha = if Self::ra_paused() && !self.ra_button_chosen() { 0.45 } else { 1.0 };
+                let alpha = if (Self::ra_paused() || !Self::ra_on()) && !self.ra_button_chosen() { 0.45 } else { 1.0 };
                 out.push(Draw::Tex { x: self.canvas().centred(w as f32), y, w: w as f32, h: h as f32, tex, alpha });
             }
             // The settings pages fill the screen; only the centred menu leaves room for the
@@ -6586,36 +9083,6 @@ impl App {
                     slot_ui::draw_cheat_badge_in_menu(x, menu, out);
                 }
             }
-        }
-        if let (Phase::Playing { .. }, None, true, Some([_, game])) = (
-            &self.phase,
-            self.in_game_menu_shown(),
-            self.cheat_icon_shown(),
-            self.cheat_badges,
-        ) {
-            if self.screen >= 1.0 && self.game_menu.is_none() {
-                slot_ui::draw_cheat_badge_in_game(self.canvas(), game, out);
-            }
-        }
-        if let Some(picker) = self.core_picker_shown() {
-            self.draw_core_picker(&picker, out);
-        }
-        if let Some(picker) = &self.shell_picker {
-            self.draw_shell_picker(picker, out);
-        }
-        if let Some(search) = &self.label_search {
-            self.draw_label_search(search, out);
-        }
-        if let Some(page) = &self.list_page {
-            self.draw_list_page(page, out);
-        }
-        if let Some(menu) = self.game_menu {
-            self.draw_game_menu(menu, out);
-        }
-        if !self.shot_pending {
-            self.hud.draw(self.canvas(), self.now(), out);
-            self.draw_ra_toast(out);
-        }
     }
 
     pub fn screen_shake(&self) -> f32 {
@@ -6701,6 +9168,8 @@ impl App {
                 .filter(|_| self.slot_perched())
                 .map(|t| t[slot_ui::mould_of(cart).index()]),
             drop: self.shelf().drop_face(slot_ui::mould_of(cart)),
+            ps: self.ps_atlas[self.ps_case()].or(self.ps_atlas[0]).filter(|_| cart.platform == Platform::Psx),
+            ps_rest: self.ps_case() != 0 && self.ps_atlas[self.ps_case()].is_some(),
         }
         .draw(out);
     }
@@ -6722,7 +9191,7 @@ impl App {
         self.core_board_face = Some(board);
         self.core_lid_face = Some(lid);
         self.core_lid_small_face = Some(lid_small);
-        self.core_faces_stem = self.selected_stem().map(str::to_string);
+        self.core_faces_for = self.selected_cart().map(|c| (c.platform, c.stem.clone()));
     }
 
     pub fn set_core_part_faces(
@@ -7131,7 +9600,7 @@ impl App {
 
         if let [cancel, swap, choose, ..] = self.core_legend_faces.as_slice() {
             // Dark keys on a light wallpaper, light ones on a dark one, like the menus' legends.
-            let ink = self.menu_ink().text;
+            let ink = self.wall_ink().text;
             let board_x = board_x(self.canvas());
             let right = board_x + BOARD_W as f32;
             let seen = |w: u32| w.saturating_sub(HINT_EDGE) as f32;
@@ -7337,7 +9806,7 @@ impl App {
         };
         self.end_link();
         self.close_game_menu();
-        self.flush_eject(&cart);
+        self.eject_flush = Some(cart.clone());
         self.refusal = None;
         self.refused_from = None;
         self.phase = Phase::Ejecting {
@@ -7439,6 +9908,8 @@ impl App {
             }
             None => self.doze_return.take().unwrap_or(Phase::Shelf),
         };
+        // An open booklet stays as it was: it does not come in again (Roy 26-nov).
+        slot_ui::book_keep_awake();
         if let Some(power) = &mut self.power {
             power.on_open();
         }
@@ -7553,6 +10024,7 @@ impl App {
             self.now(),
         );
         let label_was = cart.label.clone();
+        let disc_rom = (cart.platform == Platform::Psx).then(|| cart.rom.clone());
         let wear_key = slot_store::wear::key(cart.platform, &cart.stem);
         let mut picker = picker;
         if let Some((dust, wear)) = crate::aging::forced() {
@@ -7584,6 +10056,8 @@ impl App {
                 _ => 1,
             }),
             Platform::Nes => picker.with_metallic(),
+            // A cd has no cart colour: the studio opens on its Color tab.
+            Platform::Psx => picker.with_disc(cart.label.is_some()),
             _ => picker,
         };
         // The studio opens on the cart's own shell; Original is the console's plain cart.
@@ -7604,7 +10078,7 @@ impl App {
                 }
                 Platform::Gba => vec![plastic(slot_ui::DEFAULT_SHELL)],
                 Platform::Nes => vec![plastic(slot_ui::TV_GREY_SHELL)],
-                Platform::Snes => {
+                Platform::Snes | Platform::Psx => {
                     vec![plastic(slot_ui::SFC_SHELL), plastic(slot_ui::TV_GREY_SHELL)]
                 }
             };
@@ -7627,6 +10101,12 @@ impl App {
                 &slot_ui::GBA_SLOT_MODELS,
                 &slot_ui::GB_SLOT_CASES[slot_ui::GBA_SLOT_FIRST..].iter().map(|c| studio_finish(c.finish)).collect::<Vec<_>>(),
             ),
+            // the PlayStation's: its original colours (Roy 2026-11-29)
+            (true, Platform::Psx) => picker.with_slot_case(
+                usize::from(self.tv_slot_kept()),
+                &[slot_ui::PS_SLOT_CASES.len()],
+                &slot_ui::PS_SLOT_CASES.map(|c| c.finish),
+            ),
             // the NES and SNES their own, Dark or DMG Grey (Roy 2026-11-12, st5)
             (true, Platform::Nes | Platform::Snes) => picker.with_slot_case(
                 usize::from(self.tv_slot_kept()),
@@ -7641,6 +10121,16 @@ impl App {
         self.version_captions.clear();
         self.version_all.clear();
         self.shell_picker = Some(picker);
+        // A disc's studio opens on its label tab: the versions are looked for at once.
+        if let Some(rom) = disc_rom {
+            if self.home_wifi_on() {
+                if let Some(p) = &mut self.shell_picker {
+                    p.look_up_versions();
+                }
+                self.versions_auto = true;
+                self.ask_versions(&rom);
+            }
+        }
         self.shelf_mut().release_hold();
         self.play_held = None;
     }
@@ -7723,6 +10213,7 @@ impl App {
                         Platform::Gba => &mut self.state.slot_case_gba,
                         Platform::Nes => &mut self.state.slot_case_nes,
                         Platform::Snes => &mut self.state.slot_case_snes,
+                        Platform::Psx => &mut self.state.slot_case_psx,
                         _ => &mut self.state.slot_case_gb,
                     };
                     if case != *kept {
@@ -8003,6 +10494,7 @@ impl App {
                     large_status: w.large_status,
                     wps: w.wps,
                     placeholder: w.placeholder,
+                    guide: w.guide,
                 },
             ));
         }
@@ -8041,6 +10533,7 @@ impl App {
                 large_status: search.found_none(),
                 wps: false,
                 placeholder: None,
+                guide: None,
             },
         ))
     }
@@ -8053,7 +10546,7 @@ impl App {
         let (Some(faces), Some((_, texts))) = (&self.search_faces, &self.search_texts) else {
             return;
         };
-        let light = self.light_ground();
+        let light = self.state.book_light;
         let now = self.now();
         let view = slot_ui::SearchView {
             faces,
@@ -8061,6 +10554,9 @@ impl App {
             ink: slot_ui::theme::ink(light),
             ground: slot_ui::theme::menu_flat(light),
             light,
+            chapter: None,
+            path: None,
+            now,
             screen: search.screen(now),
             openness: search.openness(now),
             legend: None,
@@ -8073,14 +10569,43 @@ impl App {
         let (Some(faces), Some((_, texts))) = (&self.list_faces, &self.search_texts) else {
             return;
         };
-        let light = self.light_ground();
+        let light = self.state.book_light;
         let now = self.now();
         let view = slot_ui::SearchView {
             faces,
             texts,
             ink: slot_ui::theme::ink(light),
-            ground: slot_ui::theme::menu_flat(light),
+            ground: if page.kind == crate::list_page::Kind::RomManager {
+                [0.0; 4]
+            } else {
+                slot_ui::theme::menu_flat(light)
+            },
             light,
+            // The chapter of the row that opened it: the numbers move when chapters do.
+            chapter: slot_ui::book_chapter(
+                match page.kind {
+                    crate::list_page::Kind::Zones => QuickRow::TimeZone,
+                    crate::list_page::Kind::RomManager => QuickRow::RomManager,
+                    _ => QuickRow::Network,
+                },
+                false,
+            )
+            .or(Some(0)),
+            // The section number of the row that opened it (Roy 16-nov numbering).
+            path: {
+                use crate::list_page::Kind;
+                let row = match page.kind {
+                    Kind::Zones => Some(QuickRow::TimeZone),
+                    Kind::RomManager => Some(QuickRow::RomManager),
+                    Kind::Wps => Some(QuickRow::Wps),
+                    Kind::Saved => Some(QuickRow::SavedNetworks),
+                    Kind::Details => Some(QuickRow::ConnectedTo),
+                    Kind::Name => Some(QuickRow::OtherNetwork),
+                    _ => None,
+                };
+                row.and_then(slot_ui::book_row_number)
+            },
+            now,
             screen: page.screen(now),
             openness: page.openness(now),
             legend: page
@@ -8146,11 +10671,22 @@ impl App {
         self.list_page = Some(page);
     }
 
-    /// The ROM Manager listens only while its screen is open, so the PIN is always in sight.
+    /// The ROM Manager runs by itself while Wi-Fi is connected; this screen shows its PIN and address.
     fn open_rom_manager(&mut self) {
         let _ = std::fs::remove_file("/tmp/gravy-manager-news");
         self.radio.wifi(WifiJob::RomManagerOn);
-        let page = ListPage::rom_manager(self.now());
+        let mut page = ListPage::rom_manager(self.now());
+        // Already known while Wi-Fi stays connected: shown now, the real answer follows.
+        if self.radio.home_connected() {
+            if let Some(seen) = self.manager_seen.clone() {
+                page.rom_manager_ready(Some(seen));
+            }
+        }
+        page.version = self
+            .root()
+            .and_then(|r| std::fs::read_to_string(r.join("System/version.txt")).ok())
+            .map(|v| v.trim().to_string())
+            .unwrap_or_default();
         self.open_list_page(page);
     }
 
@@ -8371,11 +10907,6 @@ impl App {
         }
     }
 
-    fn open_other_network(&mut self) {
-        let now = self.now();
-        self.open_list_page(ListPage::other_network(now));
-    }
-
     /// Put `ssid` first on the card and join it; its row on the Network page says Connecting.
     fn join_now(&mut self, ssid: String, password: Option<String>) {
         let now = self.now();
@@ -8474,10 +11005,12 @@ impl App {
         if joined == slot_ui::Joined::Connecting {
             texts.push((QuickRow::ConnectedTo, "Connecting".to_owned()));
         }
+        texts.push((QuickRow::NightFrom, minutes_text(self.state.night_from, self.state.clock_24h)));
+        texts.push((QuickRow::NightTo, minutes_text(self.state.night_to, self.state.clock_24h)));
         let mut title = None;
         if joined == slot_ui::Joined::Connected {
             let seen = self.joined_seen();
-            texts.push((QuickRow::NetStatus, "Connected".to_owned()));
+            texts.push((QuickRow::NetStatus, label.clone()));
             texts.push((
                 QuickRow::NetSignal,
                 seen.map_or("—", |s| crate::list_page::strength(s.signal)).to_owned(),
@@ -8505,6 +11038,9 @@ impl App {
         }
         for (k, d) in other.iter().enumerate() {
             names.push((QuickRow::BT_OTHER[k], d.name.clone()));
+        }
+        for (k, n) in self.mine.iter().enumerate() {
+            names.push((QuickRow::MINE[k], n.clone()));
         }
         NetworkWords {
             label,
@@ -8536,7 +11072,7 @@ impl App {
     /// and the cursor stays on the network it was on.
     fn heard_nearby(&mut self, seen: Vec<Seen>) {
         let skip = [self.home_network(), self.joining.as_ref().map(|j| j.ssid().to_owned())];
-        let skipped = |s: &Seen| skip.iter().flatten().any(|n| *n == s.ssid);
+        let skipped = |s: &Seen| skip.iter().flatten().any(|n| *n == s.ssid) || self.mine.contains(&s.ssid);
         let mut rows: Vec<Seen> = self
             .nearby
             .iter()
@@ -8605,6 +11141,10 @@ impl App {
             _ => return,
         };
         let now = self.now();
+        // MENU closes the booklet itself, not only this page (Roy 16-nov).
+        if action == Action::QuickMenu && matches!(self.phase, Phase::QuickMenu { .. }) {
+            self.phase = Phase::Shelf;
+        }
         let Some(page) = &mut self.list_page else {
             return;
         };
@@ -8615,6 +11155,9 @@ impl App {
             list_page::Step::RomManagerStop => {
                 self.radio.wifi(WifiJob::RomManagerOff);
                 self.rescan_games();
+                // Filling the shelves can take a while: the booklet stays open as it was, it
+                // does not open again on its cover (Roy 22-nov).
+                slot_ui::book_keep_open();
             }
             list_page::Step::Zone(city) => {
                 self.state.time_zone = slot_store::zone_named(&city).map(|z| z.name);
@@ -8675,6 +11218,10 @@ impl App {
     /// The service's answers, WPS asked after, and a network just added watched until it is
     /// joined or given up on.
     fn wifi_timers(&mut self, now: Millis) {
+        // Wi-Fi gone: the remembered address may be stale on return.
+        if self.manager_seen.is_some() && !self.radio.home_connected() {
+            self.manager_seen = None;
+        }
         while let Some(answer) = self.radio.wifi_answer() {
             let current = self.radio.home_ssid();
             match answer {
@@ -8704,6 +11251,7 @@ impl App {
                     self.radio.fast_status(true);
                 }
                 WifiAnswer::RomManager(page) => {
+                    self.manager_seen = page.clone();
                     if let Some(p) = &mut self.list_page {
                         p.rom_manager_ready(page);
                     }
@@ -8730,6 +11278,9 @@ impl App {
         }
         self.follow_join(now);
         self.follow_bt(now);
+        if matches!(self.phase, Phase::QuickMenu { row } if row.page() == QuickRow::NETWORK) {
+            self.refresh_mine();
+        }
         // The Network page looks around while it is open.
         let on_network = matches!(self.phase, Phase::QuickMenu { row } if row.page() == QuickRow::NETWORK);
         if !on_network {
@@ -8807,7 +11358,7 @@ impl App {
                     self.radio.fast_status(false);
                     // On the Network page its row says so; elsewhere the bar does.
                     if !on_page {
-                        self.hud.toast(Toast::WifiConnected, now);
+                        self.hud.toast(Toast::ManagerOn, now);
                     }
                 } else if wrong {
                     self.joining = None;
@@ -8844,7 +11395,9 @@ impl App {
         };
         let count = found.as_ref().map(Vec::len);
         picker.found(count);
+        let auto = std::mem::take(&mut self.versions_auto);
         match count {
+            Some(0) if auto => {}
             Some(0) => self.hud.toast(Toast::NoLabelFound, self.now()),
             None => self.hud.toast(self.failed_toast(), self.now()),
             _ => {}
@@ -9014,10 +11567,16 @@ impl App {
                     _ => 0,
                 };
                 let tv = matches!(self.slot_platform(), Platform::Nes | Platform::Snes);
+                let ps = self.slot_platform() == Platform::Psx;
                 picker
                     .slot_shown()
                     .into_iter()
-                    .map(|c| match tv {
+                    .map(|c| match tv || ps {
+                        // the PlayStation's after the TV cases' (frontend)
+                        true if ps => (
+                            Some(slot_ui::PS_SLOT_CASES[c].swatch),
+                            shell_picker::swatch_names().len() + slot_ui::GB_SLOT_CASES.len() + slot_ui::TV_SLOT_CASES.len() + c,
+                        ),
                         // the TV cases' names after the Game Boys' (frontend)
                         true => (
                             Some(slot_ui::TV_SLOT_CASES[c].swatch),
@@ -9065,6 +11624,7 @@ impl App {
             finishes: match (on_slot, picker.slot_finish()) {
                 (true, Some(_)) => picker.slot_finishes().iter().map(|f| shell_picker::slot_finish_face(*f)).collect(),
                 (true, None) => Vec::new(),
+                (false, _) if picker.is_disc() => Vec::new(),
                 (false, _) => picker.finish_faces(),
             },
             finish_on: if on_slot { picker.slot_finish().is_some() } else { picker.finish_on() },
@@ -9096,6 +11656,7 @@ impl App {
             },
             tabs: picker.tabs().into_iter().map(tab_face).collect(),
             tab: tab_face(picker.tab()),
+            disc: picker.is_disc(),
             label: match picker.versions() {
                 shell_picker::Versions::Unasked | shell_picker::Versions::Looking => {
                     slot_ui::LabelTab::Looking
@@ -9115,6 +11676,7 @@ impl App {
                 dust: picker.wear().0,
                 wear: picker.wear().1,
                 new_cart: picker.offers_new_cart(),
+                disc: picker.is_disc(),
                 asking: picker.swapping(),
             }),
             confirming: picker.confirming(),
@@ -9148,9 +11710,11 @@ impl App {
     }
 
     fn core_faces_ready(&self) -> bool {
-        self.core_faces_stem
-            .as_deref()
-            .is_some_and(|stem| self.selected_stem() == Some(stem))
+        let (Some((platform, stem)), Some(cart)) = (&self.core_faces_for, self.selected_cart())
+        else {
+            return false;
+        };
+        cart.platform == *platform && cart.stem == *stem
     }
 
     fn core_picker_input(&mut self, action: Action) {
@@ -9576,11 +12140,29 @@ impl App {
             return self.refuse();
         }
         self.shot_pics.clear();
-        self.shots = Some(crate::shots::ShotView::new(list, in_game, self.now()));
+        // It opens straight on the full-screen picture, with its hints showing.
+        self.shots_closing = None;
+        self.shot_power = 0.0;
+        if !in_game {
+            self.menu_leave = Some((self.now() as u64, QuickRow::Screenshots));
+        }
+        let mut view = crate::shots::ShotView::new(list, in_game, self.now());
+        view.hint_hold = SHOT_HINTS_MS as f32 / 1000.0;
+        self.shots = Some(view);
     }
 
     /// Close the page when what it was opened from has gone (the game ended, the menu closed).
     fn keep_shots(&mut self, dt: f32) {
+        let step = match self.shots_closing {
+            Some(_) => -dt / POWER_OFF_S,
+            None => dt / POWER_ON_S,
+        };
+        self.shot_power = (self.shot_power + step).clamp(0.0, 1.0);
+        if self.shots_closing.is_some_and(|at| self.now() as u64 >= at + (POWER_OFF_S * 1000.0) as u64) {
+            self.shots_closing = None;
+            self.shots = None;
+            self.shot_pics.clear();
+        }
         let Some(view) = &mut self.shots else {
             return;
         };
@@ -9596,13 +12178,14 @@ impl App {
     }
 
     fn shots_input(&mut self, action: Action) {
-        let now = self.now();
+        if self.shots_closing.is_some() {
+            return;
+        }
         let Some(view) = &mut self.shots else {
             return;
         };
-        if view.full {
-            view.hints_at = now;
-        }
+        // Any key brings the full-screen hints back for a while.
+        view.hint_hold = SHOT_HINTS_MS as f32 / 1000.0;
         if view.confirm {
             match action {
                 Action::GbaDown(Btn::A) | Action::Insert => {
@@ -9621,11 +12204,8 @@ impl App {
             Action::GbaDown(Btn::Right) | Action::ShelfRight => {
                 view.step(true);
             }
-            Action::GbaDown(Btn::A) | Action::Insert if !view.shots.is_empty() => {
-                view.full = !view.full;
-            }
             Action::GbaDown(Btn::Y) if !view.shots.is_empty() => view.confirm = true,
-            Action::GbaDown(Btn::B) if view.full => view.full = false,
+            Action::GbaDown(Btn::B) if !view.in_game => self.shots_closing = Some(self.now() as u64),
             Action::GbaDown(Btn::B) => {
                 self.shots = None;
                 self.shot_pics.clear();
@@ -9636,6 +12216,8 @@ impl App {
                 self.shot_pics.clear();
                 if in_game {
                     self.in_game_menu = None;
+                } else if matches!(self.phase, Phase::QuickMenu { .. }) {
+                    self.phase = Phase::Shelf;
                 }
             }
             _ => {}
@@ -9643,27 +12225,41 @@ impl App {
     }
 
     fn draw_shots(&self, view: &crate::shots::ShotView, out: &mut Vec<Draw>) {
+        if view.zoom < 1.0 {
+            self.draw_under_book(out);
+        } else if view.full {
+            // The picture fills the screen and the booklet is not drawn: it stays open.
+            slot_ui::book_hold(self.now() as u64);
+        }
         let light = self.about_light();
-        let full_hints = {
-            let since = self.now().saturating_sub(view.hints_at);
-            match since {
-                s if s < SHOT_HINTS_MS => 1.0,
-                s if s < SHOT_HINTS_MS + 300 => 1.0 - (s - SHOT_HINTS_MS) as f32 / 300.0,
-                _ => 0.0,
-            }
+        let full_hints = view.hints;
+        // Like Game Settings: the menu fades out over the picture, and back in when it closes.
+        let smooth = |t: f32| t * t * (3.0 - 2.0 * t);
+        let opening = match (self.menu_leave, view.in_game) {
+            (Some((_, row)), false) => (self.shot_power < 1.0 && self.shots_closing.is_none()).then_some((0.0, row)),
+            _ => None,
         };
+        // The menu stays put under the turning-on and turning-off picture.
+        if let Some((_, row)) = opening {
+            self.draw_quick_page(&row, true, out);
+        } else if self.shots_closing.is_some() {
+            self.draw_quick_page(&QuickRow::Screenshots, false, out);
+        }
         slot_ui::ShotPage {
             count: view.shots.len(),
             sel: view.sel,
             pos: view.pos,
             pics: &self.shot_pics,
             full: view.full,
+            zoom: view.zoom,
             hints: full_hints,
             confirm: view.confirm,
             faces: self.shot_faces.as_ref(),
-            ink: slot_ui::theme::ink(light),
+            ink: self.menu_ink(),
             ground: slot_ui::theme::menu_flat(light),
             canvas: self.canvas(),
+            now: self.now(),
+            power: self.shot_power,
         }
         .draw(out);
         // A full page like the settings pages: no clock, battery or Wi-Fi in the corners.
@@ -9693,6 +12289,7 @@ impl App {
         self.reset_pending = true;
         self.in_game_menu = None;
         self.cheat_page = None;
+        self.ach_page = None;
         self.hud.toast(Toast::GameReset, self.now());
     }
 
@@ -9803,6 +12400,7 @@ impl App {
         self.list_page
             .as_ref()
             .is_some_and(|p| p.kind == list_page::Kind::RomManager && !p.closing())
+            || crate::link_radio::web_active()
     }
 
     fn auto_sleep_expired(&self) -> bool {
@@ -9917,15 +12515,37 @@ impl App {
         }
     }
 
+    /// The saves on the card once a save being written is in: waits for it, at most 3 s.
+    fn entries_settled(&self) -> Vec<StateEntry> {
+        if let Some(h) = &self.pending_save {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while !h.is_finished() && std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+        self.entries()
+    }
+
     fn entries(&self) -> Vec<StateEntry> {
         self.ring().and_then(|r| r.list().ok()).unwrap_or_default()
+    }
+
+    /// Nothing saved for this game yet (looked at once a second, not every frame).
+    fn no_states(&self) -> bool {
+        let (at, none) = self.states_probe.get();
+        if self.now().saturating_sub(at) < 1000 && at != 0 {
+            return none;
+        }
+        let none = self.entries_settled().is_empty();
+        self.states_probe.set((self.now().max(1), none));
+        none
     }
 
     fn open_polaroids(&mut self) {
         if self.link_active() {
             return self.refuse();
         }
-        let entries = self.entries();
+        let entries = self.entries_settled();
         if entries.is_empty() {
             return self.refuse();
         }
@@ -9984,6 +12604,7 @@ impl App {
     }
 
     fn delete_selected(&mut self) {
+        self.settle_saves();
         let stamp = self
             .polaroids
             .as_ref()
@@ -10006,7 +12627,7 @@ impl App {
     }
 
     fn load_newest(&mut self) {
-        let Some(newest) = self.entries().first().map(|e| e.state.clone()) else {
+        let Some(newest) = self.entries_settled().first().map(|e| e.state.clone()) else {
             return self.refuse();
         };
         self.load_file(&newest);
@@ -10046,11 +12667,29 @@ impl App {
         };
         let thumb = snapshot.thumb().unwrap_or_default();
         let stamp = free_stamp(&ring, self.wall_secs());
-        let pushed = ring.push(&state, &thumb, &stamp);
-        self.card_writes.wrote("save state", &pushed);
-        if let Err(e) = pushed {
-            eprintln!("slot: save: {e}");
+        // A PlayStation state is 4 MB: written with fsync on a slow card it holds the screen
+        // for seconds. The card is written on its own thread (temp file, then rename), and a
+        // save asked for while the last is still being written is declined, never waited on.
+        let writing = self.pending_save.as_ref().is_some_and(|h| !h.is_finished());
+        if writing {
+            eprintln!("slot: save: the last save is still being written, not starting another");
             return;
+        }
+        self.settle_saves();
+        let failing = self.card_writes.clone();
+        let write = move || {
+            let pushed = ring.push(&state, &thumb, &stamp);
+            if let Err(e) = &pushed {
+                eprintln!("slot: save: {e}");
+            }
+            failing.wrote("save state", &pushed);
+        };
+        match std::thread::Builder::new().name("slot-save".into()).spawn(write) {
+            Ok(h) => self.pending_save = Some(h),
+            Err(e) => {
+                eprintln!("slot: save: no writer thread: {e}");
+                return;
+            }
         }
         self.hud.toast(Toast::StateSaved, self.now());
     }
@@ -10075,6 +12714,10 @@ impl App {
         self.hud.set_toasts(faces);
     }
 
+    pub fn set_toast_sizes(&mut self, sizes: Vec<(u32, u32)>) {
+        self.hud.set_toast_sizes(sizes);
+    }
+
     pub fn show_toast(&mut self, toast: Toast) {
         let now = self.now();
         self.hud.toast(toast, now);
@@ -10097,6 +12740,7 @@ impl App {
                 | Phase::QuickMenu { .. }
                 | Phase::About
                 | Phase::ScreenColors
+                | Phase::ScreenColorsPage
                 | Phase::Buttons { .. }
         )
     }
@@ -10132,6 +12776,14 @@ impl App {
         }
     }
 
+    /// The save the console shows now: its picture, which of how many, and whether Y asked
+    /// to delete it.
+    pub fn save_window_of(&self) -> Option<(std::path::PathBuf, usize, usize, bool)> {
+        let p = self.polaroids.as_ref()?;
+        let e = p.selected()?;
+        Some((e.thumb.clone(), p.index, p.entries.len(), p.confirm.is_some()))
+    }
+
     pub fn polaroid_stamp(&self) -> Option<&str> {
         self.polaroids
             .as_ref()
@@ -10145,9 +12797,9 @@ impl App {
             .map_or_else(String::new, |p| p.title(now))
     }
 
-    pub fn set_polaroid_title_face(&mut self, face: TexId) {
+    pub fn set_polaroid_title_face(&mut self, face: TexId, w: u32, h: u32) {
         if let Some(p) = &mut self.polaroids {
-            p.set_title_face(Some(face));
+            p.set_title_face(Some((face, w, h)));
         }
     }
 }
@@ -10184,6 +12836,8 @@ fn trusted_sav(snapshot: &dyn Snapshot, verb: &str) -> Option<Vec<u8>> {
 fn up(level: u8, step: u8, max: u8) -> u8 {
     level.saturating_add(step).min(max)
 }
+
+const OWN_WALLPAPER_EXTRA_WASH: f32 = 0.08;
 
 fn tint_alpha(tint: WallpaperTint) -> f32 {
     match tint {
@@ -10227,6 +12881,7 @@ fn clock_screen(utc: i64, zone: TimeZone, h24: bool, from_menu: bool) -> Phase {
         picker: ClockPicker::local(utc, zone).hours24(h24),
         seed: utc - utc.rem_euclid(60),
         from_menu,
+        night: None,
     }
 }
 
@@ -10273,7 +12928,7 @@ fn free_stamp(ring: &StateRing, now: i64) -> String {
 
 fn bezel_slot(platform: Platform) -> usize {
     match platform {
-        Platform::Gba | Platform::Nes | Platform::Snes => 0,
+        Platform::Gba | Platform::Nes | Platform::Snes | Platform::Psx => 0,
         Platform::Gb => 1,
         Platform::Gbc => 2,
     }
@@ -10342,8 +12997,12 @@ fn nudge(draws: &mut [Draw], dy: f32) {
             | Draw::Turned { y, .. }
             | Draw::Tint { y, .. }
             | Draw::Shade { y, .. }
-            | Draw::Light { y, .. } => *y += dy,
-            Draw::Game | Draw::Shot { .. } => {}
+            | Draw::Slice { y, .. }
+            | Draw::Light { y, .. }
+            | Draw::Dim { y, .. }
+            | Draw::Mul { y, .. }
+            | Draw::Tilt { y, .. } => *y += dy,
+            Draw::Game | Draw::Shot { .. } | Draw::Blur { .. } => {}
         }
     }
 }
@@ -10436,6 +13095,8 @@ pub struct SearchWords {
     pub wps: bool,
     /// In the empty field instead of the purpose's own words.
     pub placeholder: Option<String>,
+    /// A "do this" page laid out like an instruction booklet.
+    pub guide: Option<crate::list_page::GuideWords>,
 }
 
 /// A draw seen through a camera that scales by `k` and then shifts by (`dx`, `dy`), at `alpha`.
@@ -10454,6 +13115,9 @@ fn zoom_draw(d: &mut Draw, k: f32, dx: f32, dy: f32, alpha: f32) {
             x, y, w, h, colour, ..
         }
         | Draw::Shade {
+            x, y, w, h, colour, ..
+        }
+        | Draw::Slice {
             x, y, w, h, colour, ..
         } => {
             place(x, y, w, h);
@@ -10505,12 +13169,24 @@ fn orig_kind(platform: Platform) -> usize {
         Platform::Gb => 1,
         Platform::Gbc => 2,
         Platform::Nes => 3,
-        Platform::Snes => 4,
+        Platform::Snes | Platform::Psx => 4,
     }
 }
 
 /// This device's address on the home network: the source a route to the internet would use.
 /// Connecting a UDP socket sends nothing.
+/// Night Shift walks to its temperature over this many minutes.
+const NIGHT_RAMP_MIN: i32 = 60;
+
+/// A time of day, from minutes after midnight, in the clock's own style.
+fn minutes_text(m: u16, h24: bool) -> String {
+    let (h, min) = (m / 60, m % 60);
+    if h24 {
+        return format!("{h:02}:{min:02}");
+    }
+    format!("{}:{min:02} {}", if h % 12 == 0 { 12 } else { h % 12 }, if h < 12 { "AM" } else { "PM" })
+}
+
 fn local_address() -> Option<String> {
     let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
     socket.connect("1.1.1.1:80").ok()?;
@@ -10595,4 +13271,51 @@ fn studio_finish(f: slot_ui::SlotFinish) -> slot_ui::SlotFinish {
         slot_ui::SlotFinish::Pearl => slot_ui::SlotFinish::Metallic,
         f => f,
     }
+}
+
+/// The NES and SNES picture's size: the TV's 4:3, the console's own 8:7, or the whole screen
+/// of a 3:2 panel.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TvSize {
+    Tv,
+    Native,
+    Full,
+}
+
+fn tv_size_value(size: TvSize) -> QuickValue {
+    match size {
+        TvSize::Tv => QuickValue::Ratio4x3,
+        TvSize::Native => QuickValue::Ratio8x7,
+        TvSize::Full => QuickValue::Ratio3x2,
+    }
+}
+
+/// A 64x64 (any square) RGBA badge as `n` x `n` RGB, each pixel the mean of its block.
+#[cfg(feature = "retroachievements")]
+fn shrink_rgba(px: &[u8], n: usize) -> Vec<u8> {
+    let side = ((px.len() / 4) as f64).sqrt() as usize;
+    if side < n || n == 0 {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(n * n * 3);
+    for j in 0..n {
+        for i in 0..n {
+            let (x0, x1, y0, y1) = (i * side / n, (i + 1) * side / n, j * side / n, (j + 1) * side / n);
+            let mut acc = [0u32; 3];
+            let mut k = 0u32;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let o = (y * side + x) * 4;
+                    // Transparent corners read as the window's white.
+                    let a = u32::from(px[o + 3]);
+                    for c in 0..3 {
+                        acc[c] += (u32::from(px[o + c]) * a + 255 * (255 - a)) / 255;
+                    }
+                    k += 1;
+                }
+            }
+            out.extend(acc.map(|v| (v / k.max(1)) as u8));
+        }
+    }
+    out
 }

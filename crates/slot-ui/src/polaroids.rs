@@ -1,11 +1,8 @@
-use slot_gfx::{Draw, TexId, OUT_H};
-use slot_power::Battery;
+use slot_gfx::TexId;
 use slot_store::{parse_stamp, StateEntry};
 
 use crate::art;
-use crate::footer::{draw_corners, Printed};
-use crate::hud::{PLATE, PLATE_H};
-use crate::plate::{hint_quad, hint_row, hint_width, Hint, HINT_GAP, HINT_H, TITLE_H, TITLE_W};
+use crate::plate::{hint_row, Hint};
 
 pub const PHOTO_W: u32 = 240;
 pub const PHOTO_H: u32 = 160;
@@ -13,14 +10,9 @@ pub const PHOTO_H: u32 = 160;
 const BLANK: [u8; 3] = [0x3a, 0x3a, 0x3e];
 
 pub const DOT: f32 = 6.0;
-const DOT_GAP: f32 = 10.0;
-const DOT_DIM: f32 = 0.35;
-
-const MARGIN: f32 = 16.0;
 
 /// A and Y on the left, Back alone on the right (Roy 2026-11-14).
 pub const LEGEND: [(&str, &str); 3] = [("A", "Load"), ("Y", "Delete"), ("B", "Back")];
-const WAYS_OUT: usize = 2;
 
 pub struct PhotoFace {
     pub rgba: Vec<u8>,
@@ -57,7 +49,7 @@ pub struct Polaroids {
     pub entries: Vec<StateEntry>,
     pub index: usize,
     faces: Vec<TexId>,
-    title: Option<TexId>,
+    title: Option<(TexId, u32, u32)>,
     hint_faces: Vec<TexId>,
     pub confirm: Option<ConfirmFaces>,
 }
@@ -78,7 +70,7 @@ impl Polaroids {
         self.faces = faces;
     }
 
-    pub fn set_title_face(&mut self, face: Option<TexId>) {
+    pub fn set_title_face(&mut self, face: Option<(TexId, u32, u32)>) {
         self.title = face;
     }
 
@@ -128,135 +120,6 @@ impl Polaroids {
         self.index = (self.index + 1).min(self.entries.len().saturating_sub(1));
     }
 
-    pub fn draw(
-        &self,
-        canvas: slot_gfx::Canvas,
-        battery: Option<Battery>,
-        battery_percent: Printed,
-        bolt: Option<TexId>,
-        clock: Printed,
-        wifi: impl Into<crate::footer::Marks>,
-        out: &mut Vec<Draw>,
-    ) {
-        self.draw_photo(canvas, out);
-        self.draw_top(canvas, battery, battery_percent, bolt, clock, wifi, out);
-        self.draw_bottom(canvas, out);
-    }
-
-    fn draw_photo(&self, canvas: slot_gfx::Canvas, out: &mut Vec<Draw>) {
-        let (w, h) = (canvas.w, OUT_H as f32);
-        out.push(match self.faces.get(self.index) {
-            Some(tex) => Draw::Shot { tex: *tex },
-            None => Draw::Rect {
-                x: 0.0,
-                y: 0.0,
-                w,
-                h,
-                colour: [
-                    BLANK[0] as f32 / 255.0,
-                    BLANK[1] as f32 / 255.0,
-                    BLANK[2] as f32 / 255.0,
-                    1.0,
-                ],
-            },
-        });
-    }
-
-    fn draw_top(
-        &self,
-        canvas: slot_gfx::Canvas,
-        battery: Option<Battery>,
-        battery_percent: Printed,
-        bolt: Option<TexId>,
-        clock: Printed,
-        wifi: impl Into<crate::footer::Marks>,
-        out: &mut Vec<Draw>,
-    ) {
-        out.push(plate(canvas, 0.0));
-        if let Some(tex) = self.title {
-            out.push(Draw::Tex {
-                x: (canvas.w - TITLE_W as f32) / 2.0,
-                y: (PLATE_H - TITLE_H as f32) / 2.0,
-                w: TITLE_W as f32,
-                h: TITLE_H as f32,
-                tex,
-                alpha: 1.0,
-            });
-        }
-
-        draw_corners(
-            canvas,
-            battery,
-            battery_percent,
-            bolt,
-            clock,
-            wifi,
-            out,
-        );
-    }
-
-    fn draw_bottom(&self, canvas: slot_gfx::Canvas, out: &mut Vec<Draw>) {
-        let top = OUT_H as f32 - PLATE_H;
-        out.push(plate(canvas, top));
-        let y = top + (PLATE_H - HINT_H as f32) / 2.0;
-        if let Some(c) = self.confirm {
-            let white = [1.0, 1.0, 1.0, 1.0];
-            let tint = |tex, x: f32, y: f32, w: u32, h: u32| Draw::Tint {
-                x: x.round(),
-                y: y.round(),
-                w: w as f32,
-                h: h as f32,
-                tex,
-                colour: white,
-            };
-            // Delete left, Cancel right: B last (Roy 2026-11-14).
-            out.push(tint(c.delete.0, MARGIN, y, c.delete.1, HINT_H));
-            let dx = canvas.w - MARGIN - c.cancel.1 as f32;
-            out.push(tint(c.cancel.0, dx, y, c.cancel.1, HINT_H));
-            let lx = (canvas.w - c.line.1 as f32) / 2.0;
-            out.push(tint(
-                c.line.0,
-                lx,
-                top + (PLATE_H - c.line.2 as f32) / 2.0,
-                c.line.1,
-                c.line.2,
-            ));
-            return;
-        }
-        let hints = self.hints();
-        let widths: Vec<f32> = hints
-            .iter()
-            .map(|h| hint_width(h.key, &h.label) as f32)
-            .collect();
-        let tail = &widths[WAYS_OUT..];
-        let tail_w = tail.iter().sum::<f32>() + HINT_GAP * (tail.len() - 1) as f32;
-        let mut x = MARGIN;
-        for (i, w) in widths.iter().enumerate() {
-            if i == WAYS_OUT {
-                x = canvas.w - MARGIN - tail_w;
-            }
-            out.push(hint_quad(x, y, *w, self.hint_faces.get(i).copied()));
-            x += w + HINT_GAP;
-        }
-        self.draw_dots(canvas, top, out);
-    }
-
-    fn draw_dots(&self, canvas: slot_gfx::Canvas, top: f32, out: &mut Vec<Draw>) {
-        let n = self.entries.len();
-        let row = n as f32 * DOT + (n as f32 - 1.0).max(0.0) * DOT_GAP;
-        let mut x = (canvas.w - row) / 2.0;
-        for i in 0..n {
-            out.push(Draw::Rect {
-                x,
-                y: top + (PLATE_H - DOT) / 2.0,
-                w: DOT,
-                h: DOT,
-                colour: [1.0, 1.0, 1.0, if i == self.index { 1.0 } else { DOT_DIM }],
-            });
-            x += DOT + DOT_GAP;
-        }
-    }
-
     pub fn relative_time(stamp: &str, now: &str) -> String {
         const RELATIVE_WINDOW: i64 = 12 * 3600;
         let (Some(then), Some(parsed)) = (parse_stamp(stamp), parse_stamp(now)) else {
@@ -273,15 +136,5 @@ impl Polaroids {
             return format!("{} hr ago", delta / 3600);
         }
         format!("{} {}:{}", &stamp[..10], &stamp[11..13], &stamp[14..16])
-    }
-}
-
-fn plate(canvas: slot_gfx::Canvas, y: f32) -> Draw {
-    Draw::Rect {
-        x: 0.0,
-        y,
-        w: canvas.w,
-        h: PLATE_H,
-        colour: PLATE,
     }
 }

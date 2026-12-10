@@ -35,6 +35,8 @@ uniform vec2 u_target;
 uniform vec2 u_turn;
 uniform vec4 u_src;
 uniform float u_soft;
+uniform vec2 u_slant;
+uniform vec4 u_tilt;
 varying vec2 v_uv;
 varying vec4 v_edge;
 void main() {
@@ -48,7 +50,13 @@ void main() {
     vec2 local = px - mid;
     vec2 turned = vec2(u_turn.x * local.x - u_turn.y * local.y,
                        u_turn.y * local.x + u_turn.x * local.y);
-    vec2 p = (u_rect.xy + mid + turned) / u_target;
+    vec2 q = u_rect.xy + mid + turned;
+    // A slanted strip: its right edge stands lower and taller by u_slant.
+    q.y += a_pos.x * u_slant.x + a_pos.x * a_pos.y * u_slant.y;
+    // The whole booklet swinging in: turned about one pivot (cos, sin, pivot).
+    vec2 r = q - u_tilt.zw;
+    q = u_tilt.zw + vec2(u_tilt.x * r.x - u_tilt.y * r.y, u_tilt.y * r.x + u_tilt.x * r.y);
+    vec2 p = q / u_target;
     gl_Position = vec4(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0);
 }
 "#;
@@ -61,6 +69,7 @@ precision mediump float;
 #endif
 uniform sampler2D u_game;
 uniform sampler2D u_game_soft;
+uniform sampler2D u_lin;
 uniform sampler2D u_paper;
 uniform sampler2D u_lcd_overlay;
 uniform vec2 u_src;
@@ -68,7 +77,9 @@ uniform vec2 u_output_size;
 uniform vec2 u_lcd_overlay_size;
 uniform vec4 u_uv;
 uniform float u_bright;
+#ifndef K_MODE
 uniform float u_mode;
+#endif
 uniform float u_paper_size;
 uniform vec2 u_origin;
 uniform vec4 u_rect;
@@ -80,20 +91,35 @@ uniform vec3 u_shadow;
 uniform vec3 u_tint;
 uniform float u_saturation;
 uniform float u_pale_opacity;
+#ifndef K_PANEL
 uniform float u_panel_fixed;
+#endif
+#ifndef K_EDGE
 uniform float u_black_edge;
+#endif
+#ifndef K_SHARP
 uniform float u_sharp;
+#endif
 uniform vec3 u_lcd_mix;
 uniform float u_grid_opacity;
+#ifndef K_PT
 uniform float u_pixel_transparency;
+#endif
+#ifndef K_PTM
+uniform float u_pt_mode;
+#endif
 uniform vec2 u_tv;
 uniform mat3 u_tv_colors;
+#ifndef K_LIGHT
 uniform float u_backlight;
+#endif
+#ifndef SHADOW_SOFT
+#define SHADOW_SOFT u_shadow.z
+#endif
 varying vec2 v_uv;
 const vec3 offsets = vec3(3.141592654) * vec3(1.0 / 2.0, 1.0 / 2.0 - 2.0 / 3.0, 1.0 / 2.0 - 4.0 / 3.0);
 const float TV_SCANLINE = 0.72;
 const float TV_MASK = 0.18;
-const float TV_GLOW = 0.08;
 const float BACKLIGHT_GLOW = 0.30;
 const float BACKLIGHT_CENTRE = 0.06;
 const vec3 luma_coeff = vec3(0.2126, 0.7152, 0.0722);
@@ -119,9 +145,13 @@ void main() {
     vec2 d = fract(uv * u_src) - 0.5;
     vec2 span = 0.5 - 0.5 / px;
     vec2 sharp = (floor(uv * u_src) + (d - clamp(d, -span, span)) * px + 0.5) / u_src;
-    vec3 c = texture2D(u_game, sharp).rgb;
+    vec3 c = vec3(0.0);
+    // 2: a TV console's Sharp Pixels, the texture smooth-filtered: the same blend in one read.
+    if (u_sharp < 0.5 || u_sharp > 1.5) {
+        c = texture2D(u_game, sharp).rgb;
+    }
     // A TV console's picture is evened out too, before its lines, mask and glow.
-    if (u_sharp > 0.5) {
+    if (u_sharp > 0.5 && u_sharp < 1.5) {
         // Sharp Shimmerless: scaled by no whole number, a screen pixel on the line between two
         // of the game's takes each in the share it covers, so every pixel shows the same size.
         // The game's texture is nearest, so the blend of the four round it is done here.
@@ -144,29 +174,29 @@ void main() {
         c = u_black_edge > 0.5 ? vec3(0.0) : u_bg;
     } else if (u_mode > 5.5) {
         // A TV's picture: the console's pixels as they are, every other screen line a little
-        // darker, a faint slot mask over them, and a soft glow around the bright parts. Worked
-        // in linear light; the darker lines give way under bright colours, as a beam widens.
-        vec3 lin = pow(c, vec3(2.2));
+        // darker, and a faint slot mask over them. Worked in linear light, but only the
+        // darkening of a line needs it (how bright the pixel is); the rest is a plain
+        // multiplication, which in the screen's levels is a multiplication by its 1/2.2 root.
         vec2 screen_px = floor(gl_FragCoord.xy / u_fbo);
-        float luma = dot(lin, luma_coeff);
+        float k = 1.0;
         if (u_tv.x > 0.5 && mod(screen_px.y, 2.0) > 0.5) {
-            lin *= mix(TV_SCANLINE, 1.0, luma * 0.5);
+            // c^2.2 from a 256-entry table (read smooth-filtered, three bytes of precision).
+            vec3 ci = c * (255.0 / 256.0) + 0.5 / 256.0;
+            const vec3 unpack = vec3(1.0, 1.0 / 255.0, 1.0 / 65025.0);
+            vec3 lin = vec3(
+                dot(texture2D(u_lin, vec2(ci.r, 0.5)).rgb, unpack),
+                dot(texture2D(u_lin, vec2(ci.g, 0.5)).rgb, unpack),
+                dot(texture2D(u_lin, vec2(ci.b, 0.5)).rgb, unpack));
+            float luma = dot(lin, luma_coeff);
+            k = pow(mix(TV_SCANLINE, 1.0, luma * 0.5), 1.0 / 2.2);
         }
-        float cell = mod(screen_px.x + floor(screen_px.y / 2.0) * 1.5, 3.0);
-        vec3 mask = vec3(cell < 1.0 ? 1.0 : 0.0, cell >= 1.0 && cell < 2.0 ? 1.0 : 0.0, cell >= 2.0 ? 1.0 : 0.0);
-        float m = TV_MASK * u_tv.y;
-        lin *= (1.0 - m) + m * 3.0 * mask;
-        vec2 at = uv * u_src;
-        vec3 glow = vec3(0.0);
-        for (int j = -1; j <= 1; j++) {
-            for (int i = -1; i <= 1; i++) {
-                vec2 o = vec2(float(i) * 2.0 * u_src.x / 256.0, float(j) * 2.0);
-                float w = (i == 0 ? 2.0 : 1.0) * (j == 0 ? 2.0 : 1.0) / 16.0;
-                glow += texture2D(u_game, (floor(at) + o + 0.5) / u_src).rgb * w;
-            }
+        if (u_tv.y > 0.5) {
+            float cell = mod(screen_px.x + floor(screen_px.y / 2.0) * 1.5, 3.0);
+            // (1 - TV_MASK) and (1 + 2 TV_MASK), each to the power 1/2.2.
+            vec3 mask = vec3(cell < 1.0 ? 1.0 : 0.0, cell >= 1.0 && cell < 2.0 ? 1.0 : 0.0, cell >= 2.0 ? 1.0 : 0.0);
+            c *= mix(vec3(0.9137438740312401), vec3(1.150004404781619), mask);
         }
-        lin += TV_GLOW * pow(glow, vec3(2.2));
-        c = pow(clamp(lin, 0.0, 1.0), vec3(1.0 / 2.2));
+        c = clamp(c * k, 0.0, 1.0);
     } else if (u_mode > 4.5) {
         // Across a panel wider than 4:3 the stripes keep to the screen's own pixels, three
         // to a cell, past the overlay's 640 columns too, rather than being stretched.
@@ -177,7 +207,11 @@ void main() {
         }
 
         vec2 overlay_uv = (overlay_px + 0.5) / u_lcd_overlay_size;
-        lcd = texture2D(u_lcd_overlay, overlay_uv);
+        // Only a screen with no fixed panel takes the overlay (the GBA's and the GBC's draw their
+        // own stripes): the read is left out where nothing uses it.
+        if (u_panel_fixed < 0.5) {
+            lcd = texture2D(u_lcd_overlay, overlay_uv);
+        }
         if (u_panel_fixed > 0.5) {
             // The GBC's LCD, drawn on its own pixels (three screen pixels each way): a solid
             // red, green and blue line down each pixel, and a faint dark line under every row.
@@ -258,20 +292,24 @@ void main() {
         c *= mix(vec3(1.0), u_tint, clamp(c, 0.0, 1.0));
     }
     if (inside && u_pixel_transparency > 0.5) {
-        vec3 panel = (u_mode > 4.5 && u_panel_fixed < 0.5) ? lcd.rgb : u_bg;
-        float luma = clamp(dot(c, luma_coeff), 0.0, 1.0);
-        float ink = 1.0 - smoothstep(0.05, 0.88, luma);
-        float opacity = mix(u_pale_opacity, 0.97, ink);
+        mediump vec3 panel = (u_mode > 4.5 && u_panel_fixed < 0.5) ? lcd.rgb : u_bg;
+        mediump float luma = clamp(dot(c, luma_coeff), 0.0, 1.0);
+        mediump float ink = 1.0 - smoothstep(0.05, 0.88, luma);
+        mediump float opacity = mix(u_pale_opacity, 0.97, ink);
         c = mix(panel, c, opacity);
 
         vec2 texel = vec2(1.0 / u_src.x, 1.0 / u_src.y);
         vec2 edge_distance = min((uv - u_pic.xy) / texel, (u_pic.zw - uv) / texel);
         bool away_from_edge = all(greaterThan(edge_distance, vec2(1.0)));
+        if (u_pt_mode < 0.5 || u_pt_mode > 1.5) {
         vec2 shadow_uv = sharp - texel;
         float spread = u_shadow.y;
-        float shadow_luma;
-        vec3 shadow_rgb = vec3(0.0);
-        if (u_shadow.z > 0.5) {
+        mediump float shadow_luma;
+        mediump vec3 shadow_rgb = vec3(0.0);
+        if (SHADOW_SOFT > 0.5 && u_pt_mode > 1.5 && u_pt_mode < 2.5) {
+            shadow_rgb = texture2D(u_game, uv - texel * 0.85).rgb;
+            shadow_luma = dot(shadow_rgb, luma_coeff);
+        } else if (SHADOW_SOFT > 0.5) {
             // Soft: a small blur over the pixel up and to the left, edges fading out. Four
             // smooth-filtered taps half a spread out make the same 1-2-1 blur as nine sharp
             // ones a spread out, at less than half the cost (nine made GBA games slow, Roy).
@@ -293,19 +331,20 @@ void main() {
             shadow_luma += dot(texture2D(u_game, shadow_uv - vec2(0.0, texel.y * spread)).rgb, luma_coeff) * 0.10;
             shadow_luma += dot(texture2D(u_game, shadow_uv + vec2(0.0, texel.y * spread)).rgb, luma_coeff) * 0.10;
         }
-        float shadow_ink = 1.0 - smoothstep(0.05, 0.45, shadow_luma);
-        float exposed_panel = smoothstep(0.08, 0.70, luma);
-        if (u_shadow.z > 0.5) {
+        mediump float shadow_ink = 1.0 - smoothstep(0.05, 0.45, shadow_luma);
+        mediump float exposed_panel = smoothstep(0.08, 0.70, luma);
+        if (SHADOW_SOFT > 0.5) {
             // The whole LCD lets light through: every pixel darker than the spot its shadow
             // falls on casts one, a coloured pixel as well as a black one, the darker the more.
-            float here = dot(texture2D(u_game, sharp).rgb, luma_coeff);
+            mediump float here = dot(texture2D(u_game, sharp).rgb, luma_coeff);
             shadow_ink = smoothstep(0.0, 0.6, here - shadow_luma);
             exposed_panel = 1.0;
         }
-        float shadow = away_from_edge ? shadow_ink * exposed_panel * u_shadow.x : 0.0;
+        mediump float shadow = away_from_edge ? shadow_ink * exposed_panel * u_shadow.x : 0.0;
         // Light through a coloured pixel is coloured: its shadow is a darker shade of it.
-        vec3 shade = u_shadow.z > 0.5 ? shadow_rgb * 0.5 : vec3(0.0);
+        mediump vec3 shade = SHADOW_SOFT > 0.5 ? shadow_rgb * 0.5 : vec3(0.0);
         c = mix(c, c * shade, shadow);
+        }
     }
     if (u_black_edge < 0.5 && u_backlight > 0.5) {
         // The Light's backlight shines through the LCD: the light round each pixel spills
@@ -320,8 +359,11 @@ void main() {
             }
         }
         c = 1.0 - (1.0 - c) * (1.0 - glow * BACKLIGHT_GLOW);
+        // A soft falloff that never clips: no ring where a channel reached white, and no
+        // edge where the circle ended (Roy 19-nov).
         vec2 r = (v_uv - 0.5) * 2.0;
-        c = min(c * (1.0 + BACKLIGHT_CENTRE * (1.0 - min(dot(r, r), 1.0))), vec3(1.0));
+        float centre = BACKLIGHT_CENTRE * exp(-1.6 * dot(r, r));
+        c = 1.0 - (1.0 - c) * (1.0 - centre);
     }
     FRAG_COLOR = vec4(c * u_bright, 1.0);
 }
@@ -362,6 +404,30 @@ void main() {
 }
 "#;
 
+/// Out of focus: a golden-angle spiral of smooth taps round each pixel, `u_r` pixels wide.
+pub const BLUR_FRAG: &str = r#"
+precision mediump float;
+uniform sampler2D u_tex;
+uniform vec2 u_px;
+uniform float u_r;
+uniform float u_ink;
+// The 20 sample offsets on the unit disc (a sunflower spiral), worked out once on the CPU
+// instead of 20 sin, cos and sqrt for every pixel.
+uniform vec2 u_off[20];
+varying vec2 v_uv;
+void main() {
+    vec3 c = texture2D(u_tex, v_uv).rgb;
+    vec2 k = u_r * u_px;
+    for (int i = 0; i < 20; i++) {
+        c += texture2D(u_tex, v_uv + u_off[i] * k).rgb;
+    }
+    c /= 21.0;
+    // Print: the ink spreads, so the soft edge of dark letters turns darker (dot gain).
+    c = pow(c, vec3(1.0 + u_ink));
+    FRAG_COLOR = vec4(c, 1.0);
+}
+"#;
+
 pub const TURN_VERT: &str = r#"
 attribute vec2 a_pos;
 uniform float u_ccw;
@@ -386,10 +452,13 @@ vec3 colour(vec3 c, float s) {
     float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
     vec3 d = c - l;
     if (s > 1.0) {
-        vec3 room = mix(l / max(-d, 0.001), (1.0 - l) / max(d, 0.001), step(0.0, d));
-        float x = max(min(min(room.r, room.g), room.b) - 1.0, 0.0);
-        float k = s - 1.0;
-        s = 1.0 + k * x / (x + k);
+        // Each channel eases into its own edge, so a smooth ramp stays smooth.
+        vec3 r = max(mix(vec3(l), vec3(1.0 - l), step(0.0, d)), 0.001);
+        vec3 u = abs(d) * s / r;
+        float u0 = 1.0 / s;
+        vec3 v = clamp((u - u0) / (s - u0), 0.0, 1.0);
+        vec3 h = mix(u, u0 + (1.0 - u0) * (1.0 - pow(1.0 - v, vec3(s + 1.0))), step(u0, u));
+        return clamp(l + sign(d) * h * r, 0.0, 1.0);
     }
     return clamp(l + d * s, 0.0, 1.0);
 }
@@ -400,23 +469,34 @@ uniform vec3 u_cal_gain;
 uniform vec3 u_cal_gamma;
 uniform float u_contrast;
 uniform float u_dither;
+// Fine noise per pixel, 0 to 1, the same every frame.
+float noise() {
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+    highp vec2 p = gl_FragCoord.xy;
+    return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+#else
+    return 0.5;
+#endif
+}
+// Half a step of noise on the way in as well: more colour, contrast or a steeper curve pull
+// the picture's 256 tones apart, and a gradient's one-tone steps became bands of two or three
+// (Roy 2026-11-21). Spread before they are pulled apart, the steps stay invisible.
+vec3 deband(vec3 c) {
+    if (u_dither <= 0.0) return c;
+    return c + (noise() - 0.5) / 255.0 * u_dither;
+}
 vec3 calibrate(vec3 c) {
     c = pow(clamp(c, 0.0, 1.0), u_cal_gamma);
     vec3 u = max((c - 0.2) / 0.8, 0.0);
     c += u_contrast * 5.0 * u * u * (1.0 - c) * (1.0 - c);
     c *= u_cal_gain;
-    // Half a step of fine noise: the in-between tones the 8-bit panel cannot show come back
-    // as a mix of the two around them, so gradients stay smooth.
-#ifdef GL_FRAGMENT_PRECISION_HIGH
-    highp vec2 p = gl_FragCoord.xy;
-    highp float n = fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
-#else
-    float n = 0.5;
-#endif
-    return c + (n - 0.5) / 255.0 * u_dither;
+    // Half a step of fine noise on the way out: the in-between tones the 8-bit panel cannot
+    // show come back as a mix of the two around them.
+    if (u_dither <= 0.0) return c;
+    return c + (fract(noise() + 0.5) - 0.5) / 255.0 * u_dither;
 }
 void main() {
-    vec3 c = colour(texture2D(u_tex, v_uv).rgb, u_sat);
+    vec3 c = colour(deband(texture2D(u_tex, v_uv).rgb), u_sat);
     FRAG_COLOR = vec4(calibrate(c * u_gain), 1.0);
 }
 "#;
@@ -434,10 +514,13 @@ vec3 colour(vec3 c, float s) {
     float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
     vec3 d = c - l;
     if (s > 1.0) {
-        vec3 room = mix(l / max(-d, 0.001), (1.0 - l) / max(d, 0.001), step(0.0, d));
-        float x = max(min(min(room.r, room.g), room.b) - 1.0, 0.0);
-        float k = s - 1.0;
-        s = 1.0 + k * x / (x + k);
+        // Each channel eases into its own edge, so a smooth ramp stays smooth.
+        vec3 r = max(mix(vec3(l), vec3(1.0 - l), step(0.0, d)), 0.001);
+        vec3 u = abs(d) * s / r;
+        float u0 = 1.0 / s;
+        vec3 v = clamp((u - u0) / (s - u0), 0.0, 1.0);
+        vec3 h = mix(u, u0 + (1.0 - u0) * (1.0 - pow(1.0 - v, vec3(s + 1.0))), step(u0, u));
+        return clamp(l + sign(d) * h * r, 0.0, 1.0);
     }
     return clamp(l + d * s, 0.0, 1.0);
 }
@@ -448,24 +531,35 @@ uniform vec3 u_cal_gain;
 uniform vec3 u_cal_gamma;
 uniform float u_contrast;
 uniform float u_dither;
+// Fine noise per pixel, 0 to 1, the same every frame.
+float noise() {
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+    highp vec2 p = gl_FragCoord.xy;
+    return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+#else
+    return 0.5;
+#endif
+}
+// Half a step of noise on the way in as well: more colour, contrast or a steeper curve pull
+// the picture's 256 tones apart, and a gradient's one-tone steps became bands of two or three
+// (Roy 2026-11-21). Spread before they are pulled apart, the steps stay invisible.
+vec3 deband(vec3 c) {
+    if (u_dither <= 0.0) return c;
+    return c + (noise() - 0.5) / 255.0 * u_dither;
+}
 vec3 calibrate(vec3 c) {
     c = pow(clamp(c, 0.0, 1.0), u_cal_gamma);
     vec3 u = max((c - 0.2) / 0.8, 0.0);
     c += u_contrast * 5.0 * u * u * (1.0 - c) * (1.0 - c);
     c *= u_cal_gain;
-    // Half a step of fine noise: the in-between tones the 8-bit panel cannot show come back
-    // as a mix of the two around them, so gradients stay smooth.
-#ifdef GL_FRAGMENT_PRECISION_HIGH
-    highp vec2 p = gl_FragCoord.xy;
-    highp float n = fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
-#else
-    float n = 0.5;
-#endif
-    return c + (n - 0.5) / 255.0 * u_dither;
+    // Half a step of fine noise on the way out: the in-between tones the 8-bit panel cannot
+    // show come back as a mix of the two around them.
+    if (u_dither <= 0.0) return c;
+    return c + (fract(noise() + 0.5) - 0.5) / 255.0 * u_dither;
 }
 void main() {
     vec4 c = texture2D(u_tex, v_uv);
-    vec3 rgb = colour(c.rgb, u_sat);
+    vec3 rgb = colour(deband(c.rgb), u_sat);
     FRAG_COLOR = vec4(calibrate(rgb * u_gain), c.a * u_alpha);
 }
 "#;

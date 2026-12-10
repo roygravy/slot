@@ -102,6 +102,7 @@ pub fn mould_of(cart: &Cart) -> Mould {
     match cart.platform {
         Platform::Gba => Mould::Gba,
         Platform::Nes => Mould::Nes,
+        Platform::Psx => Mould::Disc,
         Platform::Snes if cart.is_sgb() => sgb_model_of(cart).mould(),
         Platform::Snes => match outline {
             Some(Outline::Notched) => Mould::SnesNtsc,
@@ -182,7 +183,7 @@ fn spec(mould: Mould) -> Spec {
         Mould::SnesNtsc => (SNES_LABEL, true),
         Mould::SnesPal => (SNES_PAL_LABEL, false),
         // The Super Game Boys' stickers are in their art.
-        Mould::SgbNtsc | Mould::SgbPal => ((0, 0, w, h), false),
+        Mould::SgbNtsc | Mould::SgbPal | Mould::Disc => ((0, 0, w, h), false),
     };
     Spec {
         w,
@@ -195,7 +196,7 @@ fn spec(mould: Mould) -> Spec {
             Mould::Nes => NES_LABEL_RADIUS,
             Mould::SnesNtsc => SNES_LABEL_RADIUS,
             Mould::SnesPal => SNES_PAL_LABEL_RADIUS,
-            Mould::SgbNtsc | Mould::SgbPal => 0.0,
+            Mould::SgbNtsc | Mould::SgbPal | Mould::Disc => 0.0,
         },
         mask: mould_mask(mould),
         mould,
@@ -203,6 +204,7 @@ fn spec(mould: Mould) -> Spec {
             Mould::Gba => bitmaps::gba_cart(),
             Mould::Notched => bitmaps::gb_cart(),
             Mould::Rounded => bitmaps::gbc_cart(),
+            Mould::Disc => crate::disc::blank_face(),
             tv => bitmaps::tv_art(tv, TvPart::Cart),
         },
     }
@@ -215,6 +217,10 @@ const GB_SEATED_H: u32 = 259;
 /// The cart seated in the slot, as wide as the mouth: each mould shrinks to the same 240.
 /// The European SNES cart, smaller than the American one, sits 224 wide in the same slot.
 pub fn seated_box(mould: Mould) -> (u32, u32) {
+    // The cd shrinks on its way into its well, as every cart does.
+    if mould == Mould::Disc {
+        return (272, 272);
+    }
     let (w, h) = mould.size();
     let seated_w = match mould {
         Mould::SnesPal | Mould::SgbPal => SEATED_W * w / SNES_CART_W,
@@ -397,6 +403,36 @@ pub fn spot_edge_face(mould: Mould) -> CartFace {
             && mask[(y - m) * cw as usize + (x - m)] > 127
     };
     let mut rgba = vec![0u8; w * h * 4];
+    // Distance (chamfer) from the cart's silhouette, for a soft halo all round it.
+    let mut dist = vec![1e3f32; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            if inside(x, y) {
+                dist[y * w + x] = 0.0;
+            }
+        }
+    }
+    for pass in 0..2 {
+        let range: Vec<usize> = if pass == 0 { (0..h).collect() } else { (0..h).rev().collect() };
+        for y in range {
+            let xs: Vec<usize> = if pass == 0 { (0..w).collect() } else { (0..w).rev().collect() };
+            for x in xs {
+                let mut d = dist[y * w + x];
+                let nb: [(i32, i32, f32); 4] = if pass == 0 {
+                    [(-1, 0, 1.0), (0, -1, 1.0), (-1, -1, 1.41), (1, -1, 1.41)]
+                } else {
+                    [(1, 0, 1.0), (0, 1, 1.0), (1, 1, 1.41), (-1, 1, 1.41)]
+                };
+                for (dx, dy, c) in nb {
+                    let (nx, ny) = (x as i32 + dx, y as i32 + dy);
+                    if nx >= 0 && ny >= 0 && (nx as usize) < w && (ny as usize) < h {
+                        d = d.min(dist[ny as usize * w + nx as usize] + c);
+                    }
+                }
+                dist[y * w + x] = d;
+            }
+        }
+    }
     for x in 0..w {
         // Across the cart: the beam's middle brightest, the sides softer.
         let u = (x as f32 - w as f32 / 2.0) / (cw as f32 / 2.0);
@@ -411,13 +447,14 @@ pub fn spot_edge_face(mould: Mould) -> CartFace {
                 // Only the first surface the light meets: a lower ledge lies in the cart's
                 // shade, a little lit.
                 let k = if Some(top) == first { 1.0 } else { 0.35 };
-                (k * (-(t / 1.8).powi(2)).exp(), k * 0.42 * (-t / 12.0).exp(), 0.0)
+                // Light on the whole face too, as from the front, fading slowly downwards.
+                (k * (-(t / 1.8).powi(2)).exp(), k * 0.42 * (-t / 12.0).exp() + 0.16 * (-t / 70.0).exp(), 0.0)
             } else {
                 lit_at = None;
-                match first {
-                    Some(f) if y < f => (0.0, 0.0, 0.55 * (-((f - y) as f32) / 5.0).exp()),
-                    _ => (0.0, 0.0, 0.0),
-                }
+                // A halo of scattered light round the whole silhouette, strongest on top.
+                let d = dist[y * w + x];
+                let up = if matches!(first, Some(f) if y < f) { 1.0 } else { 0.15 };
+                (0.0, 0.0, 0.5 * up * (-d / 6.0).exp())
             };
             let a = ((line + wash * (1.0 - line) + halo) * across).clamp(0.0, 1.0);
             if a < 0.004 {
@@ -435,7 +472,30 @@ pub fn spot_edge_face(mould: Mould) -> CartFace {
     CartFace { rgba, w: w as u32, h: h as u32 }
 }
 
-pub const SPOT_EDGE_MARGIN: u32 = 14;
+pub const SPOT_EDGE_MARGIN: u32 = 22;
+
+/// Where the cart's foot touches the floor, as fractions of its box's width: the span of the
+/// lowest few rows of its silhouette, so a ground shadow follows the foot and not the box
+/// (a NES cart's feet sit in from its sides). A disc keeps its whole width.
+pub fn foot_span(mould: Mould) -> (f32, f32) {
+    if mould == Mould::Disc {
+        return (0.0, 1.0);
+    }
+    let (cw, ch) = (mould.size().0 as usize, mould.size().1 as usize);
+    let mask = mould_mask(mould);
+    let Some(last) = (0..ch).rev().find(|&y| (0..cw).any(|x| mask[y * cw + x] > 127)) else {
+        return (0.0, 1.0);
+    };
+    let row = last.saturating_sub(2);
+    let (mut lo, mut hi) = (cw, 0);
+    for x in 0..cw {
+        if mask[row * cw + x] > 127 {
+            lo = lo.min(x);
+            hi = hi.max(x + 1);
+        }
+    }
+    (lo as f32 / cw as f32, hi as f32 / cw as f32)
+}
 
 /// How far a pak's drop shadow on a shallow slot spreads past its box, in the cart's own pixels.
 pub const PERCH_MARGIN: u32 = 36;
@@ -531,6 +591,10 @@ pub fn shows_interior(cart: &Cart) -> bool {
 pub fn cart_interior(cart: &Cart) -> CartFace {
     let colour = shell_for(cart).colour;
     let mould = mould_of(cart);
+    if mould == Mould::Disc {
+        let (w, h) = mould.size();
+        return CartFace { rgba: vec![0; (w * h * 4) as usize], w, h };
+    }
     let (src, w, h, mask) = match mould {
         Mould::Gba => (bitmaps::gba_interior(), BOARD_W, BOARD_H, None),
         mould => {
@@ -562,6 +626,10 @@ pub fn cart_interior(cart: &Cart) -> CartFace {
 /// The board a clear cart's plastic is drawn over, between the back and front shells. A GBA cart
 /// gets `board.png`. A pak gets `gb_board.png`, cut to the notched or rounded outline.
 pub fn cart_backing(mould: Mould) -> CartFace {
+    if mould == Mould::Disc {
+        let (w, h) = mould.size();
+        return CartFace { rgba: vec![0; (w * h * 4) as usize], w, h };
+    }
     if mould == Mould::Gba {
         return CartFace {
             rgba: bitmaps::board().to_vec(),
@@ -585,6 +653,9 @@ pub fn cart_backing(mould: Mould) -> CartFace {
 }
 
 pub fn label_size(cart: &Cart) -> (u32, u32) {
+    if mould_of(cart) == Mould::Disc {
+        return (crate::disc::ART_D, crate::disc::ART_D);
+    }
     let (_, _, lw, lh) = spec(mould_of(cart)).label;
     (lw, lh)
 }
@@ -604,6 +675,18 @@ pub fn cart_face_aged(cart: &Cart, art: Option<Vec<u8>>, dust: u8, wear: u8, see
             w,
             h,
         };
+    }
+    if mould == Mould::Disc {
+        let (w, h) = mould.size();
+        let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+        for b in label_text(cart).as_bytes() {
+            seed = (seed ^ *b as u64).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        let rgba = crate::disc::disc_face(art.as_deref(), &label_text(cart), cart.marker, disc_is_black(cart), seed);
+        let mut face = CartFace { rgba, w, h };
+        crate::wear::wear_disc(&mut face, wear, disc_is_black(cart), seed);
+        crate::dust::dust_face(&mut face, dust, seed);
+        return face;
     }
     let s = spec(mould);
     let shell = shell_for(cart);
@@ -636,6 +719,15 @@ pub fn label_colour(title: &str) -> [u8; 3] {
         h = h.wrapping_mul(0x0000_0100_0000_01b3);
     }
     hsv_to_rgb((h % 360) as f32, 0.52, 0.74)
+}
+
+/// A disc picked black in the studio: the only colour a disc is offered.
+pub fn disc_is_black(cart: &Cart) -> bool {
+    match cart.shell {
+        Some(s) => s.finish != slot_store::ShellFinish::Own,
+        // Not chosen yet: a disc with a label is black, one without stays silver (Roy 4-dec).
+        None => cart.label.is_some(),
+    }
 }
 
 pub fn label_text(cart: &Cart) -> String {
@@ -796,7 +888,7 @@ fn dress(s: &Spec, rgba: &mut [u8]) {
         Mould::Notched => "GAME BOY",
         Mould::Rounded => "GAME BOY COLOR",
         // The TV carts carry no name above a label that runs to their top edge.
-        Mould::Nes | Mould::SnesNtsc | Mould::SnesPal | Mould::SgbNtsc | Mould::SgbPal => return,
+        Mould::Nes | Mould::SnesNtsc | Mould::SnesPal | Mould::SgbNtsc | Mould::SgbPal | Mould::Disc => return,
     };
     stamp_console(rgba, s.w, s.h, title, y0);
 }
@@ -1068,7 +1160,7 @@ fn plastic_label_bed(s: &Spec, shell: &Shell, face: &mut CartFace) {
         Mould::Gba => Some((0.48, 0.44, 0.026, Mark::Sink(0.40))),
         Mould::Rounded => Some((0.5, 0.65, 0.012, Mark::Hole)),
         // The NES cart's art has its own, from the photo it was drawn from.
-        Mould::Nes | Mould::SnesNtsc | Mould::SnesPal | Mould::SgbNtsc | Mould::SgbPal => None,
+        Mould::Nes | Mould::SnesNtsc | Mould::SnesPal | Mould::SgbNtsc | Mould::SgbPal | Mould::Disc => None,
     };
     let (dimple_x, dimple_y, dimple_r, kind) = match mark {
         Some((fx, fy, fr, kind)) => (lw as f32 * fx, lh as f32 * fy, s.w as f32 * fr, kind),
@@ -1178,7 +1270,7 @@ fn generated_label(s: &Spec, shell: &Shell, title: &str, marker: Option<[u8; 3]>
     let room_w = (lw - 2 * PAD) as f32;
     let room_h = (lh - 2 * PAD) as f32;
     let max_px = match s.mould {
-        Mould::Gba | Mould::SnesNtsc | Mould::SnesPal | Mould::SgbNtsc | Mould::SgbPal => {
+        Mould::Gba | Mould::SnesNtsc | Mould::SnesPal | Mould::SgbNtsc | Mould::SgbPal | Mould::Disc => {
             lh as f32 / 2.1
         }
         Mould::Notched | Mould::Rounded | Mould::Nes => room_h / 2.6,
@@ -1226,7 +1318,7 @@ fn label_inset(mould: Mould) -> (u32, u32, u32, u32) {
         Mould::SnesPal => (1, 1, 0, 2),
         // Set a little high in the well: even margins read as sitting too low (Roy 2026-11-15).
         Mould::Gba | Mould::Notched | Mould::Rounded => (1, 1, 0, 2),
-        Mould::SgbNtsc | Mould::SgbPal => (0, 0, 0, 0),
+        Mould::SgbNtsc | Mould::SgbPal | Mould::Disc => (0, 0, 0, 0),
     }
 }
 

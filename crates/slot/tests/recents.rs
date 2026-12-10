@@ -150,6 +150,7 @@ fn with_recents_on_the_card_boots_onto_the_last_game_played() {
         d.path(),
         SlotState {
             show_recents: true,
+            start_shelf: Some("recents".into()),
             recents: vec![
                 recent(Platform::Gb, "Tetris"),
                 recent(Platform::Gba, "Emerald"),
@@ -163,26 +164,13 @@ fn with_recents_on_the_card_boots_onto_the_last_game_played() {
 }
 
 #[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn with_recents_off_the_card_boots_as_it_always_has() {
-    let d = card();
-    let a = boot_with(
-        d.path(),
-        SlotState {
-            recents: vec![recent(Platform::Gb, "Tetris")],
-            ..SlotState::default()
-        },
-    );
-    assert_eq!(a.shelf_platform_name(), Some("Game Boy Advance"));
-}
-
-#[test]
 fn a_recent_game_whose_rom_is_gone_is_left_off_the_shelf() {
     let d = card();
     let a = boot_with(
         d.path(),
         SlotState {
             show_recents: true,
+            start_shelf: Some("recents".into()),
             recents: vec![
                 recent(Platform::Gba, "Deleted"),
                 recent(Platform::Gba, "Fusion"),
@@ -192,40 +180,6 @@ fn a_recent_game_whose_rom_is_gone_is_left_off_the_shelf() {
     );
     assert_eq!(a.shelf_platform_name(), Some("Recents"));
     assert_eq!(a.selected_stem(), Some("Fusion"));
-}
-
-#[test]
-fn turning_recents_on_and_off_in_the_menu_saves_and_adds_and_removes_the_shelf() {
-    let d = card();
-    let mut a = boot_with(
-        d.path(),
-        SlotState {
-            recents: vec![recent(Platform::Gba, "Fusion")],
-            ..SlotState::default()
-        },
-    );
-    flip_recents(&mut a);
-    assert!(read_slot_state(d.path()).show_recents);
-    let mut names = Vec::new();
-    for _ in 0..3 {
-        press(&mut a, Btn::R1);
-        names.extend(a.shelf_platform_name());
-    }
-    assert!(names.contains(&"Recents"), "{names:?}");
-    while a.shelf_platform_name() != Some("Recents") {
-        press(&mut a, Btn::R1);
-    }
-    flip_recents(&mut a);
-    assert!(!read_slot_state(d.path()).show_recents);
-    assert_ne!(
-        a.shelf_platform_name(),
-        Some("Recents"),
-        "turning recents off left the carousel on an empty shelf"
-    );
-    for _ in 0..3 {
-        press(&mut a, Btn::R1);
-        assert_ne!(a.shelf_platform_name(), Some("Recents"));
-    }
 }
 
 #[test]

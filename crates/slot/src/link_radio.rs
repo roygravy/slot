@@ -338,6 +338,17 @@ static HOME_CONNECTED: AtomicBool = AtomicBool::new(false);
 /// Home Wi-Fi switched on: only then is the service asked, every few seconds, how it is.
 #[cfg(feature = "device")]
 static HOME_WANTED: AtomicBool = AtomicBool::new(false);
+/// A phone has the Manager open (from the service's status): the console stays awake for it.
+#[cfg(feature = "device")]
+static WEB_ACTIVE: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "device")]
+pub fn web_active() -> bool {
+    WEB_ACTIVE.load(Ordering::SeqCst)
+}
+#[cfg(not(feature = "device"))]
+pub fn web_active() -> bool {
+    false
+}
 #[cfg(feature = "device")]
 static HOME_SSID: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 #[cfg(feature = "device")]
@@ -371,6 +382,10 @@ fn queue() -> &'static Sender<RadioJob> {
                     let connected = status
                         .split_whitespace()
                         .any(|v| v == "home_connected=true");
+                    WEB_ACTIVE.store(
+                        status.split_whitespace().any(|v| v == "web_active=true"),
+                        Ordering::SeqCst,
+                    );
                     if let Ok(mut ssid) = HOME_SSID.lock() {
                         *ssid = connected.then(|| status_ssid(&status)).flatten();
                     }

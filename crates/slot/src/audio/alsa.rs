@@ -10,6 +10,7 @@ use super::pacer::Pacer;
 use super::ring::Ring;
 use super::silence::Silence;
 use super::sink::{AudioError, AudioSink};
+use super::usb::{devices, present_usb_card};
 
 const SND_PCM_STREAM_PLAYBACK: c_int = 0;
 const SND_PCM_FORMAT_S16_LE: c_int = 2;
@@ -96,10 +97,20 @@ impl Alsa {
         }
     }
 
-    fn open_pcm(&self, rate: u32, bt: Option<&str>) -> Result<*mut c_void, AudioError> {
+    fn open_pcm(
+        &self,
+        rate: u32,
+        bt: Option<&str>,
+        usb: Option<u32>,
+    ) -> Result<*mut c_void, AudioError> {
         let mut last = AudioError::NoDevice;
         let headphones = bt.map(|mac| format!("bluealsa:DEV={mac},PROFILE=a2dp"));
-        for name in headphones.iter().map(String::as_str).chain(DEVICES) {
+        let wired = devices(usb, &DEVICES);
+        for name in headphones
+            .iter()
+            .map(String::as_str)
+            .chain(wired.iter().map(String::as_str))
+        {
             let latency = if headphones.as_deref() == Some(name) {
                 BT_LATENCY_US
             } else {
@@ -223,12 +234,15 @@ struct Playback {
     /// The headphones the open device plays on; None is the console's own output.
     route: Option<String>,
     route_check: u32,
+    /// The USB audio adapter plugged in, if any.
+    usb: Option<u32>,
 }
 
 fn play(ring: &Arc<Ring>, sample_rate: u32) -> Result<Playback, AudioError> {
     let alsa = Alsa::load()?;
     let route = bt_route();
-    let pcm = match alsa.open_pcm(sample_rate, route.as_deref()) {
+    let usb = present_usb_card();
+    let pcm = match alsa.open_pcm(sample_rate, route.as_deref(), usb) {
         Ok(pcm) => Some(pcm),
         Err(e) => {
             eprintln!("slot: audio: {e}, retrying");
@@ -243,6 +257,7 @@ fn play(ring: &Arc<Ring>, sample_rate: u32) -> Result<Playback, AudioError> {
         failing: pcm.is_none(),
         route,
         route_check: 0,
+        usb,
     })
 }
 
@@ -252,8 +267,10 @@ impl Playback {
         let span = Duration::from_secs_f64(PERIOD_FRAMES as f64 / self.rate as f64);
         let mut silence = Silence::new(RELEASE_AFTER);
         let mut pace = Pacer::new(span);
+        let mut warm = super::Warm::new(self.rate);
         while !stop.load(Ordering::Relaxed) {
             ring.fill(&mut buf);
+            warm.apply(&mut buf);
             self.route_check += 1;
             if self.route_check >= ROUTE_EVERY {
                 self.route_check = 0;
@@ -264,16 +281,29 @@ impl Playback {
                     self.release();
                     self.route = route;
                 }
+                let usb = present_usb_card();
+                if usb != self.usb {
+                    match usb {
+                        Some(n) => eprintln!("slot: audio moved to USB audio card {n}"),
+                        None => eprintln!("slot: audio moved off USB audio"),
+                    }
+                    self.usb = usb;
+                    self.release();
+                    self.failing = false;
+                }
             }
             let hold = silence.hear(&buf, span) || ring.playing();
             match (self.pcm, hold) {
                 // Headphones stay open: opening them again takes a second and cuts the
                 // first sound off.
-                (Some(_), false) if self.route.is_none() => {
+                (Some(_), false) if self.route.is_none() && self.usb.is_none() => {
                     self.release();
                     eprintln!("slot: audio released after silence");
                 }
-                (None, true) => match self.alsa.open_pcm(self.rate, self.route.as_deref()) {
+                (None, true) => match self
+                    .alsa
+                    .open_pcm(self.rate, self.route.as_deref(), self.usb)
+                {
                     Ok(pcm) => {
                         eprintln!("slot: audio reopened at {:.1} ms", crate::boot_time::ms());
                         self.pcm = Some(pcm);
@@ -292,12 +322,13 @@ impl Playback {
                 Some(pcm) => {
                     pace.reset();
                     if !self.write(pcm, &buf) {
-                        if self.route.is_none() {
+                        if self.route.is_none() && self.usb.is_none() {
                             return;
                         }
-                        // The headphones dropped away mid-write: back to the speaker.
+                        // The headphones or adapter dropped away mid-write: back to the speaker.
                         self.release();
                         self.route = None;
+                        self.usb = None;
                     }
                 }
                 None => std::thread::sleep(pace.wait(Instant::now())),

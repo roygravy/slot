@@ -19,10 +19,12 @@ pub enum Mould {
     SgbNtsc,
     /// The European and Japanese Super Game Boy, and the Super Game Boy 2.
     SgbPal,
+    /// The PlayStation's cd: round, drawn in code (`disc.rs`).
+    Disc,
 }
 
 impl Mould {
-    pub const ALL: [Mould; 8] = [
+    pub const ALL: [Mould; 9] = [
         Mould::Gba,
         Mould::Notched,
         Mould::Rounded,
@@ -31,6 +33,7 @@ impl Mould {
         Mould::SnesPal,
         Mould::SgbNtsc,
         Mould::SgbPal,
+        Mould::Disc,
     ];
 
     pub fn index(self) -> usize {
@@ -47,6 +50,7 @@ impl Mould {
             Mould::SnesPal => (SNES_PAL_CART_W, SNES_PAL_CART_H),
             Mould::SgbNtsc => (SGB_CART_W, SGB_CART_H),
             Mould::SgbPal => (SGB_PAL_CART_W, SGB_PAL_CART_H),
+            Mould::Disc => (crate::disc::DISC_D, crate::disc::DISC_D),
         }
     }
 
@@ -625,6 +629,20 @@ pub const TV_SLOT_CASES: [SlotCase; 3] = [
     case("DMG Grey", 0xC4C0B7, true, Solid, false, 0xC4C0B7),
 ];
 
+/// The PlayStation slot studio (Roy 2026-11-29): the console as Sony made it, each a finished
+/// band of its own (tools/carts/ps_slot.py, one atlas pair per case). Net Yaroze and the dev
+/// kits were never sold in shops, but Roy has them. After these, the gold of the Favorites shelf.
+pub const PS_SLOT_CASES: [SlotCase; 6] = [
+    case("Original", 0xBABABC, true, Solid, false, 0xBABABC),
+    case("PSone", 0xE9E9E6, true, Solid, false, 0xE9E9E6),
+    case("Net Yaroze", 0x2A2A2C, false, Solid, false, 0x2A2A2C),
+    case("Midnight Blue", 0x0E1330, false, Solid, false, 0x0E1330),
+    case("Dev Kit Blue", 0x253F70, false, Solid, false, 0x253F70),
+    case("Dev Kit Green", 0x0C3C44, false, Solid, false, 0x0C3C44),
+];
+/// The Favorites shelf's gold band: the atlas after the studio's cases.
+pub const PS_GOLD: usize = PS_SLOT_CASES.len();
+
 /// Where the Game Boy Color slot's cases start in GB_SLOT_CASES, and how many it has (one
 /// model).
 pub const GBC_SLOT_FIRST: usize = 2 * SLOT_COLOURS;
@@ -695,8 +713,14 @@ pub fn slot_fav_gold(kind: usize, front: bool) -> &'static [u8] {
 /// the bottom, so it reads as metal rather than flat yellow (Roy 2026-11-17, A).
 fn fav_light(rgba: &mut [u8]) {
     let rows = (rgba.len() / 4 / SLOT_W as usize).max(2);
+    fav_light_at(rgba, 0.0, rows as f32);
+}
+
+/// `fav_light` over a band `rows` high that starts `y0` rows down; rows above it (the
+/// raised PlayStation lid) get the top's light.
+fn fav_light_at(rgba: &mut [u8], y0: f32, rows: f32) {
     for (i, px) in rgba.chunks_exact_mut(4).enumerate() {
-        let t = (i / SLOT_W as usize) as f32 / (rows - 1) as f32;
+        let t = (((i / SLOT_W as usize) as f32 - y0) / (rows - 1.0)).clamp(0.0, 1.0);
         let g = 1.06 - 0.28 * t;
         let warm = ((t - 0.5) * 0.25).max(0.0);
         let k = [g, g * (1.0 - warm * 0.5), g * (1.0 - warm)];
@@ -716,17 +740,22 @@ pub fn nes_lid_gold() -> &'static [u8] {
 /// over the metal's ramp (deep shadow, the paint, a pale highlight); what is darker than
 /// plastic (the mouth, the seams) stays dark.
 fn gilded(grey: &[u8], seed: u32, x_off: f32) -> Vec<u8> {
+    gilded_at(grey, (grey.len() / 4 / SLOT_H as usize) as u32, 0.0, seed, x_off)
+}
+
+/// `gilded` for a picture `row` pixels wide whose band starts `y0` rows down (the
+/// PlayStation tiles carry the raised lid above their band).
+fn gilded_at(grey: &[u8], row: u32, y0: f32, seed: u32, x_off: f32) -> Vec<u8> {
     let paint = rgb(FAV_GOLD).map(f32::from);
     let base = rgb(0xC4C0B7).map(f32::from);
     let base = (base[0] + base[1] + base[2]) / 3.0;
     let mut rgba = grey.to_vec();
     let w = SLOT_W as f32;
-    let row = (rgba.len() / 4 / SLOT_H as usize) as u32;
     for (i, px) in rgba.chunks_exact_mut(4).enumerate() {
         let v = (f32::from(px[0]) + f32::from(px[1]) + f32::from(px[2])) / 3.0 / base;
         // the same metal as the Game Boys' gold slots (Roy 2026-11-12): their broad sheen high
         // on the face and their fine flake, on the plastic only
-        let (x, y) = ((i as u32 % row) as f32 + x_off, (i as u32 / row) as f32);
+        let (x, y) = ((i as u32 % row) as f32 + x_off, (i as u32 / row) as f32 - y0);
         let plastic = (v / 0.8).clamp(0.0, 1.0);
         let sheen = 0.16
             * (-((y - 9.0) / 7.0).powi(2)).exp()
@@ -1085,4 +1114,112 @@ pub fn tv_art(mould: Mould, part: TvPart) -> &'static [u8] {
     };
     let (w, h) = mould.size();
     load(pngs[part as usize], w, h, &SLOTS[row][part as usize])
+}
+
+/// The PlayStation's band with its lid, from `tools/carts/ps_slot.py`: two atlases of
+/// `PS_FRAMES` lid angles, `PS_COLS` tiles across, each tile `SLOT_W` x `PS_TILE_H` with the band
+/// in its bottom `SLOT_H` rows and the room the raised lid needs above it. The body (the band
+/// with the lid's shadow and the well) goes under the cd, the lid over it.
+pub const PS_FRAMES: usize = 14;
+pub const PS_COLS: usize = 4;
+pub const PS_ROWS: usize = 4;
+pub const PS_STEP: f32 = 5.5;
+pub const PS_TILE_H: u32 = SLOT_H + PS_ABOVE;
+pub const PS_ABOVE: u32 = 90;
+pub const PS_ATLAS_W: u32 = SLOT_W * PS_COLS as u32;
+pub const PS_ATLAS_H: u32 = PS_TILE_H * PS_ROWS as u32;
+const PS_BODY_PNG: &[u8] = include_bytes!("../../../assets/ps_band_body.png");
+const PS_LID_PNG: &[u8] = include_bytes!("../../../assets/ps_band_lid.png");
+
+pub fn ps_atlas(lid: bool) -> &'static [u8] {
+    static BODY: OnceLock<Vec<u8>> = OnceLock::new();
+    static LID: OnceLock<Vec<u8>> = OnceLock::new();
+    let (png, cell) = if lid { (PS_LID_PNG, &LID) } else { (PS_BODY_PNG, &BODY) };
+    cell.get_or_init(|| ps_decode(png))
+}
+
+fn ps_decode(png: &[u8]) -> Vec<u8> {
+    // preview only: SLOT_PS_FILES=<suffix> would read the atlas from disk (not in this build)
+    let (mut rgba, w, h) = decode_png_bytes(png).expect("the PlayStation atlas decodes");
+    assert_eq!((w, h), (PS_ATLAS_W, PS_ATLAS_H));
+    bleed(&mut rgba, w, h);
+    rgba
+}
+
+/// A PlayStation case's atlas (0 the Original, PS_SLOT_CASES in order, then PS_GOLD), decoded
+/// when it is first shown and not kept: the frontend uploads it.
+pub fn ps_atlas_case(lid: bool, case: usize) -> Vec<u8> {
+    match case {
+        // the Favorites gold: the grey turned to the same metal as every other gold slot
+        PS_GOLD => ps_gold(ps_atlas(lid)),
+        c if c > 0 && c < PS_SLOT_CASES.len() => ps_tinted(lid, PS_SLOT_CASES[c].paint, PS_HL[c]),
+        _ => ps_atlas(lid).to_vec(),
+    }
+}
+
+/// How strongly each PlayStation case lights its rims and grain on top of its colour: the dark
+/// plastics need it to stay readable (0 Original, PSone, Net Yaroze, Midnight Blue, Dev Kit
+/// Blue, Dev Kit Green).
+const PS_HL: [f32; 6] = [0.0, 0.0, 0.9, 1.0, 0.4, 0.5];
+/// The grey the Original atlas is painted in, and the highlight layer (signed, around 128) the
+/// dark cases add: both from tools/carts/ps_slot.py, so a case is its hex colour and nothing else.
+const PS_GREY: [f32; 3] = [186.0, 186.0, 188.0];
+const PS_BODY_HL_PNG: &[u8] = include_bytes!("../../../assets/ps_band_body_hl.png");
+const PS_LID_HL_PNG: &[u8] = include_bytes!("../../../assets/ps_band_lid_hl.png");
+
+/// A PlayStation case from its hex colour, the way the other slots get theirs: the grey atlas
+/// scaled to the colour, plus the highlight layer for the dark plastics.
+fn ps_tinted(lid: bool, colour: [u8; 3], hl: f32) -> Vec<u8> {
+    let grey = ps_atlas(lid);
+    let k = colour.map(f32::from);
+    let k = [k[0] / PS_GREY[0], k[1] / PS_GREY[1], k[2] / PS_GREY[2]];
+    let layer = (hl > 0.0).then(|| ps_decode(if lid { PS_LID_HL_PNG } else { PS_BODY_HL_PNG }));
+    let mut out = grey.to_vec();
+    for (i, px) in out.chunks_exact_mut(4).enumerate() {
+        for c in 0..3 {
+            let lift = layer.as_ref().map_or(0.0, |l| hl * (f32::from(l[i * 4 + c]) - 128.0));
+            px[c] = (f32::from(px[c]) * k[c] + lift).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    out
+}
+
+/// The grey PlayStation atlas turned to the Favorites gold tile by tile, with the gilding
+/// and the light from above of `slot_fav_gold`, so the PS band matches the other gold slots.
+fn ps_gold(grey: &[u8]) -> Vec<u8> {
+    let (aw, tw, th) = (PS_ATLAS_W as usize, SLOT_W as usize, PS_TILE_H as usize);
+    let mut out = grey.to_vec();
+    let mut tile = vec![0u8; tw * th * 4];
+    for n in 0..PS_COLS * PS_ROWS {
+        let (x0, y0) = ((n % PS_COLS) * tw, (n / PS_COLS) * th);
+        for y in 0..th {
+            let at = ((y0 + y) * aw + x0) * 4;
+            tile[y * tw * 4..(y + 1) * tw * 4].copy_from_slice(&grey[at..at + tw * 4]);
+        }
+        let mut gold = gilded_at(&tile, SLOT_W, PS_ABOVE as f32, 0, 0.0);
+        fav_light_at(&mut gold, PS_ABOVE as f32, SLOT_H as f32);
+        for y in 0..th {
+            let at = ((y0 + y) * aw + x0) * 4;
+            out[at..at + tw * 4].copy_from_slice(&gold[y * tw * 4..(y + 1) * tw * 4]);
+        }
+    }
+    out
+}
+
+/// The PlayStation's band, lid shut: the atlas' first body tile, and nothing in front of it.
+pub fn slot_ps(front: bool) -> &'static [u8] {
+    static BACK: OnceLock<Vec<u8>> = OnceLock::new();
+    static FRONT: OnceLock<Vec<u8>> = OnceLock::new();
+    if front {
+        return FRONT.get_or_init(|| vec![0; (SLOT_W * SLOT_H * 4) as usize]);
+    }
+    BACK.get_or_init(|| {
+        let atlas = ps_atlas(false);
+        let mut out = Vec::with_capacity((SLOT_W * SLOT_H * 4) as usize);
+        for y in PS_ABOVE..PS_TILE_H {
+            let at = (y * PS_ATLAS_W * 4) as usize;
+            out.extend_from_slice(&atlas[at..at + (SLOT_W * 4) as usize]);
+        }
+        out
+    })
 }

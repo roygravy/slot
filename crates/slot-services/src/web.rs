@@ -14,8 +14,11 @@ use std::time::{Duration, Instant};
 const PAGE: &str = include_str!("../web/index.html");
 /// The boot logo's own slot., x and GRAVY, side by side.
 const LOGO: &[u8] = include_bytes!("../web/logo.png");
+const ICON: &[u8] = include_bytes!("../web/apple-touch-icon.png");
 /// Larger than any GBA game (32 MB), so a wrong file is turned away before it fills the card.
 const MAX_UPLOAD: u64 = 64 << 20;
+/// A PlayStation cd image is far bigger than a cart: 2 GiB.
+const MAX_UPLOAD_CD: u64 = 2 << 30;
 const MAX_HEAD: usize = 16 << 10;
 const MAX_CONNECTIONS: usize = 8;
 /// Wrong PINs before the page stops taking any, until the screen is opened again.
@@ -30,13 +33,18 @@ const PART: &str = ".rom-manager.part";
 const KEYS: &str = "Config/.manager-keys";
 const MAX_KEYS: usize = 8;
 
+/// Owner of a page nobody opened a screen for: it runs by itself while Wi-Fi is connected.
+pub const AUTO: &str = "auto";
+
 pub struct Web {
     pub owner: String,
+    pub ip: Ipv4Addr,
     pub address: String,
     pub pin: String,
     /// The same page as `http://gravy.local`, while mDNS answers for it.
     pub named: Option<String>,
     stop: Arc<AtomicBool>,
+    shared: Arc<Shared>,
     _mdns: Option<crate::mdns::Responder>,
 }
 
@@ -89,15 +97,28 @@ impl Web {
             open: AtomicUsize::new(0),
             named: named.clone(),
         });
+        let kept = shared.clone();
         std::thread::spawn(move || accept(listener, shared));
         Ok(Web {
             owner: owner.into(),
+            ip,
             address: at(&ip.to_string()),
             pin,
             named,
             stop,
+            shared: kept,
             _mdns: mdns,
         })
+    }
+
+    /// Opening the screen on the console lets a locked-out page try again.
+    pub fn unlock(&self) {
+        self.shared.wrong.store(0, Ordering::SeqCst);
+    }
+
+    /// Still the address Wi-Fi has (and Wi-Fi is up).
+    pub fn ip_ok(&self, lan: Option<Ipv4Addr>) -> bool {
+        lan == Some(self.ip)
     }
 
     pub fn word(&self) -> String {
@@ -277,10 +298,22 @@ fn handle(stream: TcpStream, shared: &Shared) {
     let _ = std::io::copy(&mut (&mut reader).take(MAX_UPLOAD + (1 << 20)), &mut std::io::sink());
 }
 
+/// A phone has the page open while it keeps asking: the page's own heartbeat counts.
+static LAST_HIT: Mutex<Option<Instant>> = Mutex::new(None);
+const HIT_KEEP: Duration = Duration::from_secs(15);
+
+/// True while a phone is using the Manager: the console stays awake for it.
+pub fn active() -> bool {
+    LAST_HIT.lock().ok().and_then(|t| *t).is_some_and(|t| t.elapsed() < HIT_KEEP)
+}
+
 fn serve(out: &mut TcpStream, reader: &mut BufReader<TcpStream>, shared: &Shared) {
     let Some(req) = read_head(reader) else {
         return fail(out, "400 Bad Request", "Bad request");
     };
+    if let Ok(mut t) = LAST_HIT.lock() {
+        *t = Some(Instant::now());
+    }
     let path: Vec<&str> = req.path.iter().map(String::as_str).collect();
     match (req.method.as_str(), path.as_slice()) {
         ("GET", []) => {
@@ -292,6 +325,7 @@ fn serve(out: &mut TcpStream, reader: &mut BufReader<TcpStream>, shared: &Shared
             )
         }
         ("GET", ["logo.png"]) => return reply(out, "200 OK", "image/png", LOGO),
+        ("GET", ["apple-touch-icon.png"]) => return reply(out, "200 OK", "image/png", ICON),
         ("GET", ["api", "name"]) => {
             let name = shared.named.as_deref().unwrap_or("");
             return reply(out, "200 OK", "text/plain", name.as_bytes());
@@ -305,7 +339,7 @@ fn serve(out: &mut TcpStream, reader: &mut BufReader<TcpStream>, shared: &Shared
         return fail(
             out,
             "403 Forbidden",
-            "Too many wrong PINs. Open GRAVY Manager on the console again.",
+            "Too many wrong PINs. Open Gravy Manager on the console again.",
         );
     }
     if !remembered && req.pin != shared.pin {
@@ -402,6 +436,45 @@ fn serve(out: &mut TcpStream, reader: &mut BufReader<TcpStream>, shared: &Shared
                 None => fail(out, "404 Not Found", "No label"),
             };
         }
+        // A game's battery save and save states: listed, downloaded and added from the page.
+        ("GET", ["api", "saves", system, name]) => {
+            return match saves_json(root, system, name) {
+                Ok(json) => reply(out, "200 OK", "application/json", json.as_bytes()),
+                Err(why) => fail(out, "404 Not Found", why),
+            };
+        }
+        ("GET", ["api", "save", system, name]) => {
+            return match game_of(root, system, name)
+                .ok()
+                .and_then(|(p, stem)| sav_file(root, p, &stem))
+                .and_then(|f| fs::read(f).ok())
+            {
+                Some(sav) => reply(out, "200 OK", "application/octet-stream", &sav),
+                None => fail(out, "404 Not Found", "No save"),
+            };
+        }
+        ("PUT", ["api", "save", system, name]) => {
+            put_save(root, system, name, req.length, reader)
+        }
+        ("GET", ["api", "state", system, name, core, stamp]) => {
+            return match state_file(root, system, name, core, stamp, "state")
+                .and_then(|f| fs::read(f).ok())
+            {
+                Some(state) => reply(out, "200 OK", "application/octet-stream", &state),
+                None => fail(out, "404 Not Found", "That state isn't there"),
+            };
+        }
+        ("GET", ["api", "statepic", system, name, core, stamp]) => {
+            return match state_file(root, system, name, core, stamp, "png")
+                .and_then(|f| fs::read(f).ok())
+            {
+                Some(png) => reply(out, "200 OK", "image/png", &png),
+                None => fail(out, "404 Not Found", "No picture"),
+            };
+        }
+        ("PUT", ["api", "state", system, name, stamp]) => {
+            put_state(root, system, name, stamp, req.length, reader)
+        }
         ("POST", ["api", "rename", system, name]) => {
             let mut to = String::new();
             if req.length > 1024
@@ -458,12 +531,13 @@ enum Place {
 }
 
 impl Place {
-    const ALL: [Place; 8] = [
+    const ALL: [Place; 9] = [
         Place::Games(Platform::Gb),
         Place::Games(Platform::Gbc),
         Place::Games(Platform::Gba),
         Place::Games(Platform::Nes),
         Place::Games(Platform::Snes),
+        Place::Games(Platform::Psx),
         Place::Bios,
         Place::Wallpapers,
         Place::Screenshots,
@@ -499,6 +573,8 @@ impl Place {
                 .is_some_and(|e| list.iter().any(|k| e.eq_ignore_ascii_case(k)))
         };
         match self {
+            // A cue sheet names the .bin files that go with it.
+            Place::Games(Platform::Psx) => Platform::Psx.accepts(Path::new(name)) || ext(&["bin"]),
             Place::Games(p) => p.accepts(Path::new(name)),
             // slot_ files are made by slot itself from the Super Game Boy program.
             Place::Bios => ext(&["bin", "sfc", "smc"]) && !name.starts_with("slot_"),
@@ -512,6 +588,7 @@ impl Place {
             Place::Games(Platform::Gba) => "Only .gba files go here",
             Place::Games(Platform::Nes) => "Only .nes files go here",
             Place::Games(Platform::Snes) => "Only .sfc and .smc files go here",
+            Place::Games(Platform::Psx) => "Only .cue, .bin, .chd, .pbp, .iso, .img and .m3u files go here",
             Place::Bios => "Only .bin, .sfc and .smc files go here",
             Place::Wallpapers | Place::Screenshots => "Only .png pictures go here",
         }
@@ -706,7 +783,8 @@ fn upload(
     if p == Place::Screenshots {
         return Err("Screenshots are taken on the console");
     }
-    if length == 0 || length > MAX_UPLOAD {
+    let max = if p == Place::Games(Platform::Psx) { MAX_UPLOAD_CD } else { MAX_UPLOAD };
+    if length == 0 || length > max {
         return Err("That file is too big to be a game");
     }
     if length + (16 << 20) > free(root) {
@@ -803,6 +881,246 @@ fn label_file(root: &Path, system: &str, name: &str) -> Option<std::path::PathBu
 fn drop_label(root: &Path, system: &str, name: &str) -> Result<(), &'static str> {
     let file = label_file(root, system, name).ok_or("No label")?;
     fs::remove_file(file).map_err(|_| "The card can't be written")
+}
+
+/// Larger than any battery save (GBA flash 128 KB, SNES 128 KB, plus a clock).
+const MAX_SAVE: u64 = 1 << 20;
+/// Larger than any save state of the five cores.
+const MAX_STATE: u64 = 8 << 20;
+
+/// A game on a shelf, by its file name: its platform and the stem its saves are kept under.
+fn game_of(root: &Path, system: &str, name: &str) -> Result<(Platform, String), &'static str> {
+    let (p, name) = checked(system, name)?;
+    let Place::Games(platform) = p else {
+        return Err("Only games have saves");
+    };
+    if !p.dir(root).join(&name).is_file() {
+        return Err("That game isn't there");
+    }
+    Ok((platform, stem(&name).to_owned()))
+}
+
+/// The battery save the console reads: the .sav, else a .srm.
+fn sav_file(root: &Path, p: Platform, stem: &str) -> Option<PathBuf> {
+    let dir = root.join("Saves").join(p.dir_name());
+    ["sav", "srm"]
+        .iter()
+        .map(|e| dir.join(format!("{stem}.{e}")))
+        .find(|f| f.is_file())
+}
+
+/// The core folders under States/<platform> that hold states of this game.
+fn state_dirs(root: &Path, p: Platform, stem: &str) -> Vec<(slot_store::Core, PathBuf)> {
+    slot_store::Core::ALL
+        .into_iter()
+        .filter(|c| c.runs(p))
+        .map(|c| (c, root.join("States").join(p.dir_name()).join(c.as_str()).join(stem)))
+        .filter(|(_, d)| d.is_dir())
+        .collect()
+}
+
+fn secs(m: &fs::Metadata) -> u64 {
+    m.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs())
+}
+
+/// `{"sav":[size,modified]|null,"states":[[core,stamp,size,picture],...]}`, newest state first.
+fn saves_json(root: &Path, system: &str, name: &str) -> Result<String, &'static str> {
+    let (p, stem) = game_of(root, system, name)?;
+    let sav = sav_file(root, p, &stem)
+        .and_then(|f| fs::metadata(f).ok())
+        .map_or("null".to_owned(), |m| format!("[{},{}]", m.len(), secs(&m)));
+    let mut states = Vec::new();
+    for (core, _) in state_dirs(root, p, &stem) {
+        for e in slot_store::StateRing::new(root, p, core, &stem).list().unwrap_or_default() {
+            let size = fs::metadata(&e.state).map_or(0, |m| m.len());
+            states.push((e.stamp, core.as_str(), size, e.thumb.is_file()));
+        }
+    }
+    states.sort_by(|a, b| b.0.cmp(&a.0));
+    let states: Vec<String> = states
+        .iter()
+        .map(|(stamp, core, size, pic)| format!("[\"{core}\",\"{stamp}\",{size},{}]", u8::from(*pic)))
+        .collect();
+    Ok(format!("{{\"sav\":{sav},\"states\":[{}]}}", states.join(",")))
+}
+
+fn state_file(root: &Path, system: &str, name: &str, core: &str, stamp: &str, ext: &str) -> Option<PathBuf> {
+    let (p, stem) = game_of(root, system, name).ok()?;
+    let core = slot_store::Core::parse(core).filter(|c| c.runs(p))?;
+    slot_store::parse_stamp(stamp)?;
+    let f = root
+        .join("States")
+        .join(p.dir_name())
+        .join(core.as_str())
+        .join(&stem)
+        .join(format!("{stamp}.{ext}"));
+    f.is_file().then_some(f)
+}
+
+fn read_body(length: u64, max: u64, body: &mut impl Read) -> Result<Vec<u8>, &'static str> {
+    if length == 0 {
+        return Err("That file is empty");
+    }
+    if length > max {
+        return Err("That file is too big for this");
+    }
+    let mut bytes = Vec::with_capacity(length as usize);
+    if body.take(length).read_to_end(&mut bytes).is_err() || bytes.len() as u64 != length {
+        return Err("The upload stopped halfway");
+    }
+    Ok(bytes)
+}
+
+/// A battery save from the phone takes the place of the game's own. The old one stays
+/// beside it as .bak, and the resume states step aside: the console would otherwise start
+/// from where the game was put away, with the old save inside.
+fn put_save(root: &Path, system: &str, name: &str, length: u64, body: &mut impl Read) -> Result<(), &'static str> {
+    let (p, stem) = game_of(root, system, name)?;
+    let sav = read_body(length, MAX_SAVE, body)?;
+    let dir = root.join("Saves").join(p.dir_name());
+    fs::create_dir_all(&dir).map_err(|_| "The card can't be written")?;
+    for ext in ["sav", "srm"] {
+        let old = dir.join(format!("{stem}.{ext}"));
+        if old.is_file() {
+            fs::rename(&old, dir.join(format!("{stem}.{ext}.bak")))
+                .map_err(|_| "The card can't be written")?;
+        }
+    }
+    slot_store::atomic_write(&dir.join(format!("{stem}.sav")), &sav)
+        .map_err(|_| "The card can't be written")?;
+    for (_, d) in state_dirs(root, p, &stem) {
+        let resume = d.join("resume.state");
+        if resume.is_file() {
+            let _ = fs::rename(&resume, d.join("resume.state.bak"));
+        }
+    }
+    Ok(())
+}
+
+/// A save state from the phone joins the game's states for the core it runs on, stamped
+/// with the phone's clock. One of another size than the states already there comes from
+/// another core or game and is turned away.
+fn put_state(root: &Path, system: &str, name: &str, stamp: &str, length: u64, body: &mut impl Read) -> Result<(), &'static str> {
+    let (p, stem) = game_of(root, system, name)?;
+    slot_store::parse_stamp(stamp).ok_or("Bad time")?;
+    let state = read_body(length, MAX_STATE, body)?;
+    let core = slot_store::core_for_platform(root, &stem, p);
+    let ring = slot_store::StateRing::new(root, p, core, &stem);
+    let sizes: Vec<u64> = ring
+        .list()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|e| fs::metadata(&e.state).ok().map(|m| m.len()))
+        .collect();
+    if !sizes.is_empty() && !sizes.contains(&(state.len() as u64)) {
+        return Err("That state is from another game or console");
+    }
+    let dir = root.join("States").join(p.dir_name()).join(core.as_str()).join(&stem);
+    let file = dir.join(format!("{stamp}.state"));
+    if file.exists() {
+        return Err("A state with that time is already there");
+    }
+    fs::create_dir_all(&dir).map_err(|_| "The card can't be written")?;
+    // The console shows each state over its picture; one from the phone has none, so it
+    // gets Screen Calibration's colour test picture, the size of the game's other pictures.
+    let (w, h) = ring
+        .list()
+        .unwrap_or_default()
+        .iter()
+        .find_map(|e| png_size(&fs::read(&e.thumb).ok()?))
+        .unwrap_or_else(|| p.picture());
+    let _ = slot_store::atomic_write(&dir.join(format!("{stamp}.png")), &test_png(w, h));
+    slot_store::atomic_write(&file, &state).map_err(|_| "The card can't be written")?;
+    // The ring keeps ten; the oldest go, as on the console.
+    let mut all = ring.list().unwrap_or_default();
+    for old in all.drain(..).skip(slot_store::RING_MAX) {
+        let _ = fs::remove_file(&old.state);
+        let _ = fs::remove_file(&old.thumb);
+    }
+    Ok(())
+}
+
+/// A PNG's width and height, from its header.
+fn png_size(png: &[u8]) -> Option<(u32, u32)> {
+    if !png.starts_with(b"\x89PNG\r\n\x1a\n") || png.get(12..16)? != b"IHDR" {
+        return None;
+    }
+    let n = |at: usize| Some(u32::from_be_bytes(png.get(at..at + 4)?.try_into().ok()?));
+    Some((n(16)?, n(20)?)).filter(|&(w, h)| (1..=1024).contains(&w) && (1..=1024).contains(&h))
+}
+
+/// Screen Calibration's colour test picture (colour bars, a grey ramp, the steps near black
+/// and near white) as an uncompressed PNG: 8-bit RGB, stored deflate blocks.
+fn test_png(w: u32, h: u32) -> Vec<u8> {
+    const BARS: [[u8; 3]; 7] = [[230, 26, 26], [242, 140, 26], [242, 217, 38], [38, 179, 64], [26, 179, 204], [38, 64, 217], [179, 51, 191]];
+    const RAMP: [[u8; 3]; 6] = [[245, 204, 173], [204, 153, 122], [153, 153, 153], [102, 102, 102], [51, 51, 51], [13, 13, 13]];
+    const NEAR_BLACK: [u8; 8] = [0, 3, 6, 10, 14, 19, 24, 30];
+    const NEAR_WHITE: [u8; 8] = [225, 230, 235, 240, 244, 248, 252, 255];
+    let pick = |x: u32, n: usize| (x as usize * n / w as usize).min(n - 1);
+    let colour = |x: u32, y: u32| -> [u8; 3] {
+        let f = y as f32 / h as f32;
+        if f < 0.55 {
+            BARS[pick(x, BARS.len())]
+        } else if f < 0.7 {
+            RAMP[pick(x, RAMP.len())]
+        } else if f < 0.85 {
+            [NEAR_BLACK[pick(x, 8)]; 3]
+        } else {
+            [NEAR_WHITE[pick(x, 8)]; 3]
+        }
+    };
+    fn crc(bytes: &[u8]) -> u32 {
+        let mut c = !0u32;
+        for &b in bytes {
+            c ^= u32::from(b);
+            for _ in 0..8 {
+                c = if c & 1 != 0 { 0xedb8_8320 ^ (c >> 1) } else { c >> 1 };
+            }
+        }
+        !c
+    }
+    fn chunk(out: &mut Vec<u8>, kind: &[u8], data: &[u8]) {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        let start = out.len();
+        out.extend_from_slice(kind);
+        out.extend_from_slice(data);
+        let c = crc(&out[start..]);
+        out.extend_from_slice(&c.to_be_bytes());
+    }
+    let mut raw = Vec::with_capacity(((w * 3 + 1) * h) as usize);
+    for y in 0..h {
+        raw.push(0);
+        for x in 0..w {
+            raw.extend_from_slice(&colour(x, y));
+        }
+    }
+    let mut z = vec![0x78, 0x01];
+    let blocks: Vec<&[u8]> = raw.chunks(65_535).collect();
+    for (i, b) in blocks.iter().enumerate() {
+        z.push(u8::from(i + 1 == blocks.len()));
+        let len = b.len() as u16;
+        z.extend_from_slice(&len.to_le_bytes());
+        z.extend_from_slice(&(!len).to_le_bytes());
+        z.extend_from_slice(b);
+    }
+    let (mut a, mut b) = (1u32, 0u32);
+    for &x in &raw {
+        a = (a + u32::from(x)) % 65_521;
+        b = (b + a) % 65_521;
+    }
+    z.extend_from_slice(&((b << 16) | a).to_be_bytes());
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&w.to_be_bytes());
+    ihdr.extend_from_slice(&h.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    chunk(&mut out, b"IHDR", &ihdr);
+    chunk(&mut out, b"IDAT", &z);
+    chunk(&mut out, b"IEND", &[]);
+    out
 }
 
 /// The card is FAT: two names that differ only in case are the same file.
@@ -922,6 +1240,49 @@ mod tests {
         fs::create_dir_all(r.join("Config")).unwrap();
         fs::write(r.join("Config/wear.tsv"), "GB/Tetris\t600\t0\t1234\t0\n").unwrap();
         assert!(list(r).contains("[\"Tetris.gb\",1,0,1234,600]"));
+    }
+
+    #[test]
+    fn a_save_from_the_phone_keeps_the_old_one_and_moves_resume_aside() {
+        let d = tempfile::tempdir().unwrap();
+        let r = d.path();
+        for (dir, file) in [
+            ("Games/GB", "Tetris.gb"),
+            ("Saves/GB", "Tetris.sav"),
+            ("States/GB/gambatte/Tetris", "resume.state"),
+            ("States/GB/gambatte/Tetris", "2026-11-28_12-00-00.state"),
+        ] {
+            fs::create_dir_all(r.join(dir)).unwrap();
+            fs::write(r.join(dir).join(file), b"old").unwrap();
+        }
+        put_save(r, "GB", "Tetris.gb", 3, &mut &b"new"[..]).unwrap();
+        assert_eq!(fs::read(r.join("Saves/GB/Tetris.sav")).unwrap(), b"new");
+        assert_eq!(fs::read(r.join("Saves/GB/Tetris.sav.bak")).unwrap(), b"old");
+        assert!(!r.join("States/GB/gambatte/Tetris/resume.state").exists());
+        assert!(r.join("States/GB/gambatte/Tetris/resume.state.bak").is_file());
+        let json = saves_json(r, "GB", "Tetris.gb").unwrap();
+        assert!(json.starts_with("{\"sav\":[3,"), "{json}");
+        assert!(json.ends_with("\"states\":[[\"gambatte\",\"2026-11-28_12-00-00\",3,0]]}"), "{json}");
+        assert!(put_save(r, "GB", "Pong.gb", 3, &mut &b"new"[..]).is_err());
+        assert!(put_save(r, "GB", "Tetris.gb", 0, &mut &b""[..]).is_err());
+    }
+
+    #[test]
+    fn a_state_from_the_phone_must_fit_the_states_already_there() {
+        let d = tempfile::tempdir().unwrap();
+        let r = d.path();
+        fs::create_dir_all(r.join("Games/GB")).unwrap();
+        fs::write(r.join("Games/GB/Tetris.gb"), b"rom").unwrap();
+        put_state(r, "GB", "Tetris.gb", "2026-11-28_12-00-00", 4, &mut &b"abcd"[..]).unwrap();
+        let dir = r.join("States/GB/gambatte/Tetris");
+        assert!(dir.join("2026-11-28_12-00-00.state").is_file());
+        assert_eq!(png_size(&fs::read(dir.join("2026-11-28_12-00-00.png")).unwrap()), Some((160, 144)));
+        assert!(put_state(r, "GB", "Tetris.gb", "2026-11-28_12-00-01", 3, &mut &b"abc"[..]).is_err());
+        assert!(put_state(r, "GB", "Tetris.gb", "2026-11-28_12-00-00", 4, &mut &b"abcd"[..]).is_err());
+        assert!(put_state(r, "GB", "Tetris.gb", "../x", 4, &mut &b"abcd"[..]).is_err());
+        assert!(state_file(r, "GB", "Tetris.gb", "gambatte", "2026-11-28_12-00-00", "state").is_some());
+        assert!(state_file(r, "GB", "Tetris.gb", "mgba", "2026-11-28_12-00-00", "state").is_none());
+        assert!(state_file(r, "GB", "Tetris.gb", "gambatte", "../../x", "state").is_none());
     }
 
     #[test]

@@ -49,7 +49,7 @@ Everything since slot. x GRAVY v1.2.2.
 - RetroAchievements for GB, GBC, GBA (mGBA), NES, SNES and Super Game Boy. Overview in the in-game menu, sign-in in GRAVY Manager, play time from the site.
 - Deck shelf for games you want to play next, with a spotlight (Spotlight / No Spotlight / Off). B adds or removes a game.
 - Favorites: Highlight, Star or Off. Gold slots on the Favorites shelf.
-- Recents: Memory (faded colour), Color or Off. X removes a game.
+- Recents: each game's last moment as a photo behind its cart, or Off. X removes a game.
 - Custom labels: upload, replace or remove a label in GRAVY Manager.
 - Screen Calibration (General): Warmth, Tint, Curve and Colour.
 - Sharp Pixels scaling per system.

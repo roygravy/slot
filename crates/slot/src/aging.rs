@@ -31,5 +31,39 @@ pub fn levels(root: &Path, cart: &Cart) -> (u8, u8) {
 /// The cart's face with its dust and wear baked in.
 pub fn face(root: &Path, cart: &Cart, art: Option<Vec<u8>>) -> CartFace {
     let (dust, wear) = levels(root, cart);
-    cart_face_aged(cart, art, dust, wear, seed_of(&cart.stem))
+    let seed = seed_of(&cart.stem);
+    if cart.platform != slot_store::Platform::Psx {
+        return cart_face_aged(cart, art, dust, wear, seed);
+    }
+    // A disc is expensive to draw (a second or more on the console): kept on the card.
+    let fnv = |h: u64, b: &[u8]| b.iter().fold(h, |h, b| (h ^ *b as u64).wrapping_mul(0x0000_0100_0000_01B3));
+    let mut key = fnv(0xCBF2_9CE4_8422_2325, DISC_CACHE_VERSION.as_bytes());
+    key = fnv(key, format!("{cart:?}/{dust}/{wear}").as_bytes());
+    key = fnv(key, art.as_deref().unwrap_or_default());
+    let path = root.join("System/Cache/Discs").join(format!("{}.rgba", cart.stem));
+    if let Ok(bytes) = std::fs::read(&path) {
+        if bytes.len() > 16 && bytes[..8] == key.to_le_bytes() {
+            let w = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
+            let h = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]);
+            if bytes.len() == 16 + (w * h * 4) as usize {
+                return CartFace { rgba: bytes[16..].to_vec(), w, h };
+            }
+        }
+    }
+    let face = cart_face_aged(cart, art, dust, wear, seed);
+    let mut bytes = Vec::with_capacity(16 + face.rgba.len());
+    bytes.extend_from_slice(&key.to_le_bytes());
+    bytes.extend_from_slice(&face.w.to_le_bytes());
+    bytes.extend_from_slice(&face.h.to_le_bytes());
+    bytes.extend_from_slice(&face.rgba);
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Err(e) = slot_store::atomic_write(&path, &bytes) {
+        eprintln!("slot: disc cache: {}: {e}", path.display());
+    }
+    face
 }
+
+/// Raise when the way a disc is drawn changes, so the kept ones are drawn again.
+const DISC_CACHE_VERSION: &str = "disc-2";

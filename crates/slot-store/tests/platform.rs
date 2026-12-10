@@ -3,7 +3,7 @@ use slot_store::Platform;
 #[test]
 fn every_platform_has_a_directory() {
     let names: Vec<&str> = Platform::ALL.iter().map(|p| p.dir_name()).collect();
-    assert_eq!(names, vec!["GB", "GBC", "GBA", "NES", "SNES"]);
+    assert_eq!(names, vec!["GB", "GBC", "GBA", "NES", "SNES", "PSX"]);
 }
 
 #[test]
@@ -15,7 +15,8 @@ fn every_platform_is_a_shelf_of_its_own() {
             Platform::Gbc,
             Platform::Gba,
             Platform::Nes,
-            Platform::Snes
+            Platform::Snes,
+            Platform::Psx
         ]
     );
     for (i, p) in Platform::ALL.iter().enumerate() {

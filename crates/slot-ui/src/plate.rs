@@ -83,9 +83,18 @@ pub fn keys_hint_face(keys: &[&str], label: &str) -> UndoFace {
 }
 
 fn keys_hint_coloured(keys: &[&str], label: &str, ink: [u8; 3]) -> UndoFace {
+    keys_hint_max(keys, label, ink, LABEL_MAX_W)
+}
+
+/// A hint whose words may run longer than a legend's usual label (the reader's one MENU key).
+pub fn hint_wide_coloured(key: &str, label: &str, ink: [u8; 3]) -> UndoFace {
+    keys_hint_max(&[key], label, ink, WORD_MAX_W)
+}
+
+fn keys_hint_max(keys: &[&str], label: &str, ink: [u8; 3], max_w: f32) -> UndoFace {
     let caps_w: u32 = keys.iter().map(|k| cap_width(k)).sum::<u32>()
         + ARROW_GAP * keys.len().saturating_sub(1) as u32;
-    let w = caps_w + CAP_GAP + band_width(label) + EDGE;
+    let w = caps_w + CAP_GAP + capped_width(label, max_w) + EDGE;
     let mut rgba = vec![0u8; (w * HINT_H * 4) as usize];
 
     let mut x = 0;
@@ -103,7 +112,7 @@ fn keys_hint_coloured(keys: &[&str], label: &str, ink: [u8; 3]) -> UndoFace {
         x += cap_w + ARROW_GAP;
     }
 
-    let text_w = band_width(label);
+    let text_w = capped_width(label, max_w);
     let mut band = vec![0u8; (text_w * HINT_H * 4) as usize];
     if let Some(font) = text::label_font() {
         let layout = text::fit(font, label, text_w as f32, 1, LABEL_PX, LABEL_MIN_PX);

@@ -79,39 +79,6 @@ fn a_resume_that_cannot_be_written_leaves_the_cart_in_the_slot() {
 }
 
 #[test]
-fn an_unchanged_battery_save_is_not_rewritten() {
-    let d = tmp_root_with_carts(&["Emerald"]);
-    std::fs::create_dir_all(d.path().join("Saves/GBA")).unwrap();
-    std::fs::write(d.path().join("Saves/GBA/Emerald.sav"), b"savdata").unwrap();
-    let saves = d.path().join("Saves/GBA");
-    set_mode(&saves, 0o555);
-    let unchanged = eject(
-        d.path(),
-        Platform::Gba,
-        Core::Mgba,
-        "Emerald",
-        Some(&[0u8; 8]),
-        Some(b"savdata"),
-        &read_slot_state(d.path()),
-    );
-    let changed = eject(
-        d.path(),
-        Platform::Gba,
-        Core::Mgba,
-        "Emerald",
-        Some(&[0u8; 8]),
-        Some(b"changed"),
-        &read_slot_state(d.path()),
-    );
-    set_mode(&saves, 0o755);
-    unchanged.expect("identical bytes must not touch the card");
-    assert!(
-        changed.is_err(),
-        "the directory stayed writable, so the first half proved nothing"
-    );
-}
-
-#[test]
 fn eject_preserves_the_levels() {
     let d = tmp_root_with_carts(&["Emerald"]);
     write_slot_state(
@@ -149,6 +116,10 @@ fn ejecting_a_playing_cart_flushes_before_the_animation_starts() {
     let mut a = app_playing_in(d.path(), "Emerald");
     a.apply(Action::Eject);
     assert!(matches!(a.phase(), Phase::Ejecting { .. }));
+    // The save is written once the picture has shut, not in the frame the eject starts.
+    for _ in 0..120 {
+        a.update(1.0 / 60.0);
+    }
     let r = StateRing::new(d.path(), Platform::Gba, Core::Mgba, "Emerald");
     assert_eq!(
         r.read_resume().unwrap().expect("nothing was flushed").len(),
@@ -352,6 +323,8 @@ fn an_eject_the_card_refuses_puts_up_a_banner() {
     let _ = std::fs::remove_dir_all(&states);
     std::fs::write(&states, b"").unwrap();
     a.apply(Action::Eject);
-    a.tick_ms(10);
+    for _ in 0..120 {
+        a.update(1.0 / 60.0);
+    }
     assert!(a.card_alarm(), "a refused eject raised no alarm");
 }

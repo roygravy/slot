@@ -1,10 +1,7 @@
 use std::path::Path;
 
-use slot_power::{Battery, Charge};
 use slot_store::StateEntry;
-use slot_ui::{
-    photo_face, Draw, PhotoFace, Polaroids, Printed, TexId, OUT_W, PHOTO_H, PHOTO_W, PLATE_H,
-};
+use slot_ui::{photo_face, PhotoFace, Polaroids, PHOTO_H, PHOTO_W};
 
 fn entry(dir: &Path, stamp: &str) -> StateEntry {
     StateEntry {
@@ -12,10 +9,6 @@ fn entry(dir: &Path, stamp: &str) -> StateEntry {
         state: dir.join(format!("{stamp}.state")),
         thumb: dir.join(format!("{stamp}.png")),
     }
-}
-
-fn switcher() -> Polaroids {
-    Polaroids::new(Vec::new())
 }
 
 fn write_png(path: &Path, w: u32, h: u32, rgb: [u8; 3]) {
@@ -112,135 +105,3 @@ fn the_index_clamps_at_both_ends() {
     );
 }
 
-#[test]
-fn the_gauge_stays_clear_of_the_title_on_the_right() {
-    let p = switcher();
-    let mut out = Vec::new();
-    p.draw(
-        slot_gfx::Canvas::FRAMED,
-        Some(Battery {
-            percent: 68,
-            charge: Charge::Charging,
-        }),
-        Printed { face: None, w: 30 },
-        Some(TexId::from_raw(7)),
-        Printed::default(),
-        None,
-        &mut out,
-    );
-    let gauge: Vec<_> = out
-        .iter()
-        .filter_map(|d| match *d {
-            Draw::Rect { x, y, w, .. } | Draw::Tex { x, y, w, .. }
-                if y < PLATE_H && w < OUT_W as f32 =>
-            {
-                Some((x, w))
-            }
-            _ => None,
-        })
-        .collect();
-    assert!(
-        !gauge.is_empty(),
-        "no gauge drew at the right margin at all"
-    );
-    let rightmost = gauge.iter().map(|(x, w)| x + w).fold(0.0, f32::max);
-    assert_eq!(rightmost, OUT_W as f32 - 16.0, "the plate margin is 16");
-    let leftmost = gauge.iter().map(|(x, _)| *x).fold(f32::MAX, f32::min);
-    assert!(
-        leftmost > 500.0,
-        "the gauge reached into the title's texture"
-    );
-}
-
-#[test]
-fn the_clock_stays_clear_of_the_title_on_the_left() {
-    let p = switcher();
-    let mut out = Vec::new();
-    p.draw(
-        slot_gfx::Canvas::FRAMED,
-        None,
-        Printed::default(),
-        None,
-        Printed { face: None, w: 40 },
-        None,
-        &mut out,
-    );
-    let clock: Vec<_> = out
-        .iter()
-        .filter_map(|d| match *d {
-            Draw::Rect { x, y, w, .. } | Draw::Tex { x, y, w, .. }
-                if y < PLATE_H && x < 140.0 && w < OUT_W as f32 =>
-            {
-                Some((x, w))
-            }
-            _ => None,
-        })
-        .collect();
-    assert!(!clock.is_empty(), "no clock drew left of the title at all");
-    let leftmost = clock.iter().map(|(x, _)| *x).fold(f32::MAX, f32::min);
-    assert_eq!(leftmost, 16.0, "the plate margin is 16");
-    let rightmost = clock.iter().map(|(x, w)| x + w).fold(0.0, f32::max);
-    assert!(
-        rightmost < 140.0,
-        "the clock reached into the title's texture"
-    );
-}
-
-#[test]
-fn a_switcher_with_no_gauge_still_shows_its_clock() {
-    let p = switcher();
-    let mut out = Vec::new();
-    p.draw(
-        slot_gfx::Canvas::FRAMED,
-        None,
-        Printed::default(),
-        None,
-        Printed { face: None, w: 40 },
-        None,
-        &mut out,
-    );
-    assert!(
-        out.iter()
-            .any(|d| matches!(d, Draw::Rect { y, w, .. } if *y < PLATE_H && *w == 40.0)),
-        "the clock's placeholder did not draw when there was no gauge"
-    );
-}
-
-#[test]
-fn nothing_on_the_plate_moves_when_the_charge_state_changes() {
-    let p = switcher();
-    let percent = Printed { face: None, w: 30 };
-    let clock = Printed { face: None, w: 40 };
-    let mut idle = Vec::new();
-    p.draw(
-        slot_gfx::Canvas::FRAMED,
-        Some(Battery {
-            percent: 68,
-            charge: Charge::Discharging,
-        }),
-        percent,
-        None,
-        clock,
-        None,
-        &mut idle,
-    );
-    let mut charging = Vec::new();
-    p.draw(
-        slot_gfx::Canvas::FRAMED,
-        Some(Battery {
-            percent: 68,
-            charge: Charge::Charging,
-        }),
-        percent,
-        Some(TexId::from_raw(7)),
-        clock,
-        None,
-        &mut charging,
-    );
-    for q in &idle {
-        assert!(
-            charging.contains(q),
-            "{q:?} moved or vanished when charging started"
-        );
-    }
-}

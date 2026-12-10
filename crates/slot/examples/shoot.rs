@@ -100,7 +100,7 @@ fn main() {
             frontend.poweroff();
             eprintln!("poweroff");
         }
-        frontend.step_emulator(present, Duration::from_secs(1));
+        frontend.step_emulator(present, Duration::from_secs(1), false);
         frontend.render(&mut compositor, window);
         compositor.read_window(window)
     };

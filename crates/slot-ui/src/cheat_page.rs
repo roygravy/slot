@@ -9,7 +9,7 @@ use crate::plate::{centred_hints, UndoFace, HINT_H, LEGEND_GAP};
 use crate::theme::OVER_GAME;
 
 /// Rows on screen at once, and their pitch: the settings pages' own.
-pub const CHEAT_ROWS: usize = crate::quick_menu::SUB_ROWS;
+pub const CHEAT_ROWS: usize = crate::quick_menu::BookPage::ROWS;
 const PITCH: f32 = crate::quick_menu::QUICK_PITCH;
 const MORE_GAP: f32 = crate::quick_menu::MORE_GAP;
 const BAR_INSET: f32 = 4.0;
@@ -22,8 +22,8 @@ const LEGEND_Y: f32 = crate::quick_menu::LEGEND_Y;
 const EMPTY_Y: f32 = 170.0;
 
 /// The robber's height in the menu corner (the battery's, Roy ui5) and in play.
-pub const BADGE_MENU_H: u32 = 18;
-pub const BADGE_GAME_H: u32 = 22;
+pub const BADGE_MENU_H: u32 = 23;
+pub const BADGE_GAME_H: u32 = 28;
 /// In play the robber mirrors the fast-forward badge: this far in from the bottom left.
 const BADGE_GAME_X: f32 = 14.0;
 const BADGE_GAME_BOTTOM: f32 = 12.0;
@@ -66,10 +66,53 @@ pub struct CheatPage<'a> {
     pub on: &'a [bool],
     pub faces: Option<&'a CheatFaces>,
     pub canvas: Canvas,
+    pub ink: crate::theme::Ink,
+    pub now: u64,
 }
 
 impl CheatPage<'_> {
+    /// The cheats as a page of the booklet's chapter 8.
     pub fn draw(&self, out: &mut Vec<Draw>) {
+        use crate::quick_menu::{BookHead, BookPage, BookValue, QuickRow};
+        let page = BookPage {
+            canvas: self.canvas,
+            ink: self.ink,
+            chapter: crate::quick_menu::book_chapter(QuickRow::Cheats, true),
+            head: BookHead::Row(QuickRow::Cheats),
+            over_game: true,
+            now: self.now,
+            key: 0xc4ea7,
+            depth: 2,
+            tabbed: false,
+            sheet: 0,
+        };
+        let Some(faces) = self.faces else {
+            page.begin(out);
+            return;
+        };
+        let cx = page.begin(out);
+        let count = self.on.len().min(faces.names.len());
+        if count == 0 {
+            let (m, _) = page.margins();
+            page.text(out, faces.empty, m + BookPage::INSET - crate::power_menu::MENU_PAD as f32, BookPage::TOP, true);
+            page.finish(out, cx, Some(faces.empty_help), &faces.legend_empty);
+            return;
+        }
+        let first = first_shown(self.sel, count, self.first);
+        let last = (first + CHEAT_ROWS).min(count);
+        for (row, i) in (first..last).enumerate() {
+            let check = BookValue::Check(faces.switches, self.on[i], 0x00c4_0000 + i);
+            page.row(out, &cx, row, &page.sub_number(i), Some(faces.names[i]), i == self.sel, false, check);
+        }
+        // Up and down by the page number at the foot (Roy 22-nov).
+        if first > 0 || last < count {
+            crate::quick_menu::book_scroll_marks(faces.more[0], faces.more[1], first > 0, last < count);
+        }
+        page.finish(out, cx, faces.help, &faces.legend);
+    }
+
+    #[allow(dead_code)]
+    fn draw_classic(&self, out: &mut Vec<Draw>) {
         let ink = OVER_GAME;
         out.push(Draw::Rect {
             x: 0.0,

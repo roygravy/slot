@@ -55,21 +55,6 @@ fn the_tip_is_at_the_bottom_and_the_cable_fades_out_at_the_top() {
 }
 
 #[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn the_port_opens_at_the_top_of_the_strip() {
-    let a = link_art();
-    let slot = px(&a.port, 360, 12);
-    let shell = px(&a.port, 40, 40);
-    assert_eq!(slot[3], 255, "the port bitmap is transparent: {slot:?}");
-    assert_eq!(shell[3], 255, "the shell bitmap is transparent: {shell:?}");
-    let luma = |p: [u8; 4]| p[0] as u32 + p[1] as u32 + p[2] as u32;
-    assert!(
-        luma(slot).abs_diff(luma(shell)) > 30,
-        "the port mouth does not read apart from the shell: {slot:?} against {shell:?}"
-    );
-}
-
-#[test]
 fn the_adapter_connector_matches_the_plug_tip() {
     let a = link_art();
     for row in 0..31 {

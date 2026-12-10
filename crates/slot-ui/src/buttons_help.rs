@@ -7,19 +7,14 @@ use crate::text;
 use crate::theme::Ink;
 
 /// Every page keeps to a few rows; a tab with more runs over pages of its own, ‹ and ›.
-pub const BUTTON_PAGES: [(&str, &[(&str, &str)]); 7] = [
+pub const BUTTON_PAGES: [(&str, &[(&str, &str)]); 5] = [
     (
         "Everywhere",
         &[
             ("SELECT + Up / Down", "Brightness"),
-            ("SELECT + Left / Right", "Blue light filter"),
+            ("SELECT + Left / Right", "Temperature"),
             ("VOL+ / VOL-", "Volume"),
-            ("VOL+ and VOL-", "Mute"),
-        ],
-    ),
-    (
-        "Everywhere",
-        &[
+            ("SELECT + VOL", "Mute"),
             ("POWER", "Sleep / wake up"),
             ("Hold POWER", "Power off"),
             ("VOL+ and POWER", "Screenshot"),
@@ -33,12 +28,12 @@ pub const BUTTON_PAGES: [(&str, &[(&str, &str)]); 7] = [
             ("L1 / R1", "Switch shelf"),
             ("X", "Remove from Recents"),
             ("MENU", "Settings"),
+            ("Tap A", "Play from the last state"),
         ],
     ),
     (
         "Shelf",
         &[
-            ("Tap A", "Play from the last state"),
             ("Hold A", "Start the game fresh"),
             ("Y", "Favorite or unfavorite"),
             ("B", "On or off the Deck"),
@@ -55,26 +50,20 @@ pub const BUTTON_PAGES: [(&str, &[(&str, &str)]); 7] = [
             ("Double tap MENU", "Save state switcher"),
             ("SELECT + MENU", "Link cable"),
             ("START + SELECT", "Reset the game"),
-        ],
-    ),
-    (
-        "In Game",
-        &[
             ("SELECT + R1", "Save state"),
             ("SELECT + L1", "Load the newest state"),
-            ("SELECT + B", "Screen effects on / off"),
-            ("SELECT + L2 / R2", "Game Boy palette"),
-            ("L1 / R1", "Full screen (GB / GBC)"),
         ],
     ),
     (
         "In Game",
         &[
+            ("SELECT + B", "Screen effects on / off"),
+            ("SELECT + L2 / R2", "Palette or screen size"),
+            ("L1 / R1", "Full screen (GB / GBC)"),
             ("Hold L2", "Rewind"),
             ("Hold R2", "Fast-forward"),
-            ("Double tap R2", "Keep fast-forwarding"),
+            ("Double tap R2", "Hold fast-forward"),
             ("Hold X / Y", "Turbo A / turbo B"),
-            ("SELECT + L2 / R2", "GBA 3:2 or stretched"),
         ],
     ),
 ];
@@ -89,10 +78,10 @@ const TAB_GAP: f32 = 22.0;
 const TAB_EDGE: f32 = 8.0;
 const BODY_Y: f32 = 72.0;
 const BODY_ROOM: f32 = 344.0;
-const ROW_MAX: f32 = 40.0;
-const KEY_PX: f32 = 17.0;
-const DO_PX: f32 = 17.0;
-const KEY_W: f32 = 244.0;
+const ROW_MAX: f32 = 48.0;
+const KEY_PX: f32 = 20.0;
+const DO_PX: f32 = 20.0;
+const KEY_W: f32 = 264.0;
 /// Room between the widest key and its description.
 const COLUMN_GAP: u32 = 36;
 pub const LEGEND_Y: f32 = crate::quick_menu::LEGEND_Y;
@@ -107,6 +96,8 @@ pub struct ButtonsFaces {
     pub legend: [(TexId, u32); 2],
     /// ‹ and ›: a tab's earlier and later page, in white.
     pub arrows: [(TexId, u32, u32); 2],
+    /// The booklet's rows (unused by the system menu's Buttons page).
+    pub rows: Vec<(TexId, u32, u32)>,
 }
 
 fn word(font: &fontdue::Font, s: &str, px: f32, max_w: f32, h: u32) -> UndoFace {
@@ -227,6 +218,7 @@ pub struct ButtonsHelp<'a> {
     pub ground: Option<TexId>,
     pub canvas: Canvas,
     pub ink: Ink,
+    pub now: u64,
 }
 
 impl ButtonsHelp<'_> {
@@ -298,4 +290,12 @@ impl ButtonsHelp<'_> {
             crate::plate::shaded_hint(out, tex, x, LEGEND_Y, w as f32, HINT_H as f32, self.ink.text, self.ink.wash);
         }
     }
+}
+
+/// Pages the Buttons screen turns through.
+pub const BUTTON_SHEETS: usize = BUTTON_PAGES.len();
+
+/// The booklet's row faces: none in the system menu.
+pub fn buttons_row_faces() -> Vec<UndoFace> {
+    Vec::new()
 }

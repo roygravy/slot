@@ -12,20 +12,6 @@ fn ink_rows(face: &slot_ui::UndoFace) -> usize {
 }
 
 #[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn a_title_is_set_larger_than_the_rack_name() {
-    let title = title_line_face("POKEMON EMERALD VERSION");
-    let rack = word_face("POKEMON EMERALD VERSION");
-    assert_eq!(title.h, TITLE_LINE_H);
-    assert!(
-        ink_rows(&title) > ink_rows(&rack) + 4,
-        "the title letters are {} rows tall, the rack name's {}",
-        ink_rows(&title),
-        ink_rows(&rack)
-    );
-}
-
-#[test]
 fn a_long_title_stays_inside_the_screen() {
     let face = title_line_face(&"MEGA MAN BATTLE NETWORK 6 CYBEAST GREGAR ".repeat(2));
     assert!(face.w <= 560, "the title is {} wide", face.w);

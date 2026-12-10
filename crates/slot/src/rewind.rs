@@ -7,6 +7,8 @@ pub struct Rewind {
     cur: Option<Vec<u8>>,
     deltas: VecDeque<Vec<u8>>,
     bytes: usize,
+    /// How many steps back there were when the rewind started (0 = not rewinding).
+    peak: usize,
     scratch: Vec<u8>,
 }
 
@@ -17,11 +19,13 @@ impl Rewind {
             cur: None,
             deltas: VecDeque::new(),
             bytes: 0,
+            peak: 0,
             scratch: Vec::new(),
         }
     }
 
     pub fn push(&mut self, state: &[u8]) {
+        self.peak = 0;
         let Some(prev) = self.cur.replace(state.to_vec()) else {
             return;
         };
@@ -45,6 +49,9 @@ impl Rewind {
     }
 
     pub fn pop(&mut self) -> Option<Vec<u8>> {
+        if self.peak == 0 {
+            self.peak = self.deltas.len().max(1);
+        }
         let cur = self.cur.take()?;
         let Some(entry) = self.deltas.pop_back() else {
             return Some(cur);
@@ -75,11 +82,12 @@ impl Rewind {
         self.deltas.len() + usize::from(self.cur.is_some())
     }
 
+    /// The time bar while rewinding: the steps still back, of those there were at the start.
     pub fn fill(&self) -> u8 {
-        if self.budget == 0 {
-            return 0;
+        if self.peak == 0 {
+            return 100;
         }
-        (self.bytes * 100 / self.budget).min(100) as u8
+        (self.deltas.len() * 100 / self.peak).min(100) as u8
     }
 }
 

@@ -33,7 +33,17 @@ pub enum Toast {
     LabelFailed,
     TurnOnWifi,
     NoConnection,
+    /// Instructions or Cheats could not be fetched for lack of a connection.
+    ConnectionFailed,
+    /// Headphones that were connected went away.
+    BtDisconnected,
+    /// Headphones that were off connected again (also by themselves).
+    BtConnected,
+    /// The home Wi-Fi dropped while it was on.
+    WifiDisconnected,
     WifiConnected,
+    /// Wi-Fi is up and GRAVY Manager runs with it.
+    ManagerOn,
     WifiFailed,
     /// Headphones that would not pair or connect.
     BtFailed,
@@ -65,10 +75,12 @@ pub enum Toast {
     UpdateReady,
     /// Screen Calibration: the colours kept on the card.
     ScreenSaved,
+    /// Settings > Clear Cache: the kept manuals and covers are gone.
+    CacheCleared,
 }
 
 impl Toast {
-    const FIXED: [Toast; 48] = [
+    const FIXED: [Toast; 54] = [
         Toast::StateSaved,
         Toast::StateLoaded,
         Toast::NeedsGpsp,
@@ -94,7 +106,12 @@ impl Toast {
         Toast::LabelFailed,
         Toast::TurnOnWifi,
         Toast::NoConnection,
+        Toast::ConnectionFailed,
+        Toast::BtDisconnected,
+        Toast::BtConnected,
+        Toast::WifiDisconnected,
         Toast::WifiConnected,
+        Toast::ManagerOn,
         Toast::WifiFailed,
         Toast::BtFailed,
         Toast::BtNotReady,
@@ -117,6 +134,7 @@ impl Toast {
         Toast::UploadFailed,
         Toast::UpdateReady,
         Toast::ScreenSaved,
+        Toast::CacheCleared,
     ];
 
     pub fn all() -> Vec<Toast> {
@@ -166,6 +184,7 @@ impl Toast {
             Toast::CardUnwritable => "Can't write to SD card",
             Toast::ScreenshotSaved => "Screenshot Saved",
             Toast::ScreenSaved => "Screen Colors Saved",
+            Toast::CacheCleared => "Cache Cleared",
             Toast::GameReset => "Game Reset",
             Toast::LabelsReady => "Labels Ready",
             Toast::DeckOn => "Added to the Deck",
@@ -185,7 +204,12 @@ impl Toast {
             Toast::LabelFailed => "Download Failed",
             Toast::TurnOnWifi => "Turn On Home Wi-Fi",
             Toast::NoConnection => "No Connection",
+            Toast::ConnectionFailed => "Connection Failed",
+            Toast::BtDisconnected => "Bluetooth Disconnected",
+            Toast::BtConnected => "Bluetooth Connected",
+            Toast::WifiDisconnected => "Wi-Fi Disconnected",
             Toast::WifiConnected => "Wi-Fi Connected",
+            Toast::ManagerOn => "GRAVY Manager Is On",
             Toast::WifiFailed => "Wi-Fi Failed",
             Toast::BtFailed => "Bluetooth Failed",
             Toast::BtNotReady => "Bluetooth Not Ready",
@@ -363,9 +387,18 @@ mod tests {
         for t in Toast::all() {
             let s = setting(t);
             let layout = text::fit(font, t.text(), s.w as f32, 1, s.px, s.min_px);
+            // "Bluetooth Disconnected" is too wide for the bar at 16 px and is set smaller on
+            // purpose (14 px); every other toast keeps the full size.
+            let full = match t {
+                Toast::BtDisconnected => {
+                    assert!(layout.px >= 14.0, "{t:?} was shrunk below 14 px: {}", layout.px);
+                    continue;
+                }
+                _ => s.px,
+            };
             assert_eq!(
                 layout.px,
-                s.px,
+                full,
                 "{:?} ({:?}) was shrunk to {} px to fit {}",
                 t,
                 t.text(),

@@ -12,7 +12,7 @@ mod sim;
 
 pub use device::{
     card_kernel_lines, has_bit, motor_change, read_only, read_only_in, record_first_frame,
-    rumble_node, trace_first_frame, uptime_seconds, DevicePlatform,
+    rumble_node, trace_first_frame, uptime_seconds, usb_card, DevicePlatform, SOUND_CARDS,
 };
 pub use motor::Motor;
 pub use power::Power;

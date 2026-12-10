@@ -87,7 +87,12 @@ pub enum Swatch {
     Original,
     Custom([u8; 3]),
     Palette(usize),
+    /// A PlayStation disc of black plastic, its only colour (Roy 3-dec).
+    DiscBlack,
 }
+
+/// The black disc's swatch.
+pub const DISC_BLACK: [u8; 3] = [0x1b, 0x1c, 0x24];
 
 impl Swatch {
     pub fn colour(self) -> Option<[u8; 3]> {
@@ -95,6 +100,7 @@ impl Swatch {
             Swatch::Original => None,
             Swatch::Custom(c) => Some(c),
             Swatch::Palette(i) => Some(PALETTE[i].1),
+            Swatch::DiscBlack => Some(DISC_BLACK),
         }
     }
 
@@ -104,6 +110,7 @@ impl Swatch {
             Swatch::Original => 0,
             Swatch::Custom(_) => 1,
             Swatch::Palette(i) => 2 + i,
+            Swatch::DiscBlack => 2 + PALETTE.len(),
         }
     }
 }
@@ -112,6 +119,7 @@ pub fn swatch_names() -> Vec<&'static str> {
     ["Original", "Custom"]
         .into_iter()
         .chain(PALETTE.iter().map(|(name, _)| *name))
+        .chain(["Black"])
         .collect()
 }
 
@@ -243,6 +251,8 @@ pub struct ShellPicker {
     /// Where the cursor stands on the row, when it has been moved off the chosen item: the
     /// arrows move it, A chooses what it stands on (Roy 2026-11-07).
     cursor: Option<usize>,
+    /// The slot's case while the cursor hovers a slot choice not yet chosen (A fixes it).
+    peek_slot: Option<usize>,
     fetch: Fetch,
     /// A label was looked for and none exists: the marker is offered instead of a fetch.
     no_label: bool,
@@ -266,6 +276,8 @@ pub struct ShellPicker {
     confirm: bool,
     /// The Super Game Boy: only its model to pick, from `SGB_MODELS`.
     sgb: bool,
+    /// A PlayStation disc: Original or Black for a colour, its label and marker.
+    disc: bool,
     /// An original Game Boy game: no shape to pick, an older pick of the Color's dropped.
     no_shape: bool,
     /// The Game Boy slot's case picked and the one it had, when the Slot tab is offered.
@@ -338,6 +350,7 @@ impl ShellPicker {
             // Every menu starts at its top: here the tabs' row, Color/Label/Marker (Roy 2026-11-07).
             row: Row::Tabs,
             cursor: None,
+            peek_slot: None,
             fetch: if labelled {
                 Fetch::Labelled
             } else {
@@ -356,6 +369,7 @@ impl ShellPicker {
             label_lines: Vec::new(),
             confirm: false,
             sgb: false,
+            disc: false,
             no_shape: false,
             shapes: MODELS,
             slot: None,
@@ -378,7 +392,7 @@ impl ShellPicker {
         real: ([u8; 3], ShellFinish),
         standards: Vec<([u8; 3], ShellFinish)>,
     ) -> Self {
-        if self.sgb || standards.is_empty() {
+        if self.sgb || self.disc || standards.is_empty() {
             return self;
         }
         self.standards = standards;
@@ -505,7 +519,7 @@ impl ShellPicker {
 
     /// The slot's case shown: the one picked while the slot studio is offered.
     pub fn slot_case(&self) -> Option<usize> {
-        self.slot.map(|(picked, _)| picked)
+        self.peek_slot.or(self.slot.map(|(picked, _)| picked))
     }
 
     /// Seconds since the studios last switched, and since the slot last changed its case with
@@ -535,6 +549,24 @@ impl ShellPicker {
         self.sgb = true;
         self.row = Row::Model;
         self
+    }
+
+    /// A PlayStation disc: silver or black on its Color tab, opened on the Color tab.
+    /// Its Color tab offers Original (the silver disc, or its own print) and Black, solid.
+    pub fn with_disc(mut self, labelled: bool) -> Self {
+        self.disc = true;
+        self.swatches = vec![Swatch::Original, Swatch::DiscBlack];
+        // A saved choice stays, else black only for a disc with a label.
+        let was_black = self.was.map_or(labelled, |c| c.finish != ShellFinish::Own);
+        self.swatch = usize::from(was_black);
+        self.finish = FINISHES.iter().position(|f| *f == ShellFinish::Solid).unwrap_or(0);
+        self.tab = Tab::Colour;
+        self.row = self.top_row();
+        self
+    }
+
+    pub fn is_disc(&self) -> bool {
+        self.disc
     }
 
     pub fn sgb(&self) -> bool {
@@ -746,6 +778,7 @@ impl ShellPicker {
     /// and on that tab Y searches instead.
     pub fn offers_remove(&self) -> bool {
         self.fetch == Fetch::Labelled
+            && !self.slot_mode
             && self.version.is_none()
             && !matches!(self.tab, Tab::Label)
     }
@@ -812,7 +845,7 @@ impl ShellPicker {
 
     /// The finish only means something on a colour of one's own.
     pub fn finish_on(&self) -> bool {
-        self.swatches[self.swatch] != Swatch::Original
+        !self.disc && self.swatches[self.swatch] != Swatch::Original
     }
 
     pub fn choice(&self) -> Option<ShellChoice> {
@@ -844,6 +877,10 @@ impl ShellPicker {
                 colour = Some(c);
                 finish = f;
             }
+        }
+        // A disc's Original is written down too: with a label, no choice would mean black.
+        if self.disc && colour.is_none() {
+            return Some(ShellChoice { outline: Outline::Auto, colour: [0, 0, 0], finish: ShellFinish::Own });
         }
         match colour {
             Some(colour) => Some(ShellChoice {
@@ -948,7 +985,27 @@ impl ShellPicker {
         };
         let before = look(self);
         let dir = if matches!(press, Press::Left) { -1.0 } else { 1.0 };
-        let outcome = self.press_step(press, now);
+        let (had_hover, row_before) = (self.cursor.is_some(), self.row);
+        let mut outcome = self.press_step(press, now);
+        // The cursor shows its item at once; A fixes it, anything else lets it go (Roy 2026-11-21).
+        self.peek_slot = None;
+        let hover = self.cursor.is_some() && self.closed.is_none();
+        if let (true, Outcome::None, Some(cur)) = (hover, &outcome, self.cursor) {
+            let mut peek = self.clone();
+            peek.cursor = None;
+            let shown = peek.choose(cur, now);
+            self.peek_slot = peek.slot.map(|(picked, _)| picked);
+            self.slot_poke = peek.slot_poke;
+            outcome = shown;
+            self.poked = Some((now, dir));
+        } else if let (false, true, Outcome::None) = (hover, had_hover, &outcome) {
+            outcome = match row_before {
+                Row::Label => self.version.map_or(Outcome::None, Outcome::Version),
+                Row::Marker => Outcome::Marker(self.marker_choice()),
+                Row::Slot | Row::SlotFinish | Row::SlotModel | Row::Tabs => Outcome::None,
+                _ => Outcome::Preview(self.choice()),
+            };
+        }
         if look(self) != before {
             self.poked = Some((now, dir));
         }
@@ -1404,7 +1461,7 @@ mod tests {
         p.row = Row::Colour;
         let cols = slot_ui::SWATCH_COLS;
         p.press(Press::Right, 0);
-        assert!(matches!(p.press(Press::Down, 0), Outcome::None));
+        assert!(matches!(p.press(Press::Down, 0), Outcome::Preview(Some(_))));
         assert_eq!((p.row(), p.cursor(), p.swatch()), (Row::Colour, 1 + cols, 0));
         p.press(Press::Up, 0);
         assert_eq!((p.row(), p.cursor()), (Row::Colour, 1));
@@ -1418,7 +1475,7 @@ mod tests {
     fn stepping_along_the_row_previews_and_down_reaches_the_finish() {
         let mut p = picker(None, false);
         p.row = Row::Colour;
-        assert!(matches!(p.press(Press::Right, 0), Outcome::None));
+        assert!(matches!(p.press(Press::Right, 0), Outcome::Preview(Some(_))));
         assert!(matches!(p.press(Press::Keep, 0), Outcome::Preview(Some(_))));
         assert!(!p.closing(), "A chooses and stays");
         // down the colours' grid line by line, then off its bottom onto the finish

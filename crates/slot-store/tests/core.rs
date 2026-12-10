@@ -157,24 +157,6 @@ fn writing_the_default_still_records_it() {
 }
 
 #[test]
-#[ignore = "upstream expectation that slot. x GRAVY changed on purpose"]
-fn every_platform_defaults_to_mgba() {
-    let d = tempfile::tempdir().unwrap();
-    assert_eq!(
-        core_for_platform(d.path(), "Tetris", Platform::Gb),
-        Core::Mgba
-    );
-    assert_eq!(
-        core_for_platform(d.path(), "Tetris Chromatic", Platform::Gbc),
-        Core::Mgba
-    );
-    assert_eq!(
-        core_for_platform(d.path(), "Emerald", Platform::Gba),
-        Core::Mgba
-    );
-}
-
-#[test]
 fn a_cart_can_ask_for_a_non_default_core_by_hand() {
     let d = tempfile::tempdir().unwrap();
     write_selected_core(d.path(), "Emerald", Core::Gpsp).unwrap();
@@ -201,7 +183,7 @@ fn a_line_naming_a_core_the_platform_cannot_run_is_dropped() {
 
 #[test]
 fn all_supported_cores_have_identity_values() {
-    assert_eq!(Core::ALL.len(), 5);
+    assert_eq!(Core::ALL.len(), 6);
     for core in Core::ALL {
         assert_eq!(Core::parse(core.as_str()), Some(core));
     }

@@ -118,6 +118,7 @@ enum Led {
 pub struct DevicePlatform {
     root: PathBuf,
     sysfs: PathBuf,
+    sound_cards: PathBuf,
     backlight: Option<Backlight>,
     max_brightness: u32,
     battery: Option<PathBuf>,
@@ -129,6 +130,11 @@ pub struct DevicePlatform {
 impl DevicePlatform {
     pub fn new(root: PathBuf) -> Self {
         DevicePlatform::probe(Path::new("/sys"), root)
+    }
+
+    pub fn with_sound_cards(mut self, cards: PathBuf) -> Self {
+        self.sound_cards = cards;
+        self
     }
 
     pub fn probe(sysfs: &Path, root: PathBuf) -> Self {
@@ -165,6 +171,7 @@ impl DevicePlatform {
         DevicePlatform {
             root,
             sysfs: sysfs.to_path_buf(),
+            sound_cards: PathBuf::from(SOUND_CARDS),
             backlight,
             max_brightness,
             battery,
@@ -540,6 +547,16 @@ fn charge_at(dir: &Path) -> Charge {
     }
 }
 
+pub const SOUND_CARDS: &str = "/proc/asound/cards";
+
+pub fn usb_card(cards: &str) -> Option<u32> {
+    cards.lines().find_map(|line| {
+        let (index, rest) = line.trim_start().split_once(' ')?;
+        let index = index.parse().ok()?;
+        rest.contains("USB-Audio").then_some(index)
+    })
+}
+
 fn headphones_in(gpio: &str) -> bool {
     gpio.lines()
         .find(|l| l.contains("|Headphone detection"))
@@ -632,7 +649,9 @@ fn shutdown_until_system_acts(action: &str) -> ! {
 
 impl Platform for DevicePlatform {
     fn headphones(&self) -> bool {
-        fs::read_to_string(self.sysfs.join("kernel/debug/gpio")).is_ok_and(|g| headphones_in(&g))
+        let jack = fs::read_to_string(self.sysfs.join("kernel/debug/gpio"))
+            .is_ok_and(|g| headphones_in(&g));
+        jack || fs::read_to_string(&self.sound_cards).is_ok_and(|c| usb_card(&c).is_some())
     }
 
     fn card_read_only(&self) -> bool {

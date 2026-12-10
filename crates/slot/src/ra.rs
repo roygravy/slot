@@ -48,6 +48,94 @@ pub fn prepare(setup: Option<Setup>) {
     *STATUS.lock().unwrap() = Status::default();
 }
 
+/// The simulator's stand-in set (SLOT_FAKE_RA=1): eight achievements, four earned, with
+/// made-up badges, so the pages can be looked at without a login.
+fn fake_status() {
+    use slot_achievements::{Achievement, Info, State};
+    let names = [
+        ("Seven Lucky Paddles", 5, true, 62.0, "Catch seven paddles in one stage."),
+        ("Breaking It Old School", 10, true, 31.0, "Break 100 bricks in a row without missing the ball."),
+        ("Welcome to the Back Alley", 5, true, 12.0, "Find the hidden door in stage 3."),
+        ("Unbreakable Walls", 10, true, 3.0, "Clear stage 9 without losing a life."),
+        ("Let Me Break It Down", 5, false, 9.0, "Break every brick in stage 4."),
+        ("Make a Break for It", 5, false, 24.0, "Escape the falling ceiling."),
+        ("Veggies for Breakfast", 10, false, 48.0, "Clear stage 6 with every vegetable brick broken."),
+        ("Wavy Lines Look Nice", 10, false, 2.0, "Reach the wavy stage on hard."),
+        ("Paddle Master", 25, false, 1.0, "Finish the game without a continue."),
+        ("Bonus Round Rookie", 5, true, 55.0, "Play your first bonus stage."),
+        ("Speed Demon", 10, false, 7.0, "Clear a stage in under 60 seconds."),
+        ("Mario's Day Off", 5, true, 41.0, "Leave the game paused for five minutes."),
+        ("Brick by Brick", 10, false, 19.0, "Break 1,000 bricks in total."),
+        ("The Shrinking Paddle", 10, false, 14.0, "Keep playing after your paddle shrinks."),
+        ("Turtle Power", 5, false, 33.0, "Clear the turtle stage."),
+        ("High Score Hero", 25, false, 4.0, "Score 100,000 points in one game."),
+        ("Ceiling Crasher", 10, true, 22.0, "Hit the top wall ten times in a row."),
+        ("Perfect Bonus", 25, false, 2.0, "Break every brick in a bonus stage."),
+        ("Twenty-Four Stages Later", 50, false, 1.0, "Clear all 24 stages."),
+        ("One Life Wonder", 50, false, 0.5, "Clear all 24 stages without losing a life."),
+    ];
+    let mut badges = std::collections::HashMap::new();
+    let list: Vec<Achievement> = names
+        .iter()
+        .enumerate()
+        .map(|(i, (t, p, got, r, d))| {
+            let badge = format!("fake{i}");
+            let mut px = vec![0u8; 64 * 64 * 4];
+            let hue = i as f32 * 0.37;
+            for y in 0..64 {
+                for x in 0..64 {
+                    let (fx, fy) = (x as f32 / 63.0, y as f32 / 63.0);
+                    let ring = (((fx - 0.5).powi(2) + (fy - 0.5).powi(2)).sqrt() * 9.0 + hue).sin();
+                    let k = (y * 64 + x) * 4;
+                    px[k] = (128.0 + 120.0 * (hue * 3.0 + fx * 4.0).sin() * ring) as u8;
+                    px[k + 1] = (90.0 + 80.0 * (hue * 5.0 + fy * 3.0).cos()) as u8;
+                    px[k + 2] = (140.0 + 110.0 * (hue + fx * fy * 6.0).sin()) as u8;
+                    px[k + 3] = 255;
+                }
+            }
+            badges.insert(badge.clone(), px.clone());
+            let grey: Vec<u8> = px
+                .chunks(4)
+                .flat_map(|c| {
+                    let g = ((c[0] as u32 + c[1] as u32 + c[2] as u32) / 3) as u8;
+                    [g, g, g, 255]
+                })
+                .collect();
+            badges.insert(format!("{badge}_lock"), grey);
+            Achievement {
+                id: 100 + i as u32,
+                points: *p,
+                unlocked: *got,
+                unlock_time: if *got { 1_763_000_000 + i as i64 * 600 } else { 0 },
+                rarity: *r,
+                title: t.to_string(),
+                description: d.to_string(),
+                badge,
+                progress: if !*got && i % 4 == 0 { format!("{}/{}", 3 + i % 7, 12) } else { String::new() }, progress_pct: if !*got && i % 4 == 0 { (3 + i % 7) as f32 * 100.0 / 12.0 } else { 0.0 },
+            }
+        })
+        .collect();
+    if let Ok(mut b) = crate::ra_page::BADGES.lock() {
+        *b = Some(badges);
+    }
+    let mut st = STATUS.lock().unwrap();
+    st.info = Some(Info {
+        state: State::GameReady,
+        game_id: 1,
+        game_title: "Alleyway".into(),
+        game_badge: String::new(),
+        user: "roygravy".into(),
+        error: String::new(),
+        total: list.len() as u32,
+        unlocked: list.iter().filter(|a| a.unlocked).count() as u32,
+        points_total: list.iter().map(|a| a.points).sum(),
+        points_unlocked: list.iter().filter(|a| a.unlocked).map(|a| a.points).sum(),
+        beaten_time: 1_763_000_000,
+    });
+    st.list = list;
+    st.played = 2520;
+}
+
 /// The login the Manager left on the card: user on the first line, token on the second.
 pub fn read_login(root: &Path) -> Option<(String, String)> {
     let text = std::fs::read_to_string(root.join("System/retroachievements.txt")).ok()?;
@@ -84,6 +172,18 @@ pub fn parse_counts(json: &str) -> std::collections::HashMap<u32, u32> {
         from = at + 12;
     }
     out
+}
+
+/// The web look-ups of the running game (root, user, game), started when the in-game menu opens.
+static PENDING_WEB: Mutex<Option<(std::path::PathBuf, String, u32)>> = Mutex::new(None);
+
+/// Called while the in-game menu is open: starts the look-ups the game is waiting with.
+pub fn menu_opened() {
+    let pending = PENDING_WEB.lock().ok().and_then(|mut p| p.take());
+    if let Some((root, user, game)) = pending {
+        fetch_counts(&root, game);
+        fetch_played(&root, user, game);
+    }
 }
 
 /// Fetch how many players earned each achievement of `game` (needs the user's web API key).
@@ -228,8 +328,14 @@ impl Runner {
         if let Ok(mut c) = crate::ra_page::COUNTS.lock() {
             *c = None;
         }
+        if std::env::var_os("SLOT_FAKE_RA").is_some() {
+            fake_status();
+            return None;
+        }
         let setup = SETUP.lock().unwrap().take()?;
-        let bytes = std::fs::read(rom).ok()?;
+        // A disc is far too big to read whole: rcheevos reads the few sectors it needs.
+        let disc = setup.console == Console::PlayStation;
+        let bytes = if disc { Vec::new() } else { std::fs::read(rom).ok()? };
         let version = std::fs::read_to_string(setup.root.join("System/version.txt")).unwrap_or_default();
         let version = version.trim().trim_start_matches('v');
         let mut session = Session::new(&setup.user, &setup.token, if version.is_empty() { "1.3" } else { version })?;
@@ -244,7 +350,11 @@ impl Runner {
                 &*holder as *const *const (dyn RetroCore + 'static) as *mut c_void,
             );
         }
-        session.load_game(setup.console, bytes);
+        if disc {
+            session.load_game_file(setup.console, rom.to_path_buf());
+        } else {
+            session.load_game(setup.console, bytes);
+        }
         Some(Runner {
             session,
             _core: holder,
@@ -289,9 +399,9 @@ impl Runner {
         st.toasts.extend(events.into_iter().filter(|e| matches!(e, Event::Unlocked { .. })));
         if self.game_id != info.game_id && info.game_id != 0 {
             self.game_id = info.game_id;
-            fetch_counts(&self.root, info.game_id);
             *SITE_PLAYED.lock().unwrap() = None;
-            fetch_played(&self.root, info.user.clone(), info.game_id);
+            // (the web look-ups wait for the in-game menu, Roy 5-dec)
+            *PENDING_WEB.lock().unwrap() = Some((self.root.clone(), info.user.clone(), info.game_id));
             self.this_run = 0;
             self.site_taken = false;
             self.played = std::fs::read_to_string(time_file(&self.root, info.game_id))

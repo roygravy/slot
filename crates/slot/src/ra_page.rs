@@ -7,6 +7,7 @@ use fontdue::Font;
 use slot_achievements::{Achievement, Info};
 use slot_ui::CartFace;
 
+pub mod panini;
 pub const W: u32 = 640;
 pub const H: u32 = 480;
 const COLS: usize = 4;
@@ -486,6 +487,23 @@ pub fn step(list: &[Achievement], page: usize, sel: usize, dir: char) -> (usize,
         'p' if page > 0 => (page - 1, len(page - 1).saturating_sub(1)),
         'n' if sel + 1 < n => (page, sel + 1),
         'n' if page + 1 < total => (page + 1, 0),
+        // The grid (Roy 19-nov): Up / Down stay on the page; Left / Right move along the row
+        // and turn the page only past its outermost card, onto the same row.
+        'L' if col > 0 => (page, sel - 1),
+        'L' if page > 0 => {
+            let m = len(page - 1);
+            ((page - 1), (sel / COLS * COLS + COLS - 1).min(m.saturating_sub(1)))
+        }
+        'R' if col + 1 < COLS && sel + 1 < n => (page, sel + 1),
+        'R' if page + 1 < total => {
+            let m = len(page + 1);
+            (page + 1, (sel / COLS * COLS).min(m.saturating_sub(1)))
+        }
+        'U' if sel >= COLS => (page, sel - COLS),
+        'D' if sel + COLS < n => (page, sel + COLS),
+        'D' if sel / COLS < n.saturating_sub(1) / COLS => (page, n - 1),
+        '<' if page > 0 => (page - 1, 0),
+        '>' if page + 1 < total => (page + 1, 0),
         _ => (page, sel),
     }
 }
@@ -673,9 +691,9 @@ fn legend(c: &mut Canvas, hints: &[(&str, &str)]) {
 }
 
 fn legend_faces(c: &mut Canvas, faces: Vec<slot_ui::UndoFace>) {
-    let gap = slot_ui::LEGEND_GAP;
-    let total: f32 = faces.iter().map(|f| f.w as f32).sum::<f32>() + gap * (faces.len() as f32 - 1.0);
-    let mut x = (W as f32 / 2.0 - total / 2.0).round();
+    // From the left margin, as every booklet page's foot (Roy 16-nov).
+    let gap = 22.0;
+    let mut x = BM;
     for f in &faces {
         blit(c, &f.rgba, f.w, f.h, x, LEGEND_Y, WHITE);
         x += f.w as f32 + gap;
@@ -689,6 +707,7 @@ fn help_cap(font: &Font) -> f32 {
 
 /// One line of help, 16 px, centred; cut rather than shrunk.
 fn help(c: &mut Canvas, font: &Font, s: &str) {
+    let s = &s.to_uppercase();
     let lines = Canvas::wrap(font, s, 16.0, 0.0, 576.0, 1, true);
     if let Some(l) = lines.first() {
         c.line(
@@ -1117,6 +1136,15 @@ fn unlocked_on(t: i64) -> String {
 
 /// The trophy, solid white with a dark rim, `h` pixels tall (the glyph font has none).
 pub fn trophy_face(h: u32) -> CartFace {
+    trophy_cov(h, false)
+}
+
+/// The trophy with a small "no" sign at its foot: RetroAchievements waits while cheats are on.
+pub fn trophy_off_face(h: u32) -> CartFace {
+    trophy_cov(h, true)
+}
+
+fn trophy_cov(h: u32, struck: bool) -> CartFace {
     const S: usize = 4;
     let g = (h as usize) * S;
     let unit = g as f32 / 24.0;
@@ -1154,9 +1182,10 @@ pub fn trophy_face(h: u32) -> CartFace {
         let d = (dx * dx + dy * dy).sqrt();
         d <= 3.6 && d >= 2.0 && if left { x < cx } else { x > cx }
     };
-    let mut cov = vec![0u8; (h * h) as usize];
+    let w = h as usize;
+    let mut cov = vec![0u8; w * h as usize];
     for y in 0..h as usize {
-        for x in 0..h as usize {
+        for x in 0..w {
             let mut n = 0;
             for sy in 0..S {
                 for sx in 0..S {
@@ -1164,20 +1193,88 @@ pub fn trophy_face(h: u32) -> CartFace {
                         ((x * S + sx) as f32 + 0.5) / unit,
                         ((y * S + sy) as f32 + 0.5) / unit,
                     );
-                    if inside(ux, uy) || handle(ux, uy, 6.0, true) || handle(ux, uy, 18.0, false) {
+                    // A small round "no" sign at the cup's foot: a gap cut round the disc,
+                    // the disc, a hole in it and a slash across the hole.
+                    let (bx, by) = (ux - 19.0, uy - 18.0);
+                    let r = (bx * bx + by * by).sqrt();
+                    let slash = ((bx + by) / std::f32::consts::SQRT_2).abs() <= 0.7 && r <= 3.2;
+                    let sign = struck && ((r <= 4.0 && r >= 2.6) || slash);
+                    let gap = struck && r <= 5.0;
+                    let body = (inside(ux, uy) || handle(ux, uy, 6.0, true) || handle(ux, uy, 18.0, false)) && !gap;
+                    if sign || body {
                         n += 1;
                     }
                 }
             }
-            cov[y * h as usize + x] = (n * 255 / (S * S)) as u8;
+            cov[y * w + x] = (n * 255 / (S * S)) as u8;
         }
     }
-    slot_ui::haloed(&cov, h, h, [0xff, 0xff, 0xff])
+    slot_ui::haloed(&cov, w as u32, h, [0xff, 0xff, 0xff])
 }
 
 /// The big flat button on top of the in-game menu: trophy and name centred like the menu's
 /// own rows, what is earned under it, a points bar, and the menus' caret. 640 x 116.
 pub fn button_face(info: &Info, selected: bool, off: bool) -> CartFace {
+    book_button_face(info, selected, off)
+}
+
+/// The booklet's achievements box (v1.4 experiment): what is earned as a big printed
+/// fraction at the right (Roy 20-nov: no tally), the points small at the left; white, tinted
+/// by the app. As wide as the box's inside.
+fn book_button_face(info: &Info, _selected: bool, _off: bool) -> CartFace {
+    let (w, h) = (486u32, 52u32);
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    fn put(rgba: &mut [u8], w: u32, h: u32, f: &slot_ui::UndoFace, x: i32, y: i32) {
+        for fy in 0..f.h {
+            for fx in 0..f.w {
+                let (px, py) = (x + fx as i32, y + fy as i32);
+                if px < 0 || py < 0 || px >= w as i32 || py >= h as i32 {
+                    continue;
+                }
+                let a = f.rgba[((fy * f.w + fx) * 4 + 3) as usize];
+                let at = ((py as u32 * w + px as u32) * 4) as usize;
+                if a > rgba[at + 3] {
+                    rgba[at..at + 4].copy_from_slice(&[255, 255, 255, a]);
+                }
+            }
+        }
+    }
+    // The fraction: the earned count up high, the set's size down low, a slanted rule between.
+    let num = slot_ui::book_line(&info.unlocked.to_string(), 30.0, 0.0, 34, 28.0);
+    let den = slot_ui::book_line(&info.total.to_string(), 30.0, 0.0, 34, 28.0);
+    // Clear of the caret at the box's top right.
+    let den_x = w as i32 - den.w as i32 - 22;
+    let den_y = h as i32 - 34;
+    let (slash_l, slash_r) = (den_x as f32 - 18.0, den_x as f32 - 2.0);
+    let num_x = slash_l as i32 - num.w as i32 + 6;
+    put(&mut rgba, w, h, &num, num_x, -4);
+    put(&mut rgba, w, h, &den, den_x, den_y);
+    // The slant, 2 px thick, smooth.
+    let (x0, y0, x1, y1) = (slash_l, h as f32 - 3.0, slash_r, 3.0);
+    let (dx, dy) = (x1 - x0, y1 - y0);
+    let len = (dx * dx + dy * dy).sqrt();
+    for py in 0..h {
+        for px in (slash_l as u32).saturating_sub(2)..((slash_r as u32) + 3).min(w) {
+            let (x, y) = (px as f32 + 0.5, py as f32 + 0.5);
+            let t = (((x - x0) * dx + (y - y0) * dy) / (len * len)).clamp(0.0, 1.0);
+            let (cx, cy) = (x0 + dx * t, y0 + dy * t);
+            let d = ((x - cx).powi(2) + (y - cy).powi(2)).sqrt();
+            let a = ((1.6 - d).clamp(0.0, 1.0) * 255.0) as u8;
+            let at = ((py * w + px) * 4) as usize;
+            if a > rgba[at + 3] {
+                rgba[at..at + 4].copy_from_slice(&[255, 255, 255, a]);
+            }
+        }
+    }
+    let line = format!("{} of {} points", info.points_unlocked, info.points_total);
+    let t = slot_ui::book_line(&line, 15.0, 0.0, 24, 18.0);
+    // Under the name, as a row's note.
+    put(&mut rgba, w, h, &t, 41, h as i32 - 24 + 2);
+    CartFace { rgba, w, h }
+}
+
+#[allow(dead_code)]
+fn classic_button_face(info: &Info, selected: bool, off: bool) -> CartFace {
     let mut c = Canvas::new();
     let h = 116u32;
     let Some(font) = slot_ui::text::label_font() else {
@@ -1287,13 +1384,11 @@ pub fn toast_face(a: &Achievement) -> CartFace {
     };
     c.rect(0.0, 0.0, W as f32, h as f32, [0, 0, 0]);
     let cy = h as f32 / 2.0;
-    let (ring, edge) = (24.0, 20.0);
+    // The achievement as its die-cut sticker, the same as in the booklet (Roy 20-nov).
+    let (size, edge) = (52.0, 16.0);
+    let ring = size / 2.0;
     let bx = edge + ring;
-    c.disc(bx, cy, ring, 2.0, Rarity::of(a.rarity).colour());
-    match badge_of(a) {
-        Some(px) => c.badge(bx, cy, ring - 5.0, &px, false),
-        None => c.disc(bx, cy, ring - 5.0, 0.0, [0x88, 0x88, 0x88]),
-    }
+    sticker(&mut c, Pen::of(true), bx, cy, size, a, false, false);
     let r = 17.0;
     let px_cx = W as f32 - edge - r;
     chip(&mut c, font, px_cx, cy, r, 15.0, a.points, false, [0, 0, 0]);
@@ -1340,6 +1435,7 @@ mod tests {
                 title: String::new(),
                 description: String::new(),
                 badge: String::new(),
+                progress: String::new(), progress_pct: 0.0,
             })
             .collect();
         assert_eq!(pages(&list), 1 + 3);
@@ -1350,6 +1446,15 @@ mod tests {
         assert_eq!(step(&list, 3, 1, 'u'), (2, 5));
         assert_eq!(step(&list, 3, 2, 'r'), (3, 2));
         assert_eq!(step(&list, 1, 7, 'n'), (2, 0));
+        assert_eq!(step(&list, 2, 5, '>'), (3, 0));
+        assert_eq!(step(&list, 2, 5, '<'), (1, 0));
+        assert_eq!(step(&list, 0, 1, '<'), (0, 1));
+        assert_eq!(step(&list, 2, 4, 'L'), (1, 7));
+        assert_eq!(step(&list, 2, 3, 'R'), (3, 0));
+        assert_eq!(step(&list, 2, 1, 'R'), (2, 2));
+        assert_eq!(step(&list, 2, 1, 'U'), (2, 1));
+        assert_eq!(step(&list, 2, 1, 'D'), (2, 5));
+        assert_eq!(step(&list, 2, 5, 'D'), (2, 5));
     }
 
     #[test]
@@ -1466,6 +1571,7 @@ mod preview {
                 title,
                 description: desc,
                 badge,
+                progress: String::new(), progress_pct: 0.0,
             });
         }
         let earned = list.iter().filter(|a| a.unlocked).count() as u32;
@@ -1510,7 +1616,7 @@ mod preview {
         c.put(font, "12:41", 16.0, 9.0, 18.0, 0.0, WHITE);
         let b = button_face(&info, true, false);
         blit_rgba(&mut c, &b, 0.0, 56.0);
-        for (i, row) in ["States", "Cheats", "Settings", "Exit Game"]
+        for (i, row) in ["Save States", "Cheats", "Settings", "Exit Game"]
             .iter()
             .enumerate()
         {
@@ -1538,4 +1644,582 @@ mod preview {
             [0, 0, 0],
         );
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The booklet (v1.4 experiment): the page drawn on clear, in the booklet's ink; the app lays
+// the paper, the header, the footer and the thumb tabs around it.
+
+/// The booklet's margins and where its legend stands.
+const BM: f32 = 44.0;
+const BR: f32 = 596.0;
+const BPAD: f32 = 12.0;
+pub const BOOK_LEGEND_TOP: f32 = 430.0;
+/// The header's words stand on this line.
+const BOOK_HEAD_BASE: f32 = 46.0;
+/// The hint box under the cards, the same size on every page and with any hint.
+const HINT_TOP: f32 = 310.0;
+const HINT_BOTTOM: f32 = 404.0;
+
+#[derive(Copy, Clone)]
+struct Pen {
+    ink: [u8; 3],
+    dim: [u8; 3],
+    paper: [u8; 3],
+    light: bool,
+}
+
+impl Pen {
+    fn of(light: bool) -> Pen {
+        if light {
+            Pen { ink: [24, 24, 24], dim: [118, 116, 108], paper: [236, 234, 226], light }
+        } else {
+            Pen { ink: [232, 230, 222], dim: [134, 134, 130], paper: [22, 23, 25], light }
+        }
+    }
+}
+
+#[derive(Copy, Clone, PartialEq)]
+enum Shape {
+    Circle,
+    Diamond,
+    Hexagon,
+    Star,
+}
+
+impl Shape {
+    fn of(r: Rarity) -> Shape {
+        match r {
+            Rarity::Common => Shape::Circle,
+            Rarity::Uncommon => Shape::Diamond,
+            Rarity::Rare => Shape::Hexagon,
+            Rarity::Epic => Shape::Star,
+        }
+    }
+
+    /// How much bigger a shape is drawn to look as big as a circle.
+    fn optical(self) -> f32 {
+        match self {
+            Shape::Circle => 0.9,
+            Shape::Diamond => 1.04,
+            Shape::Hexagon => 0.98,
+            Shape::Star => 1.12,
+        }
+    }
+
+    fn corners(self, r: f32) -> Vec<(f32, f32)> {
+        use std::f32::consts::{FRAC_PI_2, PI};
+        let ring = |n: usize, rad: &dyn Fn(usize) -> f32, start: f32| -> Vec<(f32, f32)> {
+            (0..n)
+                .map(|i| {
+                    let a = start + i as f32 * 2.0 * PI / n as f32;
+                    (a.cos() * rad(i), a.sin() * rad(i))
+                })
+                .collect()
+        };
+        match self {
+            Shape::Circle => Vec::new(),
+            Shape::Diamond => ring(4, &|_| r, -FRAC_PI_2),
+            Shape::Hexagon => ring(6, &|_| r, -FRAC_PI_2),
+            Shape::Star => ring(10, &|i| if i % 2 == 0 { r } else { r * 0.56 }, -FRAC_PI_2),
+        }
+    }
+}
+
+/// Signed distance to a polygon (negative inside).
+fn poly_sdf(p: (f32, f32), v: &[(f32, f32)]) -> f32 {
+    let mut d = f32::MAX;
+    let mut inside = false;
+    let mut j = v.len() - 1;
+    for i in 0..v.len() {
+        let (a, b) = (v[j], v[i]);
+        let (ex, ey) = (b.0 - a.0, b.1 - a.1);
+        let (wx, wy) = (p.0 - a.0, p.1 - a.1);
+        let t = ((wx * ex + wy * ey) / (ex * ex + ey * ey)).clamp(0.0, 1.0);
+        let (dx, dy) = (wx - ex * t, wy - ey * t);
+        d = d.min(dx * dx + dy * dy);
+        if (a.1 > p.1) != (b.1 > p.1) && p.0 < (b.0 - a.0) * (p.1 - a.1) / (b.1 - a.1) + a.0 {
+            inside = !inside;
+        }
+        j = i;
+    }
+    let d = d.sqrt();
+    if inside { -d } else { d }
+}
+
+/// A sticker's outline as a distance field: its outer (die-cut) edge reaches `r` from the
+/// middle, corners rounded.
+struct Outline {
+    shape: Shape,
+    r: f32,
+    poly: Vec<(f32, f32)>,
+    cos: f32,
+    sin: f32,
+}
+
+const ROUND: f32 = 5.5;
+
+impl Outline {
+    fn new(shape: Shape, r: f32, tilt: f32) -> Outline {
+        Outline { shape, r, poly: shape.corners(r - ROUND), cos: tilt.cos(), sin: tilt.sin() }
+    }
+
+    /// The point turned into the sticker's own upright frame.
+    fn local(&self, x: f32, y: f32) -> (f32, f32) {
+        (x * self.cos + y * self.sin, -x * self.sin + y * self.cos)
+    }
+
+    fn dist(&self, x: f32, y: f32) -> f32 {
+        let p = self.local(x, y);
+        match self.shape {
+            Shape::Circle => (p.0 * p.0 + p.1 * p.1).sqrt() - self.r,
+            _ => poly_sdf(p, &self.poly) - ROUND,
+        }
+    }
+}
+
+/// A turn of a few degrees, the same for an achievement every time.
+fn tilt_of(id: u32) -> f32 {
+    let h = id.wrapping_mul(2654435761) >> 16;
+    ((h % 1000) as f32 / 1000.0 * 2.0 - 1.0) * 8.0f32.to_radians()
+}
+
+/// The badge's colour at a point of its core, `rc` from the middle to the core's edge.
+fn badge_at(rgba: &[u8], side: usize, lx: f32, ly: f32, rc: f32) -> Option<[f32; 4]> {
+    let span = 2.0 * rc;
+    let u = (BADGE_INSET + ((lx + rc) / span) * (1.0 - 2.0 * BADGE_INSET)) * side as f32 - 0.5;
+    let v = (BADGE_INSET + ((ly + rc) / span) * (1.0 - 2.0 * BADGE_INSET)) * side as f32 - 0.5;
+    let (x0, y0) = (u.floor(), v.floor());
+    let (fx, fy) = (u - x0, v - y0);
+    let mut out = [0.0f32; 4];
+    for (dx, dy, w) in [(0, 0, (1.0 - fx) * (1.0 - fy)), (1, 0, fx * (1.0 - fy)), (0, 1, (1.0 - fx) * fy), (1, 1, fx * fy)] {
+        let sx = (x0 as i32 + dx).clamp(0, side as i32 - 1) as usize;
+        let sy = (y0 as i32 + dy).clamp(0, side as i32 - 1) as usize;
+        let i = (sy * side + sx) * 4;
+        if i + 3 >= rgba.len() {
+            return None;
+        }
+        let a = rgba[i + 3] as f32 / 255.0;
+        for k in 0..3 {
+            out[k] += rgba[i + k] as f32 * a * w;
+        }
+        out[3] += a * w;
+    }
+    Some(out)
+}
+
+/// The die-cut (white paper round the sticker), the rarity's band, a thin white line, then
+/// the badge. In the dark booklet the die-cut is see-through: only a hairline marks it.
+const CUT: f32 = 5.0;
+const BAND: f32 = 3.0;
+const LINE: f32 = 1.5;
+
+#[allow(clippy::too_many_arguments)]
+fn sticker(c: &mut Canvas, pen: Pen, cx: f32, cy: f32, size: f32, a: &Achievement, sel: bool, lift: bool) {
+    let rarity = Rarity::of(a.rarity);
+    let shape = Shape::of(rarity);
+    let r = size * shape.optical() / 2.0;
+    let o = Outline::new(shape, r, tilt_of(a.id));
+    let tone = rarity.colour();
+    let badge = badge_of(a);
+    let rc = r - CUT - BAND - LINE;
+    let reach = r + 8.0;
+    const SS: usize = 3;
+    // The shadow first, tight under the edge: the sticker lies flat on the paper, it never floats.
+    if lift && !sel {
+        let (sx, sy, soft, top) = if pen.light { (0.3, 0.8, 2.0, 0.28) } else { (0.0, 0.5, 2.5, 0.5) };
+        for y in (cy - reach) as i32..(cy + reach + 4.0) as i32 {
+            for x in (cx - reach) as i32..(cx + reach + 4.0) as i32 {
+                let d = o.dist(x as f32 + 0.5 - cx - sx, y as f32 + 0.5 - cy - sy);
+                let a = (1.0 - (d + 1.0) / soft).clamp(0.0, 1.0);
+                if a > 0.0 {
+                    c.blend(x, y, [0, 0, 0], top * a * a);
+                }
+            }
+        }
+    }
+    for y in (cy - reach) as i32..(cy + reach) as i32 {
+        for x in (cx - reach) as i32..(cx + reach) as i32 {
+            let mut acc = [0.0f32; 4];
+            for sy in 0..SS {
+                for sx in 0..SS {
+                    let px = x as f32 + (sx as f32 + 0.5) / SS as f32 - cx;
+                    let py = y as f32 + (sy as f32 + 0.5) / SS as f32 - cy;
+                    let d = o.dist(px, py);
+                    let col: Option<([f32; 3], f32)> = if sel && d > 2.5 && d <= 5.0 {
+                        Some((pen.ink.map(|v| v as f32), 1.0))
+                    } else if d > 0.0 {
+                        None
+                    } else if d > -CUT {
+                        if pen.light {
+                            Some(([255.0; 3], 1.0))
+                        } else if d > -1.0 {
+                            Some((pen.dim.map(|v| v as f32), 0.35))
+                        } else {
+                            None
+                        }
+                    } else if d > -CUT - BAND {
+                        Some((tone.map(|v| v as f32), 1.0))
+                    } else if d > -CUT - BAND - LINE {
+                        Some(([255.0; 3], 1.0))
+                    } else {
+                        let (lx, ly) = o.local(px, py);
+                        match badge.as_deref().and_then(|b| badge_at(b, 64, lx, ly, rc)) {
+                            Some(b) if b[3] > 0.0 => {
+                                // the badge over white, so see-through parts read as white
+                                let k = b[3].min(1.0);
+                                Some(([0, 1, 2].map(|i| b[i] + 255.0 * (1.0 - k)), 1.0))
+                            }
+                            _ => Some(([136.0; 3], 1.0)),
+                        }
+                    };
+                    if let Some((rgb, al)) = col {
+                        for k in 0..3 {
+                            acc[k] += rgb[k] * al;
+                        }
+                        acc[3] += al;
+                    }
+                }
+            }
+            if acc[3] > 0.0 {
+                let n = (SS * SS) as f32;
+                c.blend(x, y, [0, 1, 2].map(|k| (acc[k] / acc[3]).round() as u8), acc[3] / n);
+            }
+        }
+    }
+}
+
+/// An achievement not earned yet: its shape dashed, upright, the points in the middle.
+fn sticker_place(c: &mut Canvas, font: &Font, pen: Pen, cx: f32, cy: f32, size: f32, a: &Achievement, sel: bool) {
+    let shape = Shape::of(Rarity::of(a.rarity));
+    let r = size * shape.optical() / 2.0;
+    let o = Outline::new(shape, r - CUT, 0.0);
+    let outer = Outline::new(shape, r, 0.0);
+    let reach = r + 6.0;
+    const SS: usize = 3;
+    let dashes = (2.0 * std::f32::consts::PI * r / 9.0).round();
+    for y in (cy - reach) as i32..(cy + reach) as i32 {
+        for x in (cx - reach) as i32..(cx + reach) as i32 {
+            let mut hit = 0.0;
+            let mut ring = 0.0;
+            for sy in 0..SS {
+                for sx in 0..SS {
+                    let px = x as f32 + (sx as f32 + 0.5) / SS as f32 - cx;
+                    let py = y as f32 + (sy as f32 + 0.5) / SS as f32 - cy;
+                    let d = o.dist(px, py);
+                    let ang = py.atan2(px) / (2.0 * std::f32::consts::PI) + 0.5;
+                    if d.abs() <= 0.75 && (ang * dashes).fract() < 0.55 {
+                        hit += 1.0;
+                    }
+                    let od = outer.dist(px, py);
+                    if sel && od > 0.0 && od <= 2.5 {
+                        ring += 1.0;
+                    }
+                }
+            }
+            let n = (SS * SS) as f32;
+            if hit > 0.0 {
+                c.blend(x, y, pen.dim, hit / n);
+            }
+            if ring > 0.0 {
+                c.blend(x, y, pen.ink, ring / n);
+            }
+        }
+    }
+    let p = a.points.to_string();
+    c.line(font, &p, cx, cy - Canvas::cap(font, 17.0) / 2.0, 17.0, 0.0, pen.dim, 'c');
+}
+
+/// A dashed box, 1 px, 5 on 5 off.
+fn book_dashed(c: &mut Canvas, x0: f32, y0: f32, x1: f32, y1: f32, ink: [u8; 3]) {
+    let mut x = x0;
+    while x < x1 {
+        let w = (x1 - x).min(5.0);
+        c.rect(x, y0, w, 1.0, ink);
+        c.rect(x, y1 - 1.0, w, 1.0, ink);
+        x += 10.0;
+    }
+    let mut y = y0;
+    while y < y1 {
+        let h = (y1 - y).min(5.0);
+        c.rect(x0, y, 1.0, h, ink);
+        c.rect(x1 - 1.0, y, 1.0, h, ink);
+        y += 10.0;
+    }
+}
+
+/// A word set on a baseline (the booklet places its words by their baselines).
+#[allow(clippy::too_many_arguments)]
+fn on_base(c: &mut Canvas, font: &Font, s: &str, x: f32, base: f32, px: f32, tr: f32, ink: [u8; 3], a: char) -> f32 {
+    c.line(font, s, x, base - Canvas::cap(font, px), px, tr, ink, a)
+}
+
+/// A word cut with an ellipsis to fit `w`.
+fn fit(font: &Font, s: &str, px: f32, tr: f32, w: f32) -> String {
+    let mut out = s.to_string();
+    let mut chars: Vec<char> = s.chars().collect();
+    while Canvas::tracked_width(font, &out, px, tr) > w && !chars.is_empty() {
+        chars.pop();
+        out = format!("{}…", chars.iter().collect::<String>().trim_end());
+    }
+    out
+}
+
+/// The tally: one pill for each achievement (grouped by five), filled once earned.
+fn tally(c: &mut Canvas, x0: f32, x1: f32, cy: f32, total: usize, got: usize, ink: [u8; 3]) {
+    if total == 0 {
+        return;
+    }
+    // Long sets: one pill stands for several, so the row keeps its size.
+    let n = total.min(30);
+    let got = if total > n { (got * n).div_ceil(total).min(n) } else { got };
+    let (h, gp, gg) = (8.0, 3.0, 6.0);
+    let groups = (n - 1) / 5;
+    let w = ((x1 - x0) - (n - 1) as f32 * gp - groups as f32 * gg) / n as f32;
+    let w = w.min(22.0);
+    let used = w * n as f32 + (n - 1) as f32 * gp + groups as f32 * gg;
+    let mut x = x1 - used;
+    for i in 0..n {
+        if i > 0 && i % 5 == 0 {
+            x += gg;
+        }
+        if i < got {
+            c.pill_alpha(x, cy - h / 2.0, w, h, ink, 1.0);
+        } else {
+            c.pill_alpha(x, cy - h / 2.0, w, h, ink, 1.0);
+            // punch the inside back out to clear
+            ring_clear(c, x + 1.5, cy - h / 2.0 + 1.5, w - 3.0, h - 3.0);
+        }
+        x += w + gp;
+    }
+}
+
+/// Clears a pill's inside, so an outlined pill shows the paper through it.
+fn ring_clear(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32) {
+    let r = h / 2.0;
+    let (l, rr) = (x + r, x + w - r);
+    for py in y.floor() as i32..(y + h).ceil() as i32 {
+        for px in x.floor() as i32..(x + w).ceil() as i32 {
+            if px < 0 || py < 0 || px >= W as i32 || py >= H as i32 {
+                continue;
+            }
+            let mut n = 0;
+            for sy in 0..4 {
+                for sx in 0..4 {
+                    let fx = px as f32 + (sx as f32 + 0.5) / 4.0;
+                    let fy = py as f32 + (sy as f32 + 0.5) / 4.0 - (y + r);
+                    let dx = (l - fx).max(fx - rr).max(0.0);
+                    if dx * dx + fy * fy <= r * r {
+                        n += 1;
+                    }
+                }
+            }
+            if n > 0 {
+                let i = ((py as u32 * W + px as u32) * 4 + 3) as usize;
+                c.px[i] = (c.px[i] as f32 * (1.0 - n as f32 / 16.0)).round() as u8;
+            }
+        }
+    }
+}
+
+/// An outlined pill with a word in it ("BEATEN").
+fn outline_tag(c: &mut Canvas, font: &Font, s: &str, right: f32, top: f32, ink: [u8; 3]) {
+    let (px, tr) = (12.0, 0.2);
+    let (_, tw) = Canvas::ink(font, s, px, tr);
+    let (w, h) = ((tw + 26.0).round(), 23.0);
+    let x = right - w;
+    c.pill_alpha(x, top, w, h, ink, 1.0);
+    ring_clear(c, x + 2.0, top + 2.0, w - 4.0, h - 4.0);
+    c.mid(font, s, x + w / 2.0, top + h / 2.0, px, tr, ink);
+}
+
+/// The rarity, a filled pill in its colour, the word in white; on whole pixels, so its edges
+/// and letters stay sharp (Roy 22-nov).
+fn book_pill(c: &mut Canvas, font: &Font, right: f32, cy: f32, rarity: Rarity) {
+    let (h, px, tr) = (20.0, 12.0, 0.2);
+    let (_, tw) = Canvas::ink(font, &rarity.label().to_uppercase(), px, tr);
+    // an even width round an even ink: the word sits on the pill's middle to the pixel
+    let w = (tw + 22.0).round();
+    let x = (right - w).round();
+    let top = (cy - h / 2.0).round();
+    c.pill_alpha(x, top, w, h, rarity.colour(), 1.0);
+    let y = (top + h / 2.0 - Canvas::cap(font, px) / 2.0).round();
+    c.caps(font, rarity.label(), x + w / 2.0, y, px, tr, [255, 255, 255], 'c');
+}
+
+/// A small label in spaced capitals.
+fn label(c: &mut Canvas, font: &Font, s: &str, x: f32, mid: f32, ink: [u8; 3]) {
+    c.caps(font, s, x, mid - Canvas::cap(font, 13.0) / 2.0, 13.0, 0.25, ink, 'l');
+}
+
+/// The hint box for the chosen achievement: rarity, name and points, what to do.
+fn hint_box(c: &mut Canvas, font: &Font, pen: Pen, a: &Achievement) {
+    let x = BM + BPAD;
+    let it = slot_ui::text::italic_font().unwrap_or(font);
+    let words = Canvas::wrap(it, &a.description, 16.0, 0.0, BR - BM - 2.0 * BPAD, 2, false);
+    // One size whatever is chosen, down to the foot (Roy 22-nov: no room left under it); a
+    // one-line hint sits in its middle.
+    let (top, y1) = (HINT_TOP, HINT_BOTTOM);
+    let y0 = top + 11.0 * (2 - words.len().clamp(1, 2)) as f32;
+    book_dashed(c, BM, top, BR, y1, pen.ink);
+    label(c, font, if a.unlocked { "Earned" } else { "Hint" }, x, y0 + 17.0, pen.dim);
+    book_pill(c, font, BR - BPAD, y0 + 17.0, Rarity::of(a.rarity));
+    // three voices: the name bold in ink, the points in small grey capitals, the description
+    // in italic, so the box reads as a caption and not as one grey block
+    let pts = format!("{} points", a.points);
+    let pw = Canvas::tracked_width(font, &pts.to_uppercase(), 12.0, 0.2);
+    let title = fit(font, &a.title, 17.0, 0.0, BR - BM - 2.0 * BPAD - pw - 16.0);
+    let w = on_base(c, font, &title, x, y0 + 42.0, 17.0, 0.0, pen.ink, 'l');
+    c.caps(font, &pts, x + w + 10.0, y0 + 42.0 - Canvas::cap(font, 12.0), 12.0, 0.2, pen.dim, 'l');
+    for (i, l) in words.iter().enumerate() {
+        on_base(c, it, l, x, y0 + 63.0 + 22.0 * i as f32, 16.0, 0.0, pen.ink, 'l');
+    }
+}
+
+/// A row of four: stickers (or their dashed places) with the names under them.
+fn book_grid(c: &mut Canvas, font: &Font, pen: Pen, cy: f32, items: &[&Achievement], first: usize, sel: usize) {
+    let cw = (BR - BM) / COLS as f32;
+    let size = 64.0;
+    // places first, then the stickers, so a tilted sticker's shadow never lands on a word
+    for (i, a) in items.iter().enumerate() {
+        let x = BM + cw * i as f32 + cw / 2.0;
+        let chosen = first + i == sel;
+        if !a.unlocked {
+            sticker_place(c, font, pen, x, cy, size, a, chosen);
+        }
+        let name = fit(font, &a.title, 15.0, 0.0, cw - 12.0);
+        let ink = if a.unlocked { pen.ink } else { pen.dim };
+        on_base(c, font, &name, x, cy + 60.0, 15.0, 0.0, ink, 'c');
+    }
+    for (i, a) in items.iter().enumerate() {
+        if a.unlocked {
+            let x = BM + cw * i as f32 + cw / 2.0;
+            sticker(c, pen, x, cy, size, a, first + i == sel, true);
+        }
+    }
+}
+
+/// The legend from the left margin, as every page of the booklet has it (Roy 22-nov).
+fn book_legend(c: &mut Canvas, faces: Vec<slot_ui::UndoFace>, ink: [u8; 3]) {
+    let gap = slot_ui::BOOK_LEGEND_GAP;
+    let mut x = BM;
+    for f in &faces {
+        // the words on the page number's middle (Roy 26-nov)
+        blit(c, &f.rgba, f.w, f.h, x, BOOK_LEGEND_TOP + 2.0, ink);
+        x += f.w as f32 + gap;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn book_first(c: &mut Canvas, font: &Font, pen: Pen, info: &Info, items: &[&Achievement], view: &View, secs: u64, paused: bool, _pages: usize) {
+    on_base(c, font, &info.user, BR, BOOK_HEAD_BASE, 15.0, 0.0, pen.dim, 'r');
+    let (y0, y1) = (64.0, 144.0);
+    book_dashed(c, BM, y0, BR, y1, pen.ink);
+    let x = BM + BPAD;
+    let nw = on_base(c, font, &info.unlocked.to_string(), x, 108.0, 40.0, 0.0, pen.ink, 'l');
+    on_base(c, font, &format!("/ {}", info.total), x + nw + 8.0, 108.0, 22.0, 0.0, pen.dim, 'l');
+    if info.beaten_time != 0 {
+        outline_tag(c, font, "BEATEN", BR - BPAD, 78.0, pen.ink);
+    }
+    let played = if paused {
+        "paused while cheats are on".to_string()
+    } else {
+        format!("{} played", play_time(secs))
+    };
+    let line = format!("{} of {} points  ·  {}", info.points_unlocked, info.points_total, played);
+    let tw = c.line(font, &line, x, 128.0 - Canvas::cap(font, 15.0) / 2.0, 15.0, 0.0, pen.dim, 'l');
+    tally(c, x + tw + 16.0, BR - BPAD, 128.0, info.total as usize, info.unlocked as usize, pen.ink);
+    let heading = if items.iter().any(|a| a.unlocked) { "Recently earned" } else { "Up next" };
+    label(c, font, heading, x, 170.0, pen.dim);
+    book_grid(c, font, pen, 220.0, items, 0, view.sel);
+    if let Some(a) = items.get(view.sel) {
+        hint_box(c, font, pen, a);
+    }
+    book_legend(c, vec![hint("A", "Details"), hint("B", "Back"), slot_ui::tint_mask(slot_ui::keys_hint_face(&["L1", "R1"], "Page"))], pen.ink);
+}
+
+fn book_list(c: &mut Canvas, font: &Font, pen: Pen, info: &Info, items: &[&Achievement], view: &View, _pages: usize) {
+    on_base(c, font, &format!("{} of {}", info.unlocked, info.total), BR, BOOK_HEAD_BASE, 15.0, 0.0, pen.dim, 'r');
+    label(c, font, "All achievements", BM + BPAD, 70.0, pen.dim);
+    let (top, low) = (&items[..items.len().min(COLS)], &items[items.len().min(COLS)..]);
+    book_grid(c, font, pen, 122.0, top, 0, view.sel);
+    book_grid(c, font, pen, 224.0, low, COLS, view.sel);
+    if let Some(a) = items.get(view.sel) {
+        hint_box(c, font, pen, a);
+    }
+    book_legend(c, vec![hint("A", "Details"), hint("B", "Back"), slot_ui::tint_mask(slot_ui::keys_hint_face(&["L1", "R1"], "Page"))], pen.ink);
+}
+
+fn book_detail(c: &mut Canvas, font: &Font, pen: Pen, info: &Info, a: &Achievement) {
+    let mid = (BM + BR) / 2.0;
+    on_base(c, font, &fit(font, &info.game_title, 15.0, 0.0, 260.0), BR, BOOK_HEAD_BASE, 15.0, 0.0, pen.dim, 'r');
+    let size = 100.0;
+    let cy = 126.0;
+    if a.unlocked {
+        sticker(c, pen, mid, cy, size, a, false, true);
+    } else {
+        sticker_place(c, font, pen, mid, cy, size, a, false);
+    }
+    let mut y = cy + size * 0.6 + 24.0;
+    let when = if a.unlocked { format!("Earned {}", unlocked_on(a.unlock_time)) } else { "Not earned yet".to_string() };
+    c.caps(font, &when, mid, y, 13.0, 0.25, pen.dim, 'c');
+    y += Canvas::cap(font, 13.0) + 28.0;
+    let titles = Canvas::wrap(font, &a.title, 22.0, 0.0, BR - BM - 2.0 * BPAD, 2, false);
+    for l in &titles {
+        on_base(c, font, l, mid, y, 22.0, 0.0, pen.ink, 'c');
+        y += 28.0;
+    }
+    y += 2.0;
+    let it = slot_ui::text::italic_font().unwrap_or(font);
+    let words = Canvas::wrap(it, &a.description, 16.0, 0.0, 460.0, 3, false);
+    for l in &words {
+        on_base(c, it, l, mid, y, 16.0, 0.0, pen.ink, 'c');
+        y += 22.0;
+    }
+    // points, rarity and share of players on one line under a rule
+    let ry = 366.0;
+    let rarity = Rarity::of(a.rarity);
+    label(c, font, &format!("{} points", a.points), BM + BPAD, ry, pen.ink);
+    book_pill(c, font, BR - BPAD, ry, rarity);
+    let count = COUNTS.lock().ok().and_then(|c| c.as_ref()?.get(&a.id).copied());
+    let share = match count {
+        Some(n) => format!("{:.0}% of players  ·  {}", a.rarity, thousands(n)),
+        None => format!("{:.0}% of players", a.rarity),
+    };
+    let bw = 120.0;
+    let tw = Canvas::ink(it, &share, 15.0, 0.0).1;
+    let x0 = (mid - (bw + 12.0 + tw) / 2.0).round();
+    // the track solid, not see-through (Roy 22-nov): the ink mixed into the paper
+    let track = [0, 1, 2].map(|i| (pen.paper[i] as f32 + (pen.ink[i] as f32 - pen.paper[i] as f32) * BAR_TRACK).round() as u8);
+    c.pill_alpha(x0, ry - 2.0, bw, 4.0, track, 1.0);
+    let fill = (bw * (a.rarity / 100.0).clamp(0.0, 1.0)).round();
+    if fill > 0.0 {
+        c.pill_alpha(x0, ry - 2.0, fill.max(4.0), 4.0, rarity.colour(), 1.0);
+    }
+    c.line(it, &share, x0 + bw + 12.0, ry - Canvas::cap(it, 15.0) / 2.0, 15.0, 0.0, pen.dim, 'l');
+    book_dashed(c, BM, ry - 20.0, BR, ry + 20.0, pen.dim);
+    book_legend(c, vec![hint("B", "Back"), slot_ui::tint_mask(slot_ui::keys_hint_face(&["L1", "R1"], "Page"))], pen.ink);
+}
+
+/// The booklet's achievements page (v1.4 experiment), on clear.
+pub fn render_book(info: &Info, list: &[Achievement], view: &View, secs: u64, paused: bool, light: bool) -> CartFace {
+    let mut c = Canvas::new();
+    let pen = Pen::of(light);
+    if let Some(font) = slot_ui::text::label_font() {
+        if let Some(st) = panini::style() {
+            panini::render(&mut c, font, pen, st, info, list, view, secs);
+            return CartFace { rgba: c.px, w: W, h: H };
+        }
+        let items = on_page(list, view.page);
+        if view.detail {
+            if let Some(a) = items.get(view.sel) {
+                book_detail(&mut c, font, pen, info, a);
+            }
+        } else if view.page == 0 {
+            book_first(&mut c, font, pen, info, &items, view, secs, paused, pages(list));
+        } else {
+            book_list(&mut c, font, pen, info, &items, view, pages(list));
+        }
+    }
+    CartFace { rgba: c.px, w: W, h: H }
 }

@@ -3,10 +3,12 @@ use slot_store::TV_CANVAS;
 
 pub fn png(xrgb8888: &[u8]) -> Option<Vec<u8>> {
     let (tw, th) = TV_CANVAS;
+    let (pw, ph) = slot_store::PSX_CANVAS;
     let tv = xrgb8888.len() / 4 == (tw * th) as usize;
+    let psx = xrgb8888.len() / 4 == (pw * ph) as usize;
     // Kept as the screen draws it: a TV console's whole frame, the filter's 602 columns
-    // and all; the Game Boys' all share the GBA's.
-    let (w, h) = if tv { (tw, th) } else { (GBA_W, GBA_H) };
+    // and all, the PlayStation's whole 640 x 480; the Game Boys' all share the GBA's.
+    let (w, h) = if tv { (tw, th) } else if psx { (pw, ph) } else { (GBA_W, GBA_H) };
     let n = (w * h) as usize;
     if xrgb8888.len() < n * 4 {
         return None;

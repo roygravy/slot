@@ -49,6 +49,8 @@ typedef struct {
     char title[96];
     char description[256];
     char badge[16];
+    char progress[24];
+    float progress_pct;
 } ra_ach;
 
 typedef void (*ra_core_memory_fn)(void *ud, uint32_t id, void **data, size_t *size);
@@ -60,6 +62,7 @@ void ra_set_memory(ra_t *, uint32_t console_id, const void *mmap, ra_core_memory
 void ra_login_token(ra_t *, const char *user, const char *token);
 void ra_logout(ra_t *);
 void ra_load_game(ra_t *, uint32_t console_id, const uint8_t *rom, size_t len);
+void ra_load_game_file(ra_t *, uint32_t console_id, const char *path);
 void ra_unload_game(ra_t *);
 /* The core is going away: no more memory reads. */
 void ra_forget_memory(ra_t *);

@@ -429,7 +429,7 @@ fn the_speaker_is_let_go_before_the_power_is_cut() {
         let d = tempfile::tempdir().unwrap();
         let closed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let sink = ClosingSink {
-            ring: std::sync::Arc::new(Ring::new(ring_capacity(OUTPUT_HZ))),
+            ring: std::sync::Arc::new(Ring::new(ring_capacity(GBA_HZ))),
             closed: closed.clone(),
         };
         let mut f = slot::frontend::Frontend::boot_with(
@@ -445,4 +445,16 @@ fn the_speaker_is_let_go_before_the_power_is_cut() {
             "{what}: the audio device was still open when the power was cut, which pops the RG SP's speaker (#142)"
         );
     }
+}
+
+#[test]
+fn a_usb_dac_replaces_the_onboard_codec() {
+    assert_eq!(
+        slot::audio::devices(Some(1), &["plug:default"]),
+        ["plughw:1,0"]
+    );
+    assert_eq!(
+        slot::audio::devices(None, &["plug:default", "hw:0,0"]),
+        ["plug:default", "hw:0,0"]
+    );
 }

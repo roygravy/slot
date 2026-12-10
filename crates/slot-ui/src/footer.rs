@@ -66,7 +66,7 @@ pub fn draw_footer(
     out: &mut Vec<Draw>,
 ) {
     let marks = marks.into();
-    let y = FOOTER_Y + (HINT_H as f32 - GAUGE_H) / 2.0;
+    let y = FOOTER_Y + crate::slot_chrome::ps_hop() + (HINT_H as f32 - GAUGE_H) / 2.0;
     let x = gauge_x(canvas, FOOTER_MARGIN, battery, percent);
     let first = out.len();
     draw_gauge(x, y, battery, percent, bolt, ink, out);
@@ -132,7 +132,7 @@ pub(crate) fn draw_printed(x: f32, y: f32, p: Printed, out: &mut Vec<Draw>) {
 }
 
 fn printed(x: f32, p: Printed, out: &mut Vec<Draw>) {
-    draw_printed(x, FOOTER_Y, p, out);
+    draw_printed(x, FOOTER_Y + crate::slot_chrome::ps_hop(), p, out);
 }
 
 /// The home Wi-Fi mark as a phone draws it: three thick bands fanning up from a point.
@@ -187,6 +187,55 @@ pub fn wifi_face(ink: [u8; 3]) -> crate::plate::UndoFace {
             }
             let a = (hits * 255 / (SS * SS)) as u8;
             rgba.extend_from_slice(&[ink[0], ink[1], ink[2], a]);
+        }
+    }
+    crate::plate::UndoFace { rgba, w, h }
+}
+
+/// One part of a large, airy Wi-Fi sign `h` tall (0 the round dot, 1..3 the arcs outward),
+/// white, every part in the whole sign's frame: thin arcs with round ends, wide apart, 90
+/// degrees across, over a round dot. The WPS page lights them one after another (Roy 17-nov).
+pub fn wifi_band_face(h: u32, k: usize) -> crate::plate::UndoFace {
+    const SS: u32 = 4;
+    let hf = h as f32;
+    let stroke = (hf * 0.14).max(2.0);
+    let dot = hf * 0.11;
+    // the same clear gap between the dot and each arc in turn
+    let gap = (hf - 2.0 * dot - 3.0 * stroke - 1.5) / 3.0;
+    let r1 = dot + gap + stroke / 2.0;
+    let radii = [r1, r1 + stroke + gap, r1 + 2.0 * (stroke + gap)];
+    let tilt = std::f32::consts::FRAC_1_SQRT_2;
+    let w = (2.0 * radii[2] * tilt + stroke + 4.0).ceil() as u32;
+    let (cx, cy) = (w as f32 / 2.0, hf - dot - 0.5);
+    let lit = |x: f32, y: f32| -> bool {
+        let (dx, dy) = (x - cx, y - cy);
+        let d = (dx * dx + dy * dy).sqrt();
+        if k == 0 {
+            return d <= dot;
+        }
+        let rr = radii[k.min(3) - 1];
+        if dy < 0.0 && dx.abs() <= -dy && (d - rr).abs() <= stroke / 2.0 {
+            return true;
+        }
+        // round ends at 45 degrees either side of straight up
+        [-1.0f32, 1.0].iter().any(|side| {
+            let (ex, ey) = (side * rr * tilt, -rr * tilt);
+            ((dx - ex).powi(2) + (dy - ey).powi(2)).sqrt() <= stroke / 2.0
+        })
+    };
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    for py in 0..h {
+        for px in 0..w {
+            let mut hits = 0;
+            for sy in 0..SS {
+                for sx in 0..SS {
+                    let x = px as f32 + (sx as f32 + 0.5) / SS as f32;
+                    let y = py as f32 + (sy as f32 + 0.5) / SS as f32;
+                    hits += u32::from(lit(x, y));
+                }
+            }
+            let at = ((py * w + px) * 4) as usize;
+            rgba[at..at + 4].copy_from_slice(&[255, 255, 255, (hits * 255 / (SS * SS)) as u8]);
         }
     }
     crate::plate::UndoFace { rgba, w, h }

@@ -11,6 +11,12 @@ pub const PREFETCH_REST_MS: Millis = 500;
 
 const CHUNK: usize = 1 << 20;
 
+/// A cartridge is read through in full up to this size; more is the start of a disc image, whose
+/// player (CHD, PBP) reads what it needs itself. Reading hundreds of MB filled the page cache and
+/// kept the card busy (Roy's log: PS at 4-39 fps with the core at 14-21 ms).
+const MAX_BYTES: u64 = 32 << 20;
+const MAX_DISC_BYTES: u64 = 4 << 20;
+
 #[derive(Default)]
 pub struct Prefetch {
     resting: Option<(PathBuf, Millis)>,
@@ -65,7 +71,13 @@ fn read_through(path: &Path, turn: &AtomicU64, mine: u64) -> u64 {
     };
     let mut buf = vec![0u8; CHUNK];
     let mut total = 0u64;
-    while turn.load(Ordering::Relaxed) == mine {
+    let disc = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        ["chd", "pbp", "cue", "bin", "iso", "img", "m3u"]
+            .iter()
+            .any(|d| e.eq_ignore_ascii_case(d))
+    });
+    let cap = if disc { MAX_DISC_BYTES } else { MAX_BYTES };
+    while total < cap && turn.load(Ordering::Relaxed) == mine {
         match file.read(&mut buf) {
             Ok(0) | Err(_) => break,
             Ok(n) => total += n as u64,

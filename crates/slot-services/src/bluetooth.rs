@@ -9,6 +9,7 @@ use crate::system::{output, private_write, Process};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -67,11 +68,21 @@ pub fn extra(text: &str) -> String {
         }
         if let Some(v) = l.strip_prefix("ManufacturerData Key:") {
             // The first value line holds the maker's own type byte (Apple 0x07: AirPods).
-            let first = lines.peek().map(|n| n.split_whitespace().next().unwrap_or("")).unwrap_or("");
+            let first = lines
+                .peek()
+                .map(|n| n.split_whitespace().next().unwrap_or(""))
+                .unwrap_or("");
             out.push(format!("mfr{} {}", v.trim(), first));
         }
         if l.starts_with("UUID:") {
-            out.push(l.trim_start_matches("UUID:").split('(').next().unwrap_or("").trim().to_owned());
+            out.push(
+                l.trim_start_matches("UUID:")
+                    .split('(')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_owned(),
+            );
         }
     }
     out.join(" ")
@@ -113,9 +124,7 @@ pub fn valid_mac(mac: &str) -> bool {
 /// then paired, then those that say they play sound, then the rest; nameless ones and ones
 /// that are surely no headphones (pads, phones, computers) stay out unless paired.
 pub fn reply(mut devices: Vec<Device>) -> String {
-    devices.retain(|d| {
-        d.paired || d.audio || (!unnamed(&d.name) && !surely_not_audio(&d.icon))
-    });
+    devices.retain(|d| d.paired || d.audio || (!unnamed(&d.name) && !surely_not_audio(&d.icon)));
     for d in devices.iter_mut().filter(|d| unnamed(&d.name)) {
         d.name = "Headphones".into();
     }
@@ -160,7 +169,9 @@ fn tool(name: &str) -> Option<Command> {
 
 /// Logs/bluetooth.log on the card: what the radio did, for finding out why on a device.
 pub fn log(line: &str) {
-    let Some(root) = std::env::var_os("SLOT_ROOT") else { return };
+    let Some(root) = std::env::var_os("SLOT_ROOT") else {
+        return;
+    };
     let path = PathBuf::from(root).join("Logs/bluetooth.log");
     // Kept small: a fresh file once it passes 64 KB.
     if fs::metadata(&path).is_ok_and(|m| m.len() > 64 * 1024) {
@@ -177,7 +188,12 @@ pub fn log(line: &str) {
 }
 
 fn short(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(240).collect()
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(240)
+        .collect()
 }
 
 fn ctl(args: &[&str]) -> Result<String, &'static str> {
@@ -201,8 +217,18 @@ fn ctl(args: &[&str]) -> Result<String, &'static str> {
             String::from_utf8_lossy(&text).into_owned()
         })
     };
-    let out = read(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
-    let err = read(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let out = read(
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let err = read(
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
     let end = Instant::now() + CTL_LIMIT;
     let status = loop {
         match child.try_wait() {
@@ -217,11 +243,19 @@ fn ctl(args: &[&str]) -> Result<String, &'static str> {
     };
     let mut text = out.join().unwrap_or_default();
     let Some(status) = status else {
-        return Ok(format!("(no answer in {} s) {}", CTL_LIMIT.as_secs(), short(&text)));
+        return Ok(format!(
+            "(no answer in {} s) {}",
+            CTL_LIMIT.as_secs(),
+            short(&text)
+        ));
     };
     if text.trim().is_empty() {
         // Nothing said: why is on stderr, for the log.
-        text = format!("(exit {:?}) {}", status.code(), err.join().unwrap_or_default());
+        text = format!(
+            "(exit {:?}) {}",
+            status.code(),
+            err.join().unwrap_or_default()
+        );
     }
     Ok(text)
 }
@@ -306,7 +340,9 @@ fn keys_file() -> Option<PathBuf> {
 /// Every file under `dir` but the cache, as `path\nlength\nbytes`.
 pub fn pack(dir: &Path) -> Vec<u8> {
     fn walk(base: &Path, dir: &Path, out: &mut Vec<u8>) {
-        let Ok(entries) = fs::read_dir(dir) else { return };
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
         let mut entries: Vec<_> = entries.flatten().collect();
         entries.sort_by_key(|e| e.file_name());
         for e in entries {
@@ -345,12 +381,19 @@ pub fn unpack(dir: &Path, mut data: &[u8]) -> usize {
         let (bytes, rest) = data.split_at(len);
         data = rest;
         let rel = Path::new(&rel);
-        if rel.is_absolute() || rel.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+        if rel.is_absolute()
+            || rel
+                .components()
+                .any(|c| !matches!(c, std::path::Component::Normal(_)))
+        {
             continue;
         }
         let path = dir.join(rel);
         if let Some(parent) = path.parent() {
-            let _ = fs::DirBuilder::new().recursive(true).mode(0o700).create(parent);
+            let _ = fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(parent);
         }
         let written = fs::OpenOptions::new()
             .create(true)
@@ -393,9 +436,12 @@ fn went_well(text: &str) -> bool {
 
 /// The system bus BlueZ and bluez-alsa talk over.
 fn bus_socket() -> Option<&'static str> {
-    ["/run/dbus/system_bus_socket", "/var/run/dbus/system_bus_socket"]
-        .into_iter()
-        .find(|p| Path::new(p).exists())
+    [
+        "/run/dbus/system_bus_socket",
+        "/var/run/dbus/system_bus_socket",
+    ]
+    .into_iter()
+    .find(|p| Path::new(p).exists())
 }
 
 fn daemon_log() -> Option<PathBuf> {
@@ -470,18 +516,26 @@ fn hci_up() -> bool {
 const INFO_FOR: Duration = Duration::from_secs(10);
 const RETRY: Duration = Duration::from_secs(30);
 
-pub struct Bluetooth {
+/// What the radio's bring-up thread shares with the service loop.
+struct Shared {
     run: PathBuf,
+    daemons: Mutex<Vec<Process>>,
+    error: Mutex<&'static str>,
+    /// On but the radio did not come up: try again now and then, the switch stays on.
+    retry_at: Mutex<Option<Instant>>,
+    enabled: AtomicBool,
+    /// One bring-up at a time.
+    up: Mutex<()>,
+}
+
+pub struct Bluetooth {
+    shared: Arc<Shared>,
     pub enabled: bool,
-    pub error: &'static str,
-    daemons: Vec<Process>,
     scan: Option<std::process::Child>,
     job: Arc<Mutex<&'static str>>,
     audio: Option<(String, String)>,
     watch_at: Instant,
     last_heard: Mutex<String>,
-    /// On but the radio did not come up: try again now and then, the switch stays on.
-    retry_at: Option<Instant>,
     /// `bluetoothctl info` per device, with when it was asked.
     info: Mutex<std::collections::HashMap<String, (Instant, String)>>,
 }
@@ -489,165 +543,67 @@ pub struct Bluetooth {
 impl Bluetooth {
     pub fn new(run: &Path) -> Self {
         Self {
-            run: run.to_owned(),
+            shared: Arc::new(Shared {
+                run: run.to_owned(),
+                daemons: Mutex::new(Vec::new()),
+                error: Mutex::new(""),
+                retry_at: Mutex::new(None),
+                enabled: AtomicBool::new(false),
+                up: Mutex::new(()),
+            }),
             enabled: false,
-            error: "",
-            daemons: Vec::new(),
             scan: None,
             job: Arc::new(Mutex::new("NONE")),
             audio: None,
             watch_at: Instant::now(),
             last_heard: Mutex::new(String::new()),
-            retry_at: None,
             info: Mutex::new(Default::default()),
         }
+    }
+
+    pub fn error(&self) -> &'static str {
+        self.shared.error.lock().map(|e| *e).unwrap_or("")
     }
 
     /// On at the service's start, a moment later from `tick`: the radio takes seconds, and
     /// the frontend's first questions (Wi-Fi, the clock) are answered first.
     pub fn enable_soon(&mut self) {
         self.enabled = true;
-        self.error = "";
-        self.retry_at = Some(Instant::now() + Duration::from_secs(3));
+        self.shared.enabled.store(true, Ordering::SeqCst);
+        *self.shared.error.lock().unwrap() = "";
+        *self.shared.retry_at.lock().unwrap() = Some(Instant::now() + Duration::from_secs(3));
     }
 
-    pub fn enable(&mut self, on: bool) {
+    /// Switching on takes seconds (firmware, bus, daemons): it runs on its own thread so the
+    /// service loop keeps answering, and `done` gets the error (empty = fine) when it is over.
+    /// Off is quick and answered at once.
+    pub fn enable(&mut self, on: bool, done: impl FnOnce(&'static str) + Send + 'static) {
         self.enabled = on;
-        self.error = "";
+        self.shared.enabled.store(on, Ordering::SeqCst);
+        *self.shared.error.lock().unwrap() = "";
         if on {
-            log("on");
-            rfkill(false);
-            if !hci_up() {
-                reset_radio();
-            }
-            log(&format!("hci up {}", hci_up()));
-            if bus_socket().is_none() {
-                // No system bus: BlueZ cannot run without one. Start it if BaseOS has it.
-                let has = |p: &str| Path::new(p).exists();
-                log(&format!(
-                    "no system bus; dbus-daemon {}, system.conf {}, bluetooth.conf {}",
-                    tool("dbus-daemon").is_some(),
-                    has("/usr/share/dbus-1/system.conf") || has("/etc/dbus-1/system.conf"),
-                    has("/etc/dbus-1/system.d/bluetooth.conf")
-                        || has("/usr/share/dbus-1/system.d/bluetooth.conf")
-                ));
-                let _ = fs::create_dir_all("/run/dbus");
-                self.start("dbus-daemon", &["--system", "--nofork", "--nopidfile"]);
-                for _ in 0..10 {
-                    if bus_socket().is_some() {
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(300));
+            *self.shared.retry_at.lock().unwrap() = None;
+            let shared = self.shared.clone();
+            std::thread::spawn(move || {
+                let _one = shared.up.lock().unwrap_or_else(|e| e.into_inner());
+                shared.bring_up();
+                if !shared.enabled.load(Ordering::SeqCst) {
+                    // Switched off while this was still coming up.
+                    let _ = ctl(&["power", "off"]);
+                    *shared.retry_at.lock().unwrap() = None;
                 }
-            }
-            log(&format!("system bus {:?}", bus_socket()));
-            if !running("bluetoothd") {
-                bring_back_pairings();
-            }
-            self.start("bluetoothd", &["-n"]);
-            if !running("bluealsad") && !running("bluealsa") {
-                if tool("bluealsad").is_some() {
-                    self.start("bluealsad", &["-p", "a2dp-source"]);
-                } else {
-                    self.start("bluealsa", &["-p", "a2dp-source"]);
-                }
-            }
-            std::thread::sleep(Duration::from_millis(800));
-            log(&format!(
-                "bluetoothd running {}, bluealsa running {}",
-                running("bluetoothd"),
-                running("bluealsa") || running("bluealsad")
-            ));
-            let mut powered = self.power_on();
-            if !powered && self.error.is_empty() {
-                // A controller that lost its firmware (radio blocked, chip reset) keeps its hci
-                // entry but never answers: attach it again from scratch and try once more.
-                // A UART chip only loads its firmware from cold: power it off and on through
-                // rfkill (that is a real power cut on the H700), then attach it afresh.
-                log("no answer: power-cycling the radio and attaching it again");
-                reset_radio();
-                log(&format!("hci up {}", hci_up()));
-                powered = self.power_on();
-            }
-            if self.error.is_empty() && !powered {
-                self.error = if hci_up() { "BT_NO_POWER" } else { "BT_NO_RADIO" };
-            }
-            log(&format!("powered {powered} {}", self.error));
-            self.retry_at = (!powered).then(|| Instant::now() + RETRY);
+                done(shared.error.lock().map(|e| *e).unwrap_or(""));
+            });
         } else {
             log("off");
-            self.retry_at = None;
+            *self.shared.retry_at.lock().unwrap() = None;
             self.stop_scan();
             let _ = ctl(&["power", "off"]);
             // The bus, bluetoothd and bluealsa keep running: stopping the bus left its socket
             // behind and every later On failed on it. No rfkill block either: on the H700 it
             // cuts the chip's power, and the controller comes back without its firmware.
             self.set_audio(None);
-        }
-    }
-
-    /// bluetoothd needs a moment before it has the controller: try for a few seconds.
-    fn power_on(&mut self) -> bool {
-        for _ in 0..8 {
-            std::thread::sleep(Duration::from_millis(500));
-            match ctl(&["power", "on"]) {
-                Err(e) => {
-                    log(&format!("power on: {e}"));
-                    self.error = "BT_TOOL_UNAVAILABLE";
-                    return false;
-                }
-                Ok(out) => {
-                    if out.contains("succeeded") {
-                        return true;
-                    }
-                    log(&format!("power on: {}", short(&out)));
-                }
-            }
-        }
-        false
-    }
-
-    fn start(&mut self, name: &str, args: &[&str]) {
-        if running(name) {
-            return;
-        }
-        let Some(c) = tool(name) else { return };
-        let program = c.get_program().to_string_lossy().into_owned();
-        let mut all: Vec<String> = c
-            .get_args()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
-        all.extend(args.iter().map(|a| a.to_string()));
-        let all: Vec<&str> = all.iter().map(String::as_str).collect();
-        let logged = daemon_log();
-        if let Some(l) = &logged {
-            if fs::metadata(l).is_ok_and(|m| m.len() > 64 * 1024) {
-                let _ = fs::remove_file(l);
-            }
-            let _ = fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(l)
-                .and_then(|mut f| {
-                    use std::io::Write;
-                    writeln!(f, "--- {name} {}", all.join(" "))
-                });
-        }
-        match Process::spawn_to(
-            &program,
-            &all,
-            self.run.join(format!("bt-{name}.pid")),
-            logged.as_deref(),
-        ) {
-            Ok(p) => {
-                if name.starts_with("bluealsa") || name == "bluetoothd" {
-                    // Sound must not wait on a busy emulator: the encoder runs ahead of it.
-                    // SAFETY: plain syscall on a pid of our own child.
-                    unsafe { libc::setpriority(libc::PRIO_PROCESS, p.pid(), -10) };
-                }
-                self.daemons.push(p)
-            }
-            Err(e) => log(&format!("{name} did not start: {e}")),
+            done("");
         }
     }
 
@@ -719,23 +675,28 @@ impl Bluetooth {
                 }
             })
             .collect::<Vec<_>>())
-            .inspect(|d| {
-                // Only when what was heard changes, so the log stays short.
-                let seen: Vec<String> = d
-                    .iter()
-                    .map(|d| {
-                        if unnamed(&d.name) {
-                            format!("{} [{}] {}", d.name, d.icon, d.extra)
-                        } else {
-                            format!("{} [{}]", d.name, d.icon)
-                        }
-                    })
-                    .collect();
-                let line = format!("heard {}: {}", d.len(), seen.join(", "));
-                if self.last_heard.lock().map(|mut l| std::mem::replace(&mut *l, line.clone()) != line).unwrap_or(false) {
-                    log(&line);
-                }
-            })
+        .inspect(|d| {
+            // Only when what was heard changes, so the log stays short.
+            let seen: Vec<String> = d
+                .iter()
+                .map(|d| {
+                    if unnamed(&d.name) {
+                        format!("{} [{}] {}", d.name, d.icon, d.extra)
+                    } else {
+                        format!("{} [{}]", d.name, d.icon)
+                    }
+                })
+                .collect();
+            let line = format!("heard {}: {}", d.len(), seen.join(", "));
+            if self
+                .last_heard
+                .lock()
+                .map(|mut l| std::mem::replace(&mut *l, line.clone()) != line)
+                .unwrap_or(false)
+            {
+                log(&line);
+            }
+        })
     }
 
     /// Pair, trust and connect, or only connect, disconnect or forget, in the background so
@@ -791,7 +752,7 @@ impl Bluetooth {
         format!(
             "bt_enabled={} bt_error={} bt_job={} bt_audio={} bt_audio_name={}",
             self.enabled,
-            self.error,
+            self.error(),
             self.job.lock().map(|j| *j).unwrap_or("NONE"),
             mac,
             hex(&name)
@@ -800,9 +761,14 @@ impl Bluetooth {
 
     /// Keeps `bt-audio` naming the headphones that are connected, for the frontend.
     pub fn tick(&mut self) {
-        if self.enabled && self.retry_at.is_some_and(|t| Instant::now() >= t) {
+        let due = self
+            .shared
+            .retry_at
+            .lock()
+            .is_ok_and(|r| r.is_some_and(|t| Instant::now() >= t));
+        if self.enabled && due {
             log("retry");
-            self.enable(true);
+            self.enable(true, |_| {});
         }
         if !self.enabled || Instant::now() < self.watch_at {
             return;
@@ -819,7 +785,7 @@ impl Bluetooth {
         if audio == self.audio {
             return;
         }
-        let path = self.run.join("bt-audio");
+        let path = self.shared.run.join("bt-audio");
         match &audio {
             Some((mac, name)) => {
                 let _ = private_write(&path, &format!("{mac}\n{name}\n"));
@@ -836,7 +802,7 @@ impl Bluetooth {
 
 impl Drop for Bluetooth {
     fn drop(&mut self) {
-        let _ = fs::remove_file(self.run.join("bt-audio"));
+        let _ = fs::remove_file(self.shared.run.join("bt-audio"));
     }
 }
 
@@ -874,7 +840,11 @@ mod tests {
             paired: p,
             connected: c,
             audio: a,
-            icon: if name == "Pad" { "input-gaming".into() } else { String::new() },
+            icon: if name == "Pad" {
+                "input-gaming".into()
+            } else {
+                String::new()
+            },
             extra: String::new(),
         };
         let r = reply(vec![
@@ -962,5 +932,142 @@ mod tests {
         assert!(surely_not_audio("phone"));
         assert!(!surely_not_audio(""));
         assert!(!surely_not_audio("audio-headset"));
+    }
+}
+
+impl Shared {
+    fn bring_up(&self) {
+        log("on");
+        rfkill(false);
+        if !hci_up() {
+            reset_radio();
+        }
+        log(&format!("hci up {}", hci_up()));
+        if bus_socket().is_none() {
+            // No system bus: BlueZ cannot run without one. Start it if BaseOS has it.
+            let has = |p: &str| Path::new(p).exists();
+            log(&format!(
+                "no system bus; dbus-daemon {}, system.conf {}, bluetooth.conf {}",
+                tool("dbus-daemon").is_some(),
+                has("/usr/share/dbus-1/system.conf") || has("/etc/dbus-1/system.conf"),
+                has("/etc/dbus-1/system.d/bluetooth.conf")
+                    || has("/usr/share/dbus-1/system.d/bluetooth.conf")
+            ));
+            let _ = fs::create_dir_all("/run/dbus");
+            self.start("dbus-daemon", &["--system", "--nofork", "--nopidfile"]);
+            for _ in 0..10 {
+                if bus_socket().is_some() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(300));
+            }
+        }
+        log(&format!("system bus {:?}", bus_socket()));
+        if !running("bluetoothd") {
+            bring_back_pairings();
+        }
+        self.start("bluetoothd", &["-n"]);
+        if !running("bluealsad") && !running("bluealsa") {
+            if tool("bluealsad").is_some() {
+                self.start("bluealsad", &["-p", "a2dp-source"]);
+            } else {
+                self.start("bluealsa", &["-p", "a2dp-source"]);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(800));
+        log(&format!(
+            "bluetoothd running {}, bluealsa running {}",
+            running("bluetoothd"),
+            running("bluealsa") || running("bluealsad")
+        ));
+        let mut powered = self.power_on();
+        if !powered && self.error.lock().unwrap().is_empty() {
+            // A controller that lost its firmware (radio blocked, chip reset) keeps its hci
+            // entry but never answers: attach it again from scratch and try once more.
+            // A UART chip only loads its firmware from cold: power it off and on through
+            // rfkill (that is a real power cut on the H700), then attach it afresh.
+            log("no answer: power-cycling the radio and attaching it again");
+            reset_radio();
+            log(&format!("hci up {}", hci_up()));
+            powered = self.power_on();
+        }
+        if self.error.lock().unwrap().is_empty() && !powered {
+            *self.error.lock().unwrap() = if hci_up() {
+                "BT_NO_POWER"
+            } else {
+                "BT_NO_RADIO"
+            };
+        }
+        log(&format!(
+            "powered {powered} {}",
+            *self.error.lock().unwrap()
+        ));
+        *self.retry_at.lock().unwrap() =
+            (!powered && self.enabled.load(Ordering::SeqCst)).then(|| Instant::now() + RETRY);
+    }
+
+    /// bluetoothd needs a moment before it has the controller: try for a few seconds.
+    fn power_on(&self) -> bool {
+        for _ in 0..8 {
+            std::thread::sleep(Duration::from_millis(500));
+            match ctl(&["power", "on"]) {
+                Err(e) => {
+                    log(&format!("power on: {e}"));
+                    *self.error.lock().unwrap() = "BT_TOOL_UNAVAILABLE";
+                    return false;
+                }
+                Ok(out) => {
+                    if out.contains("succeeded") {
+                        return true;
+                    }
+                    log(&format!("power on: {}", short(&out)));
+                }
+            }
+        }
+        false
+    }
+
+    fn start(&self, name: &str, args: &[&str]) {
+        if running(name) {
+            return;
+        }
+        let Some(c) = tool(name) else { return };
+        let program = c.get_program().to_string_lossy().into_owned();
+        let mut all: Vec<String> = c
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        all.extend(args.iter().map(|a| a.to_string()));
+        let all: Vec<&str> = all.iter().map(String::as_str).collect();
+        let logged = daemon_log();
+        if let Some(l) = &logged {
+            if fs::metadata(l).is_ok_and(|m| m.len() > 64 * 1024) {
+                let _ = fs::remove_file(l);
+            }
+            let _ = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(l)
+                .and_then(|mut f| {
+                    use std::io::Write;
+                    writeln!(f, "--- {name} {}", all.join(" "))
+                });
+        }
+        match Process::spawn_to(
+            &program,
+            &all,
+            self.run.join(format!("bt-{name}.pid")),
+            logged.as_deref(),
+        ) {
+            Ok(p) => {
+                if name.starts_with("bluealsa") || name == "bluetoothd" {
+                    // Sound must not wait on a busy emulator: the encoder runs ahead of it.
+                    // SAFETY: plain syscall on a pid of our own child.
+                    unsafe { libc::setpriority(libc::PRIO_PROCESS, p.pid(), -10) };
+                }
+                self.daemons.lock().unwrap().push(p)
+            }
+            Err(e) => log(&format!("{name} did not start: {e}")),
+        }
     }
 }
