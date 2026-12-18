@@ -1,4 +1,4 @@
-//! The in-game Screen settings as the console's own firmware menu (Roy 20-nov, v1.4 booklet):
+//! The in-game Screen settings as the console's own firmware menu (Roy 20-nov, v1.4 manual):
 //! painted into the game's frame in the console's own pixels, so the console's screen shader
 //! (dot matrix, LCD stripes, scanlines) goes over it as over the game. A light window low in
 //! the picture with the settings as a list, the chosen line inverted, and a tab under it with
@@ -82,7 +82,7 @@ pub struct MenuRow {
     pub dim: bool,
     /// Its work is under way: a small spinner turns where the value goes.
     pub busy: bool,
-    /// A little booklet after the name: this row opens one.
+    /// A little manual after the name: this row opens one.
     pub book: bool,
 }
 
@@ -99,7 +99,7 @@ pub struct ConsoleMenu {
     pub centred: bool,
     /// The clock in milliseconds, for what turns.
     pub now: u64,
-    /// How far the picture behind goes dark, in percent (45; less while a booklet has the focus).
+    /// How far the picture behind goes dark, in percent (45; less while a manual has the focus).
     pub dim: u8,
     /// The first line is the big Achievements button with this progress (Roy 27-nov).
     pub big: Option<AchSum>,
@@ -279,7 +279,7 @@ fn mix(a: Rgb, b: Rgb, w: u16) -> Rgb {
     [0, 1, 2].map(|i| ((a[i] as u16 + b[i] as u16 * w) / (1 + w)) as u8)
 }
 
-/// A little booklet, 7x7 console pixels: cover, a title bar and two lines.
+/// A little manual, 7x7 console pixels: cover, a title bar and two lines.
 fn book(pad: &mut Pad, x: i32, y: i32, ink: Rgb) {
     const ROWS: [&str; 7] = ["XXXXXXX", "X.....X", "X.XXX.X", "X.....X", "X.XXX.X", "X.....X", "XXXXXXX"];
     for (dy, r) in ROWS.iter().enumerate() {
@@ -428,7 +428,7 @@ pub fn paint_console_menu(buf: &mut [u8], canvas: (u32, u32), picture: (u32, u32
         let label: String = row.label.chars().take(room).collect();
         pad.text(x0 + 7, y + 1, &label, ink, false);
         pad.text(x0 + bw - 7 - text_width(&value), y + 1, &value, ink, false);
-        // The spinner turns where the booklet comes up once the loading is over.
+        // The spinner turns where the manual comes up once the loading is over.
         if row.book && !row.busy {
             book(&mut pad, x0 + bw - 7 - 7, y + 1, ink);
         }

@@ -117,7 +117,7 @@ pub enum Draw {
         slant: [f32; 2],
     },
     /// Everything drawn after this, up to the next Tilt, turns by `turn` radians about
-    /// (`x`, `y`): the whole booklet swinging in as one sheet. `turn` 0 ends it.
+    /// (`x`, `y`): the whole manual swinging in as one sheet. `turn` 0 ends it.
     Tilt {
         turn: f32,
         x: f32,
@@ -128,7 +128,7 @@ pub enum Draw {
         tex: TexId,
     },
     /// Everything drawn so far goes out of focus by `amount` (0 sharp, 1 fully soft): what
-    /// lies behind the booklet, as a camera pulls focus (Roy 19-nov).
+    /// lies behind the manual, as a camera pulls focus (Roy 19-nov).
     Blur {
         amount: f32,
     },

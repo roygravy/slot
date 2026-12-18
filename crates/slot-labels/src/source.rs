@@ -502,24 +502,24 @@ fn gallery(
     Ok(String::from_utf8_lossy(&page).into_owned())
 }
 
-/// The game's booklet art (Roy 19-nov): its clear logo, the world-wide one first, then the
-/// cart's own region, Japan's last; and its box front, for the booklet's colour.
-pub(crate) fn booklet_urls(
+/// The game's manual art (Roy 19-nov): its clear logo, the world-wide one first, then the
+/// cart's own region, Japan's last; and its box front, for the manual's colour.
+pub(crate) fn manual_urls(
     http: &mut impl Transport,
     cart: &Cart,
 ) -> Result<(Option<String>, Option<String>), Error> {
     let page = gallery(http, cart, None)?;
-    Ok(booklet_art(&page, cart))
+    Ok(manual_art(&page, cart))
 }
 
-/// The achievements booklet's art (Roy 26-nov): the clear logo for its cover, and a picture
+/// The achievements manual's art (Roy 26-nov): the clear logo for its cover, and a picture
 /// of the game for its pages: the background fan art, else a gameplay or title screenshot.
 pub(crate) fn achievement_urls(
     http: &mut impl Transport,
     cart: &Cart,
 ) -> Result<(Option<String>, Option<String>), Error> {
     let page = gallery(http, cart, None)?;
-    let (logo, _) = booklet_art(&page, cart);
+    let (logo, _) = manual_art(&page, cart);
     let doc = Html::parse_document(&page);
     let mut art: Vec<(u8, String)> = Vec::new();
     for link in doc.select(&selector("a[data-title][href]")) {
@@ -543,7 +543,7 @@ pub(crate) fn achievement_urls(
     Ok((logo, art.into_iter().next().map(|(_, url)| url)))
 }
 
-pub(crate) fn booklet_art(page: &str, cart: &Cart) -> (Option<String>, Option<String>) {
+pub(crate) fn manual_art(page: &str, cart: &Cart) -> (Option<String>, Option<String>) {
     let doc = Html::parse_document(page);
     let own = regions(&cart.stem, &cart.code);
     let mut logos = Vec::new();
@@ -581,7 +581,7 @@ pub(crate) fn booklet_art(page: &str, cart: &Cart) -> (Option<String>, Option<St
 }
 
 /// The cart fronts with the wide PAL / Super Famicom sticker first (Roy 19-nov: it scales
-/// better across a booklet): Europe's and its countries', then Japan's, then the rest.
+/// better across a manual): Europe's and its countries', then Japan's, then the rest.
 pub(crate) fn pal_fronts(http: &mut impl Transport, cart: &Cart) -> Result<Vec<String>, Error> {
     let mut fronts = all_fronts(http, cart)?;
     fronts.sort_by_key(|(_, region, _)| match region.as_str() {

@@ -75,15 +75,39 @@ impl From<std::io::Error> for StoreError {
     }
 }
 
-/// The number in a trailing "(Disc 2)" of a PlayStation file name.
-pub fn disc_number(stem: &str) -> Option<u32> {
-    let open = stem.to_ascii_lowercase().rfind("(disc ")?;
-    let rest = &stem[open + 6..];
-    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-    if !rest[digits.len()..].starts_with(')') {
-        return None;
+/// Where the disc number of a PlayStation file name sits: the end of the "(Disc " part and the
+/// number. Accepts "(Disc 2)", "[Disc 2]", "(CD 2)", "Disc2", "CD2", the last one in the name.
+fn disc_marker(stem: &str) -> Option<(usize, u32)> {
+    let low = stem.to_ascii_lowercase();
+    let mut best = None;
+    for word in ["disc", "cd"] {
+        for (i, _) in low.match_indices(word) {
+            let before_ok = i == 0 || !low.as_bytes()[i - 1].is_ascii_alphanumeric();
+            let mut j = i + word.len();
+            if low[j..].starts_with(' ') {
+                j += 1;
+            }
+            let digits: String = low[j..].chars().take_while(char::is_ascii_digit).collect();
+            if !before_ok || digits.is_empty() {
+                continue;
+            }
+            let end = j + digits.len();
+            if low[end..].chars().next().is_some_and(|c| c.is_ascii_alphanumeric()) {
+                continue;
+            }
+            if let Ok(n) = digits.parse() {
+                if best.is_none_or(|(h, _)| j > h) {
+                    best = Some((j, n));
+                }
+            }
+        }
     }
-    digits.parse().ok()
+    best
+}
+
+/// The disc number in a PlayStation file name, such as "(Disc 2)" or "[Disc 2]".
+pub fn disc_number(stem: &str) -> Option<u32> {
+    disc_marker(stem).map(|(_, n)| n)
 }
 
 /// The sibling discs of a multi-disc game, in order: every file of the same kind in the folder
@@ -96,10 +120,10 @@ pub fn sibling_discs(rom: &Path) -> Vec<PathBuf> {
     ) else {
         return vec![rom.to_path_buf()];
     };
-    let Some(open) = stem.to_ascii_lowercase().rfind("(disc ") else {
+    let Some((head_end, _)) = disc_marker(stem) else {
         return vec![rom.to_path_buf()];
     };
-    let head = &stem[..open + 6];
+    let head = &stem[..head_end];
     let mut found: Vec<(u32, PathBuf)> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -112,8 +136,8 @@ pub fn sibling_discs(rom: &Path) -> Vec<PathBuf> {
         })
         .filter_map(|p| {
             let st = p.file_stem()?.to_str()?;
-            let n = disc_number(st)?;
-            let same = st.len() >= head.len() && st[..head.len()].eq_ignore_ascii_case(head);
+            let (end, n) = disc_marker(st)?;
+            let same = end == head_end && st[..end].eq_ignore_ascii_case(head);
             same.then_some((n, p))
         })
         .collect();
@@ -243,4 +267,19 @@ pub fn is_hidden(p: &Path) -> bool {
     p.file_name()
         .and_then(|n| n.to_str())
         .is_some_and(|n| n.starts_with('.'))
+}
+
+#[cfg(test)]
+mod disc_name_tests {
+    use super::disc_number;
+
+    #[test]
+    fn disc_names() {
+        assert_eq!(disc_number("Game (Disc 2)"), Some(2));
+        assert_eq!(disc_number("Game [Disc 1]"), Some(1));
+        assert_eq!(disc_number("Game (CD2) (Rev A)"), Some(2));
+        assert_eq!(disc_number("Game Disc3"), Some(3));
+        assert_eq!(disc_number("Discworld"), None);
+        assert_eq!(disc_number("Game"), None);
+    }
 }

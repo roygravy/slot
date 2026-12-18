@@ -1,12 +1,12 @@
-"""The booklet's cover (assets/booklet_cover.png), at the paper's size: run from the repo root.
+"""The manual's cover (assets/manual_cover.png), at the paper's size: run from the repo root.
 
 The main cover (no title) is the spine band and the Game Boy manual's text in white ink over
 the wallpaper, which the app draws under it (Roy 26-nov); the card is transparent right of the
 band. The title and back covers (RetroAchievements) stay black.
 
-Black and white only (Roy 19-nov): the dark booklet's paper as the black, the light booklet's
+Black and white only (Roy 19-nov): the dark manual's paper as the black, the light manual's
 paper as the white. A white band at the spine carries the logo running up it; INSTRUCTION
-BOOKLET low on the right in the booklet's header caps. Its two corners at the spine are round.
+MANUAL low on the right in the manual's header caps. Its two corners at the spine are round.
 """
 import sys
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
@@ -59,7 +59,7 @@ def main(out, title=None, back=False):
         d.rectangle((0, 0, BAND * 4, H * 4), fill=WHITE + (255,))
     big = img
     if back:
-        # The back (RetroAchievements booklet): as black as the front, the RA mark and
+        # The back (RetroAchievements manual): as black as the front, the RA mark and
         # "Powered by RetroAchievements" low in the middle in a soft grey.
         GREY = (128, 130, 138)
         ra = Image.open("tools/ra_logo.png").convert("L")
@@ -86,9 +86,9 @@ def main(out, title=None, back=False):
     if not back:
         big.paste(Image.new("RGBA", logo.size, BLACK + (255,)), (x, y), logo)
     if title and not back:
-        # A title in the header caps (as INSTRUCTION BOOKLET), sheared to italic, centred on the
-        # dark card beside the band (the RetroAchievements booklet's cover:
-        # python3 tools/booklet_cover.py out.png "A|B").
+        # A title in the header caps (as INSTRUCTION MANUAL), sheared to italic, centred on the
+        # dark card beside the band (the RetroAchievements manual's cover:
+        # python3 tools/manual_cover.py out.png "A|B").
         lines = title.split("|")
         track = 3 * 4
         size = 30 * 4
@@ -129,4 +129,4 @@ def main(out, title=None, back=False):
     img.save(out, optimize=True)
 
 if __name__ == "__main__":
-    main(sys.argv[1] if len(sys.argv) > 1 else "assets/booklet_cover.png", sys.argv[2] if len(sys.argv) > 2 else None, len(sys.argv) > 3 and sys.argv[3] == "back")
+    main(sys.argv[1] if len(sys.argv) > 1 else "assets/manual_cover.png", sys.argv[2] if len(sys.argv) > 2 else None, len(sys.argv) > 3 and sys.argv[3] == "back")

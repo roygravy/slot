@@ -199,7 +199,7 @@ impl ShotView {
         let rate = if want > self.hints { dt * 8.0 } else { dt / 0.3 };
         self.hints = if want > self.hints { (self.hints + rate).min(want) } else { (self.hints - rate).max(want) };
         // At rest (zoom == z) it must stay put: stepping down from 1.0 every other frame made the
-        // booklet and the hints blink in the full view.
+        // manual and the hints blink in the full view.
         self.zoom = if z > self.zoom {
             (self.zoom + step).min(1.0)
         } else if z < self.zoom {

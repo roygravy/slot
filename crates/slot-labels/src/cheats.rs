@@ -112,6 +112,28 @@ fn title(name: &str) -> String {
         .to_lowercase()
 }
 
+/// A title with accents, punctuation and the word "version" left out, so that "Pokémon - Blue"
+/// and "Pokemon - Blue Version (USA, Europe)" read the same.
+fn loose_title(name: &str) -> String {
+    let plain: String = title(name)
+        .chars()
+        .map(|c| match c {
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'á' | 'à' | 'â' | 'ä' => 'a',
+            'í' | 'ï' => 'i',
+            'ó' | 'ô' | 'ö' => 'o',
+            'ú' | 'ü' => 'u',
+            c if c.is_alphanumeric() => c,
+            _ => ' ',
+        })
+        .collect();
+    plain
+        .split_whitespace()
+        .filter(|w| *w != "version")
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// The files in an index that belong to a ROM: named exactly like it (with or without a code
 /// kind in brackets after), or when there are none, those with its title, the English
 /// releases first among them if there are any, as their codes are the likeliest to fit.
@@ -133,11 +155,28 @@ pub fn matches(index: &[String], stem: &str) -> Vec<String> {
     if t.is_empty() {
         return Vec::new();
     }
-    let titled: Vec<String> = index
+    let mut titled: Vec<String> = index
         .iter()
         .filter(|n| title(&base(n)) == t)
         .cloned()
         .collect();
+    if titled.is_empty() {
+        // Looser: accents, punctuation and the word "version" do not count.
+        let loose = loose_title(stem);
+        titled = index
+            .iter()
+            .filter(|n| loose_title(&base(n)) == loose)
+            .cloned()
+            .collect();
+    }
+    if titled.is_empty() && loose_title(stem) == "pokemon blue" {
+        // The database has no English Blue file; Red is the same game with the same memory.
+        titled = index
+            .iter()
+            .filter(|n| loose_title(&base(n)) == "pokemon red")
+            .cloned()
+            .collect();
+    }
     let english: Vec<String> = titled
         .iter()
         .filter(|n| {
@@ -152,6 +191,13 @@ pub fn matches(index: &[String], stem: &str) -> Vec<String> {
     } else {
         english
     }
+}
+
+/// Whether a database file is only a stand-in for the ROM (Pokemon Blue's cheats come from the
+/// Red file): it is kept under the ROM's own name, or the game would not find it.
+pub fn is_stand_in(name: &str, stem: &str) -> bool {
+    let base = name[..name.len().saturating_sub(4)].to_lowercase();
+    loose_title(stem) == "pokemon blue" && loose_title(&base) == "pokemon red"
 }
 
 /// A path segment for a raw URL: everything but plain characters escaped.
@@ -262,6 +308,15 @@ mod tests {
     }
 
     #[test]
+    fn accents_and_the_word_version_do_not_stop_a_match() {
+        let index = vec!["Pokemon - Blue (USA, Europe).cht".to_string()];
+        assert_eq!(
+            matches(&index, "Pokémon - Blue Version (USA, Europe) (SGB Enhanced)"),
+            index
+        );
+    }
+
+    #[test]
     fn a_rom_takes_its_own_files_and_else_its_titles_english_ones() {
         let index: Vec<String> = [
             "Pokemon - Emerald Version (USA, Europe) (Code Breaker).cht",
@@ -282,6 +337,18 @@ mod tests {
         );
         assert_eq!(matches(&index, "Tetris"), ["Tetris (World).cht"]);
         assert!(matches(&index, "Zelda").is_empty());
+    }
+
+    #[test]
+    fn blue_without_a_file_of_its_own_takes_the_red_one() {
+        let index = vec![
+            "Pokemon - Red Version (USA, Europe) (SGB Enhanced).cht".to_string(),
+            "Pokemon - Versione Blu (Italy) (SGB Enhanced).cht".to_string(),
+        ];
+        assert_eq!(
+            matches(&index, "Pokemon - Blue Version (USA, Europe) (SGB Enhanced)"),
+            vec![index[0].clone()]
+        );
     }
 
     #[test]

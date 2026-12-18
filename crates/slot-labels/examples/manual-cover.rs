@@ -1,4 +1,4 @@
-//! Booklet covers for a few games, the way the device makes them: booklet-cover OUT GB "Tetris (World)" ...
+//! Manual covers for a few games, the way the device makes them: manual-cover OUT GB "Tetris (World)" ...
 use slot_store::{Cart, Platform};
 
 fn main() {
@@ -14,9 +14,9 @@ fn main() {
             _ => Platform::Snes,
         };
         let band: Option<&[u8]> = match platform {
-            Platform::Gb => Some(include_bytes!("../../../assets/booklet_band_gb.png")),
-            Platform::Gbc => Some(include_bytes!("../../../assets/booklet_band_gbc_alu.png")),
-            Platform::Gba => Some(include_bytes!("../../../assets/booklet_band_gba.png")),
+            Platform::Gb => Some(include_bytes!("../../../assets/manual_band_gb.png")),
+            Platform::Gbc => Some(include_bytes!("../../../assets/manual_band_gbc_alu.png")),
+            Platform::Gba => Some(include_bytes!("../../../assets/manual_band_gba.png")),
             _ => None,
         };
         let cart = Cart {
@@ -33,7 +33,7 @@ fn main() {
         let chosen = std::env::var("CHOOSE").ok().filter(|_| platform == Platform::Snes).and_then(|region| {
             d.versions(&cart).ok()?.into_iter().find(|v| v.region == region).map(|v| v.png)
         });
-        match d.booklet_cover(&root, &cart, band, include_bytes!("../../../assets/booklet_instruction.png"), (612, 428), chosen.as_deref()) {
+        match d.make_cover(&root, &cart, band, include_bytes!("../../../assets/manual_instruction.png"), (612, 428), chosen.as_deref()) {
             Ok(p) => println!("{}", p.display()),
             Err(e) => println!("{}: {e}", pair[1]),
         }

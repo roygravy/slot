@@ -17,7 +17,7 @@ pub mod build_info;
 pub mod cable;
 pub mod card_log;
 pub mod cart_faces;
-mod booklet_fetch;
+mod cover_fetch;
 mod manual_fetch;
 mod cheat_fetch;
 pub mod cheats;

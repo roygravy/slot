@@ -30,13 +30,13 @@ pub struct Calibrate {
     /// its sliders while open.
     off: bool,
     /// The picture Screen Calibration last showed and when it closed: it stays under the
-    /// booklet coming back and fades away behind it (Roy 19-nov).
+    /// manual coming back and fades away behind it (Roy 19-nov).
     left: Option<(Picture, u64)>,
-    /// The console just closed, its bars still drawn while the booklet comes back.
+    /// The console just closed, its bars still drawn while the manual comes back.
     left_console: Option<Console>,
 }
 
-/// After closing: how long the picture waits under the booklet, then how long it fades.
+/// After closing: how long the picture waits under the manual, then how long it fades.
 const LEFT_WAIT_MS: u64 = 450;
 const LEFT_FADE_MS: f32 = 1100.0;
 
@@ -56,7 +56,7 @@ pub struct Console {
     pub contrast: i32,
     /// When a button was last pressed: the bars fade a while after.
     pub touched: u64,
-    /// When the page opened: the booklet slides down off the picture (Roy 16-nov).
+    /// When the page opened: the manual slides down off the picture (Roy 16-nov).
     pub opened: u64,
 }
 
@@ -225,7 +225,7 @@ impl Console {
         }
     }
 
-    /// How far the booklet has slid down off the picture since the page opened, 0 to 1.
+    /// How far the manual has slid down off the picture since the page opened, 0 to 1.
     pub fn opening(&self, now: u64) -> f32 {
         (now.saturating_sub(self.opened) as f32 / 680.0).min(1.0)
     }
@@ -370,7 +370,7 @@ impl Calibrate {
         draw_picture(picture, y0, rh, out);
     }
 
-    /// The picture just closed, under the booklet coming back, fading out behind it.
+    /// The picture just closed, under the manual coming back, fading out behind it.
 pub fn left_console(&self, now: u64) -> Option<&Console> {
         let (_, at) = self.left?;
         self.left_console.as_ref().filter(|_| now >= at && now < at + u64::from(slot_ui::SLOW_LEAD) + 400)
@@ -409,7 +409,7 @@ pub fn left_console(&self, now: u64) -> Option<&Console> {
         if now < at + u64::from(slot_ui::SLOW_LEAD) + 400 {
             bars(out);
         }
-        // It goes out of focus as the booklet comes up over it (Roy 19-nov).
+        // It goes out of focus as the manual comes up over it (Roy 19-nov).
         let f = (now.saturating_sub(at) as f32 / LEFT_WAIT_MS as f32).min(1.0);
         out.push(Draw::Blur { amount: f * f * (3.0 - 2.0 * f) * (1.0 - slot_ui::book_slow_blur(now)) });
     }

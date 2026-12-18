@@ -7,7 +7,7 @@ My own take on [slot.](https://github.com/BrandonKowalski/slot), designed for th
 
 <img src=".github/resources/gravy/v1.4/hero.gif" width="640" alt="Browsing the shelves, now with PlayStation, and pushing a disc into the slot">
 
-[**Download v1.4**](https://github.com/roygravy/slot/releases/latest) · [What it adds](#what-it-adds) · [Install](#install) · [Controls](#controls)
+[**Download v1.4.1**](https://github.com/roygravy/slot/releases/latest) · [What it adds](#what-it-adds) · [Install](#install) · [Controls](#controls)
 
 </div>
 

@@ -546,7 +546,7 @@ fn longest_run(fill: &[f32], threshold: f32) -> (u32, u32) {
     (best.0 as u32, best.1 as u32)
 }
 
-/// Booklet art is larger than a cart photo: a 4K fanart, a 5000 px wide logo.
+/// Manual art is larger than a cart photo: a 4K fanart, a 5000 px wide logo.
 fn decode_big(bytes: &[u8]) -> Result<DynamicImage, Error> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
@@ -559,9 +559,9 @@ fn decode_big(bytes: &[u8]) -> Result<DynamicImage, Error> {
     reader.decode().map_err(bad)
 }
 
-/// The colour a booklet is printed in: the box's main colour, its most common lively one,
+/// The colour a manual is printed in: the box's main colour, its most common lively one,
 /// else white paper.
-fn booklet_colour(boxart: Option<&[u8]>, logo: Option<&[u8]>) -> [u8; 3] {
+fn manual_colour(boxart: Option<&[u8]>, logo: Option<&[u8]>) -> [u8; 3] {
     let Some(img) = boxart.and_then(|b| decode_big(b).ok()) else {
         return PAPER;
     };
@@ -623,10 +623,10 @@ fn main_colour(img: &DynamicImage) -> [u8; 3] {
     colours(img, 0.4, 1).first().filter(|(_, s)| *s >= 1.0 / 12.0).map_or(PAPER, |(c, _)| *c)
 }
 
-/// A game's booklet cover (Roy 19-nov), like the real Game Boy booklets: the console's band
+/// A game's manual cover (Roy 19-nov), like the real Game Boy manuals: the console's band
 /// at the spine with a coloured corner at its foot, the rest printed flat in the box's colour,
-/// the clear logo on it and INSTRUCTION BOOKLET under it. The spine's two corners are round.
-pub(crate) fn booklet(
+/// the clear logo on it and INSTRUCTION MANUAL under it. The spine's two corners are round.
+pub(crate) fn manual(
     logo: Option<&[u8]>,
     boxart: Option<&[u8]>,
     band: Option<&[u8]>,
@@ -637,7 +637,7 @@ pub(crate) fn booklet(
     mono: bool,
 ) -> Result<Vec<u8>, Error> {
     use image::{Rgba, RgbaImage};
-    let ground = if mono { booklet_mono(logo) } else { booklet_colour(boxart, logo) };
+    let ground = if mono { manual_mono(logo) } else { manual_colour(boxart, logo) };
     let mut cover = RgbaImage::from_pixel(w, h, Rgba([ground[0], ground[1], ground[2], 255]));
     let bw = match band {
         Some(b) => band_on(&mut cover, b)?,
@@ -671,7 +671,7 @@ pub(crate) fn booklet(
     finish(cover)
 }
 
-/// INSTRUCTION BOOKLET under the art, in black on a light colour, else white.
+/// INSTRUCTION MANUAL under the art, in black on a light colour, else white.
 fn print_text(cover: &mut image::RgbaImage, text: &[u8], bw: u32, aw: u32, light: bool, at: f32) -> Result<(), Error> {
     use image::Rgba;
     let h = cover.height();
@@ -708,9 +708,9 @@ fn finish(mut cover: image::RgbaImage) -> Result<Vec<u8>, Error> {
     Ok(out.into_inner())
 }
 
-/// The SNES booklet (Roy 19-nov): the game's cart label scaled across the cover from edge to
-/// edge on black, INSTRUCTION BOOKLET under it.
-pub(crate) fn booklet_label(scan: &[u8], text: &[u8], (w, h): (u32, u32), platform: Platform) -> Result<Vec<u8>, Error> {
+/// The SNES manual (Roy 19-nov): the game's cart label scaled across the cover from edge to
+/// edge on black, INSTRUCTION MANUAL under it.
+pub(crate) fn manual_label(scan: &[u8], text: &[u8], (w, h): (u32, u32), platform: Platform) -> Result<Vec<u8>, Error> {
     use image::{Rgba, RgbaImage};
     let image = decode(scan)?;
     let spec = if platform == Platform::Nes { &NES_SPEC } else { &SNES_SPEC };
@@ -828,7 +828,7 @@ fn decode_scan(scan: &[u8], (w, h): (u32, u32)) -> Result<image::RgbaImage, Erro
     Ok(out)
 }
 
-/// One page of the real manual, shrunk to sit inside `fit` (Roy 19-nov: the game booklet's
+/// One page of the real manual, shrunk to sit inside `fit` (Roy 19-nov: the game manual's
 /// Instructions), kept as a PNG on the card.
 /// `half`: of a spread, the right (true) or left (false) page.
 pub(crate) fn manual_page(scan: &[u8], (w, h): (u32, u32), half: Option<bool>, platform: Platform) -> Result<Vec<u8>, Error> {
@@ -852,8 +852,8 @@ pub(crate) fn manual_page(scan: &[u8], (w, h): (u32, u32), half: Option<bool>, p
             art = trim_dark(&art);
         }
     }
-    // The page fills the booklet's paper exactly: a scan is near its shape, and a touch of
-    // stretch is the price of one piece with the booklet (Roy 19-nov).
+    // The page fills the manual's paper exactly: a scan is near its shape, and a touch of
+    // stretch is the price of one piece with the manual (Roy 19-nov).
     let page = image::imageops::resize(&art, w, h, image::imageops::FilterType::Lanczos3);
     let mut out = std::io::Cursor::new(Vec::new());
     image::DynamicImage::ImageRgba8(page)
@@ -862,10 +862,10 @@ pub(crate) fn manual_page(scan: &[u8], (w, h): (u32, u32), half: Option<bool>, p
     Ok(out.into_inner())
 }
 
-/// The real booklet's scanned cover on the game booklet (Roy 19-nov). A landscape cover fills
+/// The real manual's scanned cover on the game manual (Roy 19-nov). A landscape cover fills
 /// it, trimmed a little where the shapes differ; an upright one (the SNES's) stands in the
 /// middle on its own edge colour.
-pub(crate) fn booklet_scan(scan: &[u8], (w, h): (u32, u32), platform: Platform) -> Result<Vec<u8>, Error> {
+pub(crate) fn manual_scan(scan: &[u8], (w, h): (u32, u32), platform: Platform) -> Result<Vec<u8>, Error> {
     use image::{Rgba, RgbaImage};
     let mut art = {
         let mut a = decode_scan(scan, (w, h))?;
@@ -887,7 +887,7 @@ pub(crate) fn booklet_scan(scan: &[u8], (w, h): (u32, u32), platform: Platform) 
     let (tx, ty) = if platform == Platform::Psx { (0, 0) } else { (art.width() / 100, art.height() / 100) };
     let art = image::imageops::crop_imm(&art, tx, ty, art.width() - 2 * tx, art.height() - 2 * ty).to_image();
     let (aw, ah) = (art.width() as f32, art.height() as f32);
-    // Every cover ends up the booklet's size, with band, text and corner in the same place.
+    // Every cover ends up the manual's size, with band, text and corner in the same place.
     // The scans run from 1.33 to 1.35 wide, our page is 1.43: those are stretched that little.
     // Squarer ones (some are 1:1) keep their shape at full height and the paper goes on to the
     // right in the cover's own colour, row by row.
@@ -993,8 +993,8 @@ fn band_on(cover: &mut image::RgbaImage, band: &[u8]) -> Result<u32, Error> {
     Ok(min)
 }
 
-const BAND_GBC_BRUSHED: &[u8] = include_bytes!("../../../assets/booklet_band_gbc_alu.png");
-const BAND_GBC_RADIAL: &[u8] = include_bytes!("../../../assets/booklet_band_gbc_radiaal.png");
+const BAND_GBC_BRUSHED: &[u8] = include_bytes!("../../../assets/manual_band_gbc_alu.png");
+const BAND_GBC_RADIAL: &[u8] = include_bytes!("../../../assets/manual_band_gbc_radiaal.png");
 
 /// A Game Boy Color scan's strip is brushed metal when its pixels change faster across the
 /// strip than along it (the streaks run lengthways). Measured on seven real scans: brushed ones
@@ -1021,7 +1021,7 @@ fn brushed_strip(art: &image::RgbaImage) -> bool {
     n > 0 && along > 0.0 && across / along > 1.10
 }
 
-/// The PlayStation Greatest Hits booklets have a green strip (Roy 7-dec: hated it): a real scan
+/// The PlayStation Greatest Hits manuals have a green strip (Roy 7-dec: hated it): a real scan
 /// of the black strip of the other editions takes its place, the game's own rating box kept. Only a
 /// scan whose strip is mostly green is touched.
 fn greatest_hits_black(art: &mut image::RgbaImage) {
@@ -1040,7 +1040,7 @@ fn greatest_hits_black(art: &mut image::RgbaImage) {
     }
     // Where the green strip ends: the first column past a tenth of the width that is hardly green.
     let Some(edge) = ((w / 10)..w.min(w * 3 / 10)).find(|&x| col(x) < 0.2) else { return };
-    let Ok(black) = image::load_from_memory(include_bytes!("../../../assets/booklet_psx_strip_black.png")) else { return };
+    let Ok(black) = image::load_from_memory(include_bytes!("../../../assets/manual_psx_strip_black.png")) else { return };
     // The game's own rating box (the largest not-green block low in the strip) stays.
     let (y0, y1) = ((h as f32 * 0.77) as u32, (h as f32 * 0.95) as u32);
     let ng = |x: u32, y: u32| !green(x, y);
@@ -1104,7 +1104,7 @@ pub(crate) fn scan_is_square(scan: &[u8], (w, h): (u32, u32)) -> bool {
 /// A real cover under our own band and corner (Roy 19-nov): the scan's own band is cut off, the
 /// rest is stretched over the page beside ours. Without a band in the scan (the Pokémon
 /// Trainer's Guides) the whole scan is the page.
-pub(crate) fn booklet_scan_band(
+pub(crate) fn manual_scan_band(
     scan: &[u8],
     (w, h): (u32, u32),
     band: &[u8],
@@ -1145,7 +1145,7 @@ pub(crate) fn booklet_scan_band(
     let page = image::imageops::resize(&page, pw, ph, FilterType::Lanczos3);
     image::imageops::overlay(&mut cover, &page, bw as i64, 0);
     band_on(&mut cover, band)?;
-    // No corner of our own (Roy 7-dec): the real US booklets have none; the scan shows what it has.
+    // No corner of our own (Roy 7-dec): the real US manuals have none; the scan shows what it has.
     let _ = (corner, leg);
     finish(cover)
 }
@@ -1227,8 +1227,8 @@ fn trim_dark(art: &image::RgbaImage) -> image::RgbaImage {
     image::imageops::crop_imm(art, l, t, w - l - r, h - t - b).to_image()
 }
 
-/// The NES booklet's paper (Roy 19-nov): white or black, whichever the logo stands out on.
-fn booklet_mono(logo: Option<&[u8]>) -> [u8; 3] {
+/// The NES manual's paper (Roy 19-nov): white or black, whichever the logo stands out on.
+fn manual_mono(logo: Option<&[u8]>) -> [u8; 3] {
     let Some(art) = logo.and_then(|b| decode_big(b).ok()) else { return [255, 255, 255] };
     let (mut sum, mut n) = (0f64, 0f64);
     for p in art.to_rgba8().pixels().step_by(7) {
@@ -1251,12 +1251,12 @@ fn rgba_png(image: &image::RgbaImage) -> Result<Vec<u8>, Error> {
     Ok(out.into_inner())
 }
 
-/// The achievements booklet's page art: the game's picture filling the paper.
+/// The achievements manual's page art: the game's picture filling the paper.
 pub(crate) fn achievement_page(art: &[u8], size: (u32, u32)) -> Result<Vec<u8>, Error> {
     rgba_png(&cover_crop(&decode_big(art)?, size.0, size.1))
 }
 
-/// The achievements booklet's cover (Roy 26-nov): the `base` cover's spine band, right of it
+/// The achievements manual's cover (Roy 26-nov): the `base` cover's spine band, right of it
 /// the game's picture soft and darkened (or the logo's own colour, darkened, when there is
 /// none), the clear logo large with a soft shadow, and `text` (white, clear round it) over all.
 pub(crate) fn achievement_cover(base: &[u8], band: u32, logo: &[u8], art: Option<&[u8]>, text: &[u8]) -> Result<Vec<u8>, Error> {

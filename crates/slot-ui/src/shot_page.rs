@@ -119,7 +119,7 @@ pub fn polaroid_faces() -> (crate::plate::UndoFace, crate::plate::UndoFace) {
     )
 }
 
-/// The notes page the polaroids lie on: its NOTES label and ruled lines, as the real booklets
+/// The notes page the polaroids lie on: its NOTES label and ruled lines, as the real manuals
 /// end with.
 pub fn notes_page(out: &mut Vec<Draw>, page: &crate::quick_menu::BookPage, faces: &ShotFaces) {
     use crate::quick_menu::BookPage;
@@ -218,7 +218,7 @@ impl ShotPage<'_> {
         self.pics.iter().find(|(k, ..)| *k == i).map(|(_, t, w)| (*t, *w))
     }
 
-    /// The Screenshots chapter of the booklet: the header names the chapter and the game, the
+    /// The Screenshots chapter of the manual: the header names the chapter and the game, the
     /// pictures lie on the paper, the date is the footer's line.
     pub fn draw(&self, out: &mut Vec<Draw>) {
         if self.full && self.zoom >= 1.0 && self.count > 0 {

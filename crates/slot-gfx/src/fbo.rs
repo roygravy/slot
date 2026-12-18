@@ -86,7 +86,7 @@ pub struct Compositor {
     /// The game's picture takes the whole panel, not its 4:3 middle (a GBA game on 3:2).
     game_fills: bool,
     turn: Option<Turn>,
-    /// Out of focus behind the booklet: its program, and a copy of the frame so far.
+    /// Out of focus behind the manual: its program, and a copy of the frame so far.
     blur_prog: gl::types::GLuint,
     blur_tex: gl::types::GLuint,
     blur_size: (u32, u32),
@@ -187,7 +187,7 @@ impl Compositor {
         unsafe {
             gl::UseProgram(prog);
             gl::Uniform1i(crate::gl::uniform_location(prog, "u_tex"), 0);
-            // No booklet tilt in this pass.
+            // No manual tilt in this pass.
             gl::Uniform4f(crate::gl::uniform_location(prog, "u_tilt"), 1.0, 0.0, 0.0, 0.0);
             gl::Uniform3f(crate::gl::uniform_location(prog, "u_gain"), 1.0, 1.0, 1.0);
             // The second, turning pass leaves colour alone.

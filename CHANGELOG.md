@@ -1,5 +1,66 @@
 # Changelog
 
+## slot. x GRAVY v1.4.1
+
+Small update after Immersion: labels, discs and the Manager.
+
+### New
+
+- Pokémon Blue cheats.
+- GRAVY Manager has a new icon.
+
+### Improved
+
+- Clear Cache now looks up missing labels and cheats again.
+- PlayStation multi-disc games are recognised in more cases.
+- The shelf reloads after you upload games.
+- Fixed an empty main menu.
+- Diverse bugfixes.
+
+## slot. x GRAVY v1.4 Immersion
+
+PlayStation, Game Manuals and console-style menus.
+
+### PlayStation
+- New PlayStation shelf and slot: discs between NES and SNES, silver rim, band and lid animation, gold band like the other slots.
+- Disc Studio: Color tab (Original or Black per game), disc art downloaded as transparent PNG, handwritten title, CD-R fields, smooth print edges, soft spotlight and oval shadow under discs on the Deck.
+- Discs are kept on the card after the first draw, so the shelf shows them at once.
+- PlayStation in-game menu in console style: black controller-button hints, loading ring, cheat names that fit, Save States, RetroAchievements marks.
+- Save states are written on their own thread. No rewind for 4 MB states, GTE speedhack. BIOS start screen shown. Own NTSC filter, also on 512 and 640 wide pictures.
+- L2 and R2 go to the game (no fast-forward or rewind on PlayStation).
+
+### Game Manuals
+- Manuals open as real turning pages in front of the screen: covers from the real scans, staples in the scan's own holes, spine shadow, soft page landing.
+- Square or wide paper chosen per scan for Game Boy, Game Boy Color and GBA. A Game Boy Color game is also looked up in the Game Boy list and the other way round.
+- Manual pages for Game Settings, Screen Calibration and About. Cheats, manual and covers are fetched when the in-game menu opens.
+
+### Menus and in-game
+- The menu opens from the shelf: the slot lowers, the carts move aside, then the menu rows come in. Sliders, switches and tabs animate.
+- Console-style marks in the picture: toasts, screen-size switch, fast-forward (>> held, >>I locked), rewind bar from full to empty, RetroAchievements icon behind the menu.
+- General > Screen: Brightness and Temperature sliders and Night Shift with a schedule and a one-hour ramp. Brightness and Temperature chords repeat while held.
+- Start Shelf row (last position or a fixed shelf), Deck added. Wi-Fi as one list (My Networks, Other Networks). WPS removed.
+- Menu help lines in capitals, screen texts rewritten in plain wording.
+- Game Boy Color: Colors row (Raw, Soft, Strong) in Screen Settings, Soft by default.
+- Game Settings, Screenshots and Screen Calibration open with the TV animation.
+
+### GRAVY Manager
+- New look (header, PIN in a box with the QR code, search field, offline view, console icons per tab).
+- Always on with Wi-Fi. The console stays awake while a phone or browser has it open. Address and PIN show at once.
+
+### Speed
+- GBA: the game shader is built per combination of settings. Ghosting uses mGBA's light variant.
+- TV consoles: CRT with linear light from tables, one multiplication for scanlines and mask, glow blurred once a frame. Sharp Pixels in one read.
+- Filtered pictures: column maps and stretched lines worked out once. Three texture pairs by turns, so an upload never waits for the GPU.
+- The core runs a frame ahead when core and drawing no longer fit in one frame. GPU governor on performance while a game is open.
+- Prefetch capped. Smaller build (fonts cut to the used scripts, PNGs recompressed losslessly).
+
+### Fixes and upstream
+- Sound through a USB-C audio adapter. The core picker keeps same-named Game Boy and GBA games apart (upstream v1.15).
+- A power-button tap counts up to 0.7 s and no longer flashes the shutdown bar.
+- A shelf without games is skipped at start, a card with one game starts that game.
+- The eject save is written after the picture shuts.
+- Audio: soft high-cut for a warmer sound.
+- Diverse bugfixes and clean-up of unused code.
 ## slot. x GRAVY v1.3.2
 
 Sharper colours and a calmer way around.

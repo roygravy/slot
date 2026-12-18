@@ -1,4 +1,4 @@
-//! The achievements booklet's cover and page art (Roy 26-nov): the game's clear logo and
+//! The achievements manual's cover and page art (Roy 26-nov): the game's clear logo and
 //! picture from LaunchBox, looked for once when a game goes into the slot, on a worker of its
 //! own, and kept in System/Cache/Achievements; found there again without Wi-Fi. Only with a
 //! RetroAchievements login (or the simulator's stand-in set).
@@ -28,7 +28,7 @@ impl RaArt {
         let started = thread::Builder::new().name("slot-ra-art".into()).spawn(move || {
             crate::label_cache::yield_to_play();
             let (cover, page) = slot_labels::achievement_paths(&root, &cart);
-            if cover.is_file() || cover.with_extension("none").is_file() {
+            if cover.is_file() || slot_labels::fresh_none(&cover.with_extension("none")) {
                 let _ = out.send((cover.is_file().then_some(cover), page.is_file().then_some(page)));
                 return;
             }

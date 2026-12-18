@@ -1,5 +1,5 @@
-//! The real instruction booklets (Roy 19-nov): videogamemanual.com keeps scans of the US
-//! manuals as PDFs named like the games. The first page is the booklet's cover; only the parts
+//! The real instruction manuals (Roy 19-nov): videogamemanual.com keeps scans of the US
+//! manuals as PDFs named like the games. The first page is the manual's cover; only the parts
 //! of the PDF that lead to it are fetched, a few hundred kB of a file of 10 to 20 MB.
 
 use crate::{source, Error, Http, Transport};

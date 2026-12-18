@@ -1,11 +1,11 @@
-//! The game booklet's Instructions (Roy 19-nov): the game's real manual, a page (SNES: two
-//! upright pages side by side) on every page of the booklet. A page that has not come yet
+//! The game manual's Instructions (Roy 19-nov): the game's real manual, a page (SNES: two
+//! upright pages side by side) on every page of the manual. A page that has not come yet
 //! shows as a ghost of text lines breathing softly; the scan fades in over it.
 
 use crate::draw::{Canvas, Draw, TexId};
 use crate::quick_menu::{BookHead, BookPage, QuickRow};
 
-/// The room a manual page has: inside the booklet's margins, between header and foot.
+/// The room a manual page has: inside the manual's margins, between header and foot.
 pub const FIT_W: u32 = 612;
 pub const FIT_H: u32 = 456;
 const FADE_MS: f32 = 320.0;

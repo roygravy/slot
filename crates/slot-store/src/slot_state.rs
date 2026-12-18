@@ -341,7 +341,7 @@ pub struct SlotState {
     /// The Deck in its spotlight, or plain like any other shelf (Roy 2026-11-13).
     pub deck_spotlight: bool,
     pub show_titles: bool,
-    /// The menus' booklet: light paper (true) or dark, whatever the wallpaper (v1.4 experiment).
+    /// The menus' manual: light paper (true) or dark, whatever the wallpaper (v1.4 experiment).
     pub book_light: bool,
     /// With titles on: each name fades in when its game is picked and out again, like the
     /// console name and the letters do (Roy 2026-11-07).

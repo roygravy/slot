@@ -53,7 +53,7 @@ void main() {
     vec2 q = u_rect.xy + mid + turned;
     // A slanted strip: its right edge stands lower and taller by u_slant.
     q.y += a_pos.x * u_slant.x + a_pos.x * a_pos.y * u_slant.y;
-    // The whole booklet swinging in: turned about one pivot (cos, sin, pivot).
+    // The whole manual swinging in: turned about one pivot (cos, sin, pivot).
     vec2 r = q - u_tilt.zw;
     q = u_tilt.zw + vec2(u_tilt.x * r.x - u_tilt.y * r.y, u_tilt.y * r.x + u_tilt.x * r.y);
     vec2 p = q / u_target;

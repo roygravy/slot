@@ -5,21 +5,10 @@
 
 use crate::draw::{Canvas, Draw, TexId, OUT_H};
 use crate::icon::{icon_glyph_face, Icon};
-use crate::plate::{centred_hints, UndoFace, HINT_H, LEGEND_GAP};
-use crate::theme::OVER_GAME;
+use crate::plate::{UndoFace};
 
 /// Rows on screen at once, and their pitch: the settings pages' own.
 pub const CHEAT_ROWS: usize = crate::quick_menu::BookPage::ROWS;
-const PITCH: f32 = crate::quick_menu::QUICK_PITCH;
-const MORE_GAP: f32 = crate::quick_menu::MORE_GAP;
-const BAR_INSET: f32 = 4.0;
-const LABEL_X: f32 = 33.0;
-const LABEL_DROP: f32 = 4.0;
-const SWITCH_RIGHT: f32 = 32.0;
-const SWITCH_DROP: f32 = 10.0;
-const HELP_Y: f32 = 392.0;
-const LEGEND_Y: f32 = crate::quick_menu::LEGEND_Y;
-const EMPTY_Y: f32 = 170.0;
 
 /// The robber's height in the menu corner (the battery's, Roy ui5) and in play.
 pub const BADGE_MENU_H: u32 = 23;
@@ -49,17 +38,6 @@ pub fn first_shown(sel: usize, count: usize, first: usize) -> usize {
     crate::quick_menu::window_first(sel, count, first, CHEAT_ROWS)
 }
 
-fn tint(out: &mut Vec<Draw>, f: (TexId, u32, u32), x: f32, y: f32, colour: [f32; 4]) {
-    out.push(Draw::Tint {
-        x: x.round(),
-        y: y.round(),
-        w: f.1 as f32,
-        h: f.2 as f32,
-        tex: f.0,
-        colour,
-    });
-}
-
 pub struct CheatPage<'a> {
     pub sel: usize,
     pub first: usize,
@@ -71,7 +49,7 @@ pub struct CheatPage<'a> {
 }
 
 impl CheatPage<'_> {
-    /// The cheats as a page of the booklet's chapter 8.
+    /// The cheats as a page of the manual's chapter 8.
     pub fn draw(&self, out: &mut Vec<Draw>) {
         use crate::quick_menu::{BookHead, BookPage, BookValue, QuickRow};
         let page = BookPage {
@@ -111,82 +89,6 @@ impl CheatPage<'_> {
         page.finish(out, cx, faces.help, &faces.legend);
     }
 
-    #[allow(dead_code)]
-    fn draw_classic(&self, out: &mut Vec<Draw>) {
-        let ink = OVER_GAME;
-        out.push(Draw::Rect {
-            x: 0.0,
-            y: 0.0,
-            w: self.canvas.w,
-            h: OUT_H as f32,
-            colour: ink.wash,
-        });
-        let Some(faces) = self.faces else {
-            return;
-        };
-        let legend = |names: &[(TexId, u32)], out: &mut Vec<Draw>| {
-            for (tex, w, x) in centred_hints(self.canvas, names, LEGEND_GAP) {
-                crate::plate::shaded_hint(out, tex, x, LEGEND_Y, w as f32, HINT_H as f32, ink.text, ink.wash);
-            }
-        };
-        let count = self.on.len().min(faces.names.len());
-        if count == 0 {
-            let f = faces.empty;
-            tint(out, f, self.canvas.centred(f.1 as f32), EMPTY_Y, ink.dim);
-            let h = faces.empty_help;
-            tint(out, h, self.canvas.centred(h.1 as f32), HELP_Y, ink.dim);
-            legend(&faces.legend_empty, out);
-            return;
-        }
-        let first = first_shown(self.sel, count, self.first);
-        let last = (first + CHEAT_ROWS).min(count);
-        // Fewer rows than a full page sit centred, as on the settings pages.
-        let page_top = crate::quick_menu::MENU_CENTRE - PITCH * (last - first) as f32 / 2.0;
-        for (row, i) in (first..last).enumerate() {
-            let top = page_top + PITCH * row as f32;
-            let lit = i == self.sel;
-            if lit {
-                out.push(Draw::Rect {
-                    x: 0.0,
-                    y: top + BAR_INSET,
-                    w: self.canvas.w,
-                    h: PITCH - 2.0 * BAR_INSET,
-                    colour: ink.bar,
-                });
-            }
-            let colour = if lit { ink.on_bar } else { ink.dim };
-            tint(out, faces.names[i], LABEL_X, top + LABEL_DROP, colour);
-            let sw = faces.switches[usize::from(self.on[i])];
-            let x = self.canvas.w - SWITCH_RIGHT - sw.1 as f32;
-            tint(out, sw, x, top + SWITCH_DROP, colour);
-        }
-        // Small arrows where the list carries on.
-        let rows_bottom = page_top + PITCH * (last - first) as f32;
-        if first > 0 {
-            let f = faces.more[0];
-            tint(
-                out,
-                f,
-                self.canvas.centred(f.1 as f32),
-                page_top - MORE_GAP - f.2 as f32,
-                ink.dim,
-            );
-        }
-        if last < count {
-            let f = faces.more[1];
-            tint(
-                out,
-                f,
-                self.canvas.centred(f.1 as f32),
-                rows_bottom + MORE_GAP,
-                ink.dim,
-            );
-        }
-        if let Some(h) = faces.help {
-            tint(out, h, self.canvas.centred(h.1 as f32), HELP_Y, ink.dim);
-        }
-        legend(&faces.legend, out);
-    }
 }
 
 /// How wide a cheat's name may run before it shrinks, leaving room for its switch.

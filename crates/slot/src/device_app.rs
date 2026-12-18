@@ -174,7 +174,7 @@ pub fn run() {
     let (mut rate, mut win_n, mut win_since) = (60.0f64, 0u32, Instant::now());
     let (mut trial, mut banned): (Option<f64>, bool) = (None, false);
     let (mut shown, mut shown_since) = (0u32, Instant::now());
-    // The same for a frame with no game open (shelf, booklets, menus), for the log every
+    // The same for a frame with no game open (shelf, manuals, menus), for the log every
     // 60 s: frames, advance, drawing, swap, and the slowest frame (drawing plus swap).
     let (mut menu_n, mut menu_since, mut menu_spent, mut menu_worst) = (0u32, Instant::now(), [Duration::ZERO; 3], Duration::ZERO);
     loop {

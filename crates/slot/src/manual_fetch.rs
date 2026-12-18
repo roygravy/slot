@@ -1,4 +1,4 @@
-//! The open game's manual pages for the booklet's Instructions (Roy 19-nov): fetched one
+//! The open game's manual pages for the manual's Instructions (Roy 19-nov): fetched one
 //! spread at a time on a worker of its own, kept on the card, the next spread one ahead.
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -34,7 +34,7 @@ pub fn fit(root: &std::path::Path, cart: &Cart) -> (u32, u32) {
         // The PlayStation's pages are square (Roy 28-nov).
         Platform::Psx => (w.min(h), h),
         // A handheld manual that is square (some Game Boy ones) gets the PlayStation's paper.
-        _ if slot_labels::booklet_square(root, cart) => (w.min(h), h),
+        _ if slot_labels::manual_square(root, cart) => (w.min(h), h),
         _ => (w, h),
     }
 }

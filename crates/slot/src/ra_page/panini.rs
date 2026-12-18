@@ -1,10 +1,10 @@
-//! Panini sticker album (design study, RA_PANINI=a|b): two looks for the achievements booklet.
+//! Panini sticker album (design study, RA_PANINI=a|b): two looks for the achievements manual.
 use super::*;
 
 const L: f32 = BM;
 const R: f32 = BR;
 
-/// The sticker album is the achievements booklet's look; RA_PANINI=a shows the framed study.
+/// The sticker album is the achievements manual's look; RA_PANINI=a shows the framed study.
 pub fn style() -> Option<char> {
     Some(std::env::var("RA_PANINI").ok().and_then(|s| s.chars().next()).unwrap_or('b'))
 }
@@ -210,7 +210,7 @@ fn detail_text(c: &mut Canvas, font: &Font, pen: Pen, a: &Achievement, x: f32, r
         y += 14.0;
         book_dashed(c, x, top, r, y, pen.ink);
     }
-    // the facts, booklet rows: name, dotted leader, value
+    // the facts, manual rows: name, dotted leader, value
     let rarity = Rarity::of(a.rarity);
     let count = COUNTS.lock().ok().and_then(|c| c.as_ref()?.get(&a.id).copied());
     let players = match count {

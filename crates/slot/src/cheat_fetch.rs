@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, SystemTime};
 
-use slot_labels::cheats::{matches, Cheats};
+use slot_labels::cheats::{is_stand_in, matches, Cheats};
 use slot_labels::Error;
 use slot_store::{Cart, Platform};
 
@@ -101,19 +101,43 @@ fn kept_index(root: &Path, platform: Platform) -> Option<Vec<String>> {
     Some(text.lines().map(str::to_string).collect())
 }
 
-fn checked(root: &Path, platform: Platform) -> Vec<String> {
+fn now_secs() -> u64 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// The games noted as having no cheats: "name<TAB>seconds". A note older than a week (or one
+/// without a date) no longer counts, so the game is looked for again.
+fn noted(root: &Path, platform: Platform) -> Vec<(String, u64)> {
     std::fs::read_to_string(checked_path(root, platform))
-        .map(|t| t.lines().map(str::to_string).collect())
+        .map(|t| {
+            t.lines()
+                .map(|l| match l.split_once('\t') {
+                    Some((n, s)) => (n.to_string(), s.parse().unwrap_or(0)),
+                    None => (l.to_string(), 0),
+                })
+                .collect()
+        })
         .unwrap_or_default()
 }
 
+fn checked(root: &Path, platform: Platform) -> Vec<String> {
+    let now = now_secs();
+    noted(root, platform)
+        .into_iter()
+        .filter(|(_, t)| *t <= now && now - *t < INDEX_DAYS * 24 * 3600 || *t > now)
+        .map(|(n, _)| n)
+        .collect()
+}
+
 fn note_checked(root: &Path, platform: Platform, stem: &str) {
-    let mut list = checked(root, platform);
-    list.push(stem.to_string());
-    let _ = slot_store::atomic_write(
-        &checked_path(root, platform),
-        (list.join("\n") + "\n").as_bytes(),
-    );
+    let now = now_secs();
+    let mut list: Vec<(String, u64)> = noted(root, platform)
+        .into_iter()
+        .filter(|(n, t)| n != stem && (*t > now || now - *t < INDEX_DAYS * 24 * 3600))
+        .collect();
+    list.push((stem.to_string(), now));
+    let text: String = list.iter().map(|(n, t)| format!("{n}\t{t}\n")).collect();
+    let _ = slot_store::atomic_write(&checked_path(root, platform), text.as_bytes());
 }
 
 /// The platforms a cart's cheats may be filed under: its own first, then the other Game Boy,
@@ -212,7 +236,7 @@ fn run(root: &Path, carts: Vec<Cart>, stop: &Receiver<()>, source: &dyn Source, 
         let dir = root.join("Cheats").join(cart.platform.dir_name());
         let _ = std::fs::create_dir_all(&dir);
         for (shelf, name) in found {
-            let target = dir.join(&name);
+            let target = if is_stand_in(&name, &cart.stem) { dir.join(format!("{}.cht", cart.stem)) } else { dir.join(&name) };
             if target.exists() {
                 continue;
             }

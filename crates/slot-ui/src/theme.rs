@@ -83,8 +83,8 @@ pub fn ink(light_theme: bool) -> Ink {
     }
 }
 
-/// The instruction booklet (v1.4 experiment): paper and ink. Light paper with black ink, or a
-/// dark booklet with light ink; the chosen row a solid block of ink with the paper's colour
+/// The instruction manual (v1.4 experiment): paper and ink. Light paper with black ink, or a
+/// dark manual with light ink; the chosen row a solid block of ink with the paper's colour
 /// on it.
 pub const BOOK_LIGHT: Ink = Ink {
     text: [24.0 / 255.0, 24.0 / 255.0, 24.0 / 255.0, 1.0],
@@ -102,9 +102,9 @@ pub const BOOK_DARK: Ink = Ink {
     wash: [22.0 / 255.0, 23.0 / 255.0, 25.0 / 255.0, 1.0],
 };
 
-/// The booklet that goes with a theme's ink: dark text means light paper.
+/// The manual that goes with a theme's ink: dark text means light paper.
 pub fn book(ink: Ink) -> Ink {
-    // The dark booklet is off for now (Roy 19-nov): always white paper.
+    // The dark manual is off for now (Roy 19-nov): always white paper.
     if !DARK_BOOK {
         return BOOK_LIGHT;
     }
@@ -116,14 +116,14 @@ pub fn book(ink: Ink) -> Ink {
     }
 }
 
-/// Whether the dark booklet can be chosen (General > Menus).
+/// Whether the dark manual can be chosen (General > Menus).
 pub const DARK_BOOK: bool = false;
 
 thread_local! {
     static BOOK_NOW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// The booklet chosen in General (light paper or dark), set by the app each frame, for what
+/// The manual chosen in General (light paper or dark), set by the app each frame, for what
 /// is drawn without a menu's ink: the strip notifications.
 pub fn set_book_light(light: bool) {
     BOOK_NOW.with(|c| c.set(light));

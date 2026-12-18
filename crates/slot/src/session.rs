@@ -562,7 +562,7 @@ impl Session {
     }
 
     fn held(&self) -> bool {
-        self.app.game_menu_open() || self.app.in_game_menu().is_some() || self.app.booklet_leaving() || self.app.shutting_down()
+        self.app.game_menu_open() || self.app.in_game_menu().is_some() || self.app.manual_leaving() || self.app.shutting_down()
     }
 
     fn dozing(&self) -> bool {

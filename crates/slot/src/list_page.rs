@@ -110,7 +110,7 @@ pub struct Words {
     pub wps: bool,
     /// In the empty field instead of "Password".
     pub placeholder: Option<String>,
-    /// A "do this" page laid out like an instruction booklet: WPS waiting, the Manager ready.
+    /// A "do this" page laid out like an instruction manual: WPS waiting, the Manager ready.
     pub guide: Option<GuideWords>,
 }
 
@@ -526,11 +526,11 @@ impl ListPage {
         w
     }
 
-    /// WPS while it waits and the Manager once it runs read as booklet pages: what to do in a
+    /// WPS while it waits and the Manager once it runs read as manual pages: what to do in a
     /// framed box, then a short list (ontwerpregels.md, Uitlegpagina's).
     fn guide(&self, line: &str, note: &str) -> Option<GuideWords> {
         match self.kind {
-            // The same old booklet's front page as the Manager (Roy 17-nov).
+            // The same old manual's front page as the Manager (Roy 17-nov).
             Kind::Wps if line == WPS_LINE => Some(GuideWords {
                 lines: vec![
                     "WPS connects the console to your network without a password.".into(),

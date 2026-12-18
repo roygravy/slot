@@ -96,7 +96,7 @@ pub struct ButtonsFaces {
     pub legend: [(TexId, u32); 2],
     /// ‹ and ›: a tab's earlier and later page, in white.
     pub arrows: [(TexId, u32, u32); 2],
-    /// The booklet's rows (unused by the system menu's Buttons page).
+    /// The manual's rows (unused by the system menu's Buttons page).
     pub rows: Vec<(TexId, u32, u32)>,
 }
 
@@ -295,7 +295,7 @@ impl ButtonsHelp<'_> {
 /// Pages the Buttons screen turns through.
 pub const BUTTON_SHEETS: usize = BUTTON_PAGES.len();
 
-/// The booklet's row faces: none in the system menu.
+/// The manual's row faces: none in the system menu.
 pub fn buttons_row_faces() -> Vec<UndoFace> {
     Vec::new()
 }

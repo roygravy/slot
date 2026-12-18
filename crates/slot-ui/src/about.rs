@@ -148,7 +148,7 @@ fn manual_line_regular(line: &str) -> UndoFace {
 pub const ABOUT_ROWS: usize = 5;
 
 /// The type sheet behind About (Roy 18-nov, a test to judge type on the device): every cut
-/// and size the booklet uses, on two pages. Each line a small grey tag (size and where it is
+/// and size the manual uses, on two pages. Each line a small grey tag (size and where it is
 /// used), then a sample in that cut and size. Tag, sample, tag, sample...
 /// (page, cut: B bold, R regular, I italic, C bold caps; px, tracking, where, sample)
 pub const SHEET_LINES: [(u8, &str, f32, f32, &str, &str); 23] = [

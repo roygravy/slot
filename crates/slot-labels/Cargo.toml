@@ -28,5 +28,5 @@ name = "artwork-pack"
 path = "examples/artwork-pack.rs"
 
 [[example]]
-name = "booklet-cover"
-path = "examples/booklet-cover.rs"
+name = "manual-cover"
+path = "examples/manual-cover.rs"

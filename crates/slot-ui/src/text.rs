@@ -6,12 +6,12 @@ const LABEL_TTF: &[u8] = include_bytes!("../assets/label.ttf");
 /// Permanent Marker by Font Diner, Apache 2.0: a title written on a blank label by hand.
 const MARKER_TTF: &[u8] = include_bytes!("../assets/marker.ttf");
 const SERIAL_TTF: &[u8] = include_bytes!("../assets/serial.ttf");
-/// Open Sans Italic (same family and licence as label.ttf): the booklet's running text in Hint boxes.
+/// Open Sans Italic (same family and licence as label.ttf): the manual's running text in Hint boxes.
 const ITALIC_TTF: &[u8] = include_bytes!("../assets/italic.ttf");
 /// Open Sans Regular (same family and licence): thinner running text (the Manager page).
 const REGULAR_TTF: &[u8] = include_bytes!("../assets/regular.ttf");
 
-/// GNU FreeSans Regular and Bold (GPLv3 with font exception): the booklet's manual type.
+/// GNU FreeSans Regular and Bold (GPLv3 with font exception): the manual's manual type.
 const FREESANS_TTF: &[u8] = include_bytes!("../assets/freesans.ttf");
 const FREESANS_BOLD_TTF: &[u8] = include_bytes!("../assets/freesans_bold.ttf");
 

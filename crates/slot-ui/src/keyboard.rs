@@ -104,7 +104,7 @@ pub fn accents(c: char) -> &'static [char] {
 // ---- where it all goes on the 640 x 480 screen ----
 #[allow(dead_code)]
 const HEADING_Y: f32 = 18.0;
-/// The keyboard pops up over the whole screen, black and see-through, over the booklet
+/// The keyboard pops up over the whole screen, black and see-through, over the manual
 /// (Roy 16-nov): the field on top, the keys under it, the legend at the bottom.
 const FIELD: (f32, f32, f32, f32) = (70.0, 104.0, 500.0, 40.0);
 #[allow(dead_code)]
@@ -581,7 +581,7 @@ pub struct SearchTexts<T> {
     pub placeholder: Option<T>,
     /// The status small, in the header's corner over a list.
     pub count: Option<T>,
-    /// A "do this" page laid out like an instruction booklet (WPS, the Manager).
+    /// A "do this" page laid out like an instruction manual (WPS, the Manager).
     pub guide: Option<Guide<T>>,
 }
 
@@ -611,7 +611,7 @@ pub fn guide_big_face(text: &str) -> UndoFace {
     crate::quick_menu::book_line(text, 22.0, 0.0, GUIDE_BIG_H, GUIDE_BIG_BASE)
 }
 
-/// A line of the Manager page's box in Open Sans Italic, as an old booklet's seal text; the
+/// A line of the Manager page's box in Open Sans Italic, as an old manual's seal text; the
 /// first line starts with a large initial (Roy 17-nov).
 pub fn guide_italic_face(text: &str, initial: bool) -> UndoFace {
     face_in(crate::text::italic_font(), text, 19.0, if initial { 30.0 } else { 19.0 }, GUIDE_BIG_H, GUIDE_BIG_BASE)
@@ -676,7 +676,7 @@ pub fn search_heading_face(text: &str) -> UndoFace {
     plain(text, crate::quick_menu::HELP_PX, 2.0, true)
 }
 
-/// A line of text in the booklet's 16 px, as it is written: the note under a message.
+/// A line of text in the manual's 16 px, as it is written: the note under a message.
 pub fn search_note_face(text: &str) -> UndoFace {
     search_heading_face(text)
 }
@@ -944,7 +944,7 @@ pub struct SearchView<'a> {
     pub legend: Option<&'a [Up]>,
     /// How much of the large Wi-Fi sign shows: it makes way for the password check.
     pub icon_alpha: f32,
-    /// The booklet's chapter this page belongs to: its thumb tab is the open one.
+    /// The manual's chapter this page belongs to: its thumb tab is the open one.
     pub chapter: Option<usize>,
     /// Its section number ("3.1.13"), else the chapter's.
     pub path: Option<String>,
@@ -1029,7 +1029,7 @@ fn centred_in(f: Up, b: (f32, f32, f32, f32), colour: [f32; 4], out: &mut Vec<Dr
     ));
 }
 
-/// A "do this" page as an instruction booklet draws it (ontwerpregels.md, Uitlegpagina's):
+/// A "do this" page as an instruction manual draws it (ontwerpregels.md, Uitlegpagina's):
 /// the seal box (outer rule 3, gap 4, inner rule 1) with large lines and small print on the
 /// left and the seal on the right, then a section label after a square and a dotted list.
 /// The box and the list share the page between header rule and foot rule with three equal
@@ -1037,7 +1037,7 @@ fn centred_in(f: Up, b: (f32, f32, f32, f32), colour: [f32; 4], out: &mut Vec<Dr
 /// The GRAVY Manager: the code on the left; on its right the address and the PIN on a dashed
 /// cheque, the two as tall as the code; under them one line of what it is for.
 fn draw_manager(out: &mut Vec<Draw>, g: &Guide<Up>, v: &SearchView, pin: Option<Up>, (m, r): (f32, f32), book: crate::theme::Ink, a: f32) {
-    // As the front of an old instruction booklet (Roy 17-nov): the seal box (double frame)
+    // As the front of an old instruction manual (Roy 17-nov): the seal box (double frame)
     // with what the Manager does in large words and the QR code where the seal sat, its PIN
     // right under it; then a few lines with the address and the version this console runs;
     // the caution last, one line in a thin frame over the foot.
@@ -1258,7 +1258,7 @@ fn draw_manual_steps(out: &mut Vec<Draw>, g: &Guide<Up>, v: &SearchView, ox: f32
 }
 
 fn draw_guide(out: &mut Vec<Draw>, g: &Guide<Up>, v: &SearchView, (m, r): (f32, f32), book: crate::theme::Ink, a: f32) {
-    // The Manager and WPS both read as an old booklet's front page (Roy 17-nov).
+    // The Manager and WPS both read as an old manual's front page (Roy 17-nov).
     if v.texts.icon.is_none() && g.help.is_none() {
         return draw_manager_a(out, g, v, v.texts.big, m - BookPage::M, book, a);
     }
@@ -1345,8 +1345,8 @@ pub fn draw_label_search(canvas: Canvas, v: &SearchView, out: &mut Vec<Draw>) {
     if v.chapter.is_some() {
         return draw_label_search_classic(canvas, v, out);
     }
-    // The booklet (v1.4 experiment): paper and ink, a header over a rule, a footer rule.
-    // Off the menus (the studio's label search) there is no booklet to lie on: the pages are
+    // The manual (v1.4 experiment): paper and ink, a header over a rule, a footer rule.
+    // Off the menus (the studio's label search) there is no manual to lie on: the pages are
     // the same black see-through pop-up as the keyboard, in white (Roy 16-nov).
     let popup = v.chapter.is_none();
     let book = if popup { crate::theme::BOOK_DARK } else { crate::theme::book(v.ink) };
@@ -1382,7 +1382,7 @@ pub fn draw_label_search(canvas: Canvas, v: &SearchView, out: &mut Vec<Draw>) {
         crate::quick_menu::book_veil(out, canvas, a);
         crate::quick_menu::book_paper(out, canvas, book, 0.0, true, a);
     }
-    // The legend centred on the page column, as on every booklet page.
+    // The legend centred on the page column, as on every manual page.
     let page_mid = ox + (BookPage::M + BookPage::R) / 2.0 - canvas.w / 2.0;
     let legend = |faces: &[Up], gap: f32, out: &mut Vec<Draw>| {
         let pairs: Vec<(TexId, u32)> = faces.iter().map(|f| (f.0, f.1)).collect();
@@ -1395,7 +1395,7 @@ pub fn draw_label_search(canvas: Canvas, v: &SearchView, out: &mut Vec<Draw>) {
         }
     };
     let (m, r) = (ox + BookPage::M, ox + BookPage::R);
-    // Header and footer as on every booklet page: chapter number, title, rule; rule, page number.
+    // Header and footer as on every manual page: chapter number, title, rule; rule, page number.
     let header = |f: Up, out: &mut Vec<Draw>| {
         crate::quick_menu::manual_header(out, canvas, Some((f.0, f.1, f.2)), faded(book.text, a), a);
     };
@@ -1427,7 +1427,7 @@ pub fn draw_label_search(canvas: Canvas, v: &SearchView, out: &mut Vec<Draw>) {
             caret,
             accent,
         } => {
-            // Black and see-through over the whole screen, the booklet faint behind it.
+            // Black and see-through over the whole screen, the manual faint behind it.
             if !popup {
                 out.push(Draw::Rect { x: 0.0, y: 0.0, w: canvas.w, h: OUT_H as f32, colour: [0.0, 0.0, 0.0, VEIL * a] });
             }

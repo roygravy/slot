@@ -612,8 +612,8 @@ pub fn paint_psx_menu(buf: &mut [u8], canvas: (u32, u32), menu: &ConsoleMenu) {
             let bh = (px * 0.72) as i32;
             let r = x + lw + 14 + bh * 4 / 5;
             let off = (px / 11.0).round().max(2.0) as i32;
-            booklet(&mut cv, r + off, base - bh + off, bh, [6, 6, 40]);
-            booklet(&mut cv, r, base - bh, bh, ink);
+            manual(&mut cv, r + off, base - bh + off, bh, [6, 6, 40]);
+            manual(&mut cv, r, base - bh, bh, ink);
         }
     }
     legend(&mut cv, menu.tab);
@@ -637,8 +637,8 @@ fn spinner(cv: &mut Canvas, cx: f32, cy: f32, r: f32, now: u64, ink: Rgb) {
     }
 }
 
-/// The booklet mark: a lined cover with a spine and two text lines, `h` high, ending at `right`.
-fn booklet(cv: &mut Canvas, right: i32, y: i32, h: i32, ink: Rgb) {
+/// The manual mark: a lined cover with a spine and two text lines, `h` high, ending at `right`.
+fn manual(cv: &mut Canvas, right: i32, y: i32, h: i32, ink: Rgb) {
     let w = h * 4 / 5;
     let x = right - w;
     let t = (h / 12).max(2);

@@ -691,7 +691,7 @@ fn legend(c: &mut Canvas, hints: &[(&str, &str)]) {
 }
 
 fn legend_faces(c: &mut Canvas, faces: Vec<slot_ui::UndoFace>) {
-    // From the left margin, as every booklet page's foot (Roy 16-nov).
+    // From the left margin, as every manual page's foot (Roy 16-nov).
     let gap = 22.0;
     let mut x = BM;
     for f in &faces {
@@ -1218,7 +1218,7 @@ pub fn button_face(info: &Info, selected: bool, off: bool) -> CartFace {
     book_button_face(info, selected, off)
 }
 
-/// The booklet's achievements box (v1.4 experiment): what is earned as a big printed
+/// The manual's achievements box (v1.4 experiment): what is earned as a big printed
 /// fraction at the right (Roy 20-nov: no tally), the points small at the left; white, tinted
 /// by the app. As wide as the box's inside.
 fn book_button_face(info: &Info, _selected: bool, _off: bool) -> CartFace {
@@ -1384,7 +1384,7 @@ pub fn toast_face(a: &Achievement) -> CartFace {
     };
     c.rect(0.0, 0.0, W as f32, h as f32, [0, 0, 0]);
     let cy = h as f32 / 2.0;
-    // The achievement as its die-cut sticker, the same as in the booklet (Roy 20-nov).
+    // The achievement as its die-cut sticker, the same as in the manual (Roy 20-nov).
     let (size, edge) = (52.0, 16.0);
     let ring = size / 2.0;
     let bx = edge + ring;
@@ -1647,10 +1647,10 @@ mod preview {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The booklet (v1.4 experiment): the page drawn on clear, in the booklet's ink; the app lays
+// The manual (v1.4 experiment): the page drawn on clear, in the manual's ink; the app lays
 // the paper, the header, the footer and the thumb tabs around it.
 
-/// The booklet's margins and where its legend stands.
+/// The manual's margins and where its legend stands.
 const BM: f32 = 44.0;
 const BR: f32 = 596.0;
 const BPAD: f32 = 12.0;
@@ -1809,7 +1809,7 @@ fn badge_at(rgba: &[u8], side: usize, lx: f32, ly: f32, rc: f32) -> Option<[f32;
 }
 
 /// The die-cut (white paper round the sticker), the rarity's band, a thin white line, then
-/// the badge. In the dark booklet the die-cut is see-through: only a hairline marks it.
+/// the badge. In the dark manual the die-cut is see-through: only a hairline marks it.
 const CUT: f32 = 5.0;
 const BAND: f32 = 3.0;
 const LINE: f32 = 1.5;
@@ -1948,7 +1948,7 @@ fn book_dashed(c: &mut Canvas, x0: f32, y0: f32, x1: f32, y1: f32, ink: [u8; 3])
     }
 }
 
-/// A word set on a baseline (the booklet places its words by their baselines).
+/// A word set on a baseline (the manual places its words by their baselines).
 #[allow(clippy::too_many_arguments)]
 fn on_base(c: &mut Canvas, font: &Font, s: &str, x: f32, base: f32, px: f32, tr: f32, ink: [u8; 3], a: char) -> f32 {
     c.line(font, s, x, base - Canvas::cap(font, px), px, tr, ink, a)
@@ -2099,7 +2099,7 @@ fn book_grid(c: &mut Canvas, font: &Font, pen: Pen, cy: f32, items: &[&Achieveme
     }
 }
 
-/// The legend from the left margin, as every page of the booklet has it (Roy 22-nov).
+/// The legend from the left margin, as every page of the manual has it (Roy 22-nov).
 fn book_legend(c: &mut Canvas, faces: Vec<slot_ui::UndoFace>, ink: [u8; 3]) {
     let gap = slot_ui::BOOK_LEGEND_GAP;
     let mut x = BM;
@@ -2201,7 +2201,7 @@ fn book_detail(c: &mut Canvas, font: &Font, pen: Pen, info: &Info, a: &Achieveme
     book_legend(c, vec![hint("B", "Back"), slot_ui::tint_mask(slot_ui::keys_hint_face(&["L1", "R1"], "Page"))], pen.ink);
 }
 
-/// The booklet's achievements page (v1.4 experiment), on clear.
+/// The manual's achievements page (v1.4 experiment), on clear.
 pub fn render_book(info: &Info, list: &[Achievement], view: &View, secs: u64, paused: bool, light: bool) -> CartFace {
     let mut c = Canvas::new();
     let pen = Pen::of(light);
