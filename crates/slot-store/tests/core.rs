@@ -183,7 +183,7 @@ fn a_line_naming_a_core_the_platform_cannot_run_is_dropped() {
 
 #[test]
 fn all_supported_cores_have_identity_values() {
-    assert_eq!(Core::ALL.len(), 6);
+    assert_eq!(Core::ALL.len(), 7);
     for core in Core::ALL {
         assert_eq!(Core::parse(core.as_str()), Some(core));
     }

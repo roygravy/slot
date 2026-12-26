@@ -168,6 +168,7 @@ fn crop_produces_exact_rgb_png_and_rejects_bad_input() {
         ),
         (Platform::Gb, &[(796, 906), (674, 759)][..]),
         (Platform::Gbc, &[(800, 916)][..]),
+        (Platform::Md, &[(800, 518), (992, 643), (800, 507)][..]),
     ] {
         let (lw, lh) = label_size(platform);
         for (w, h) in sizes {
@@ -185,6 +186,9 @@ fn crop_produces_exact_rgb_png_and_rejects_bad_input() {
     // A cart scan of the other shape is not this platform's cart.
     assert!(artwork::prepare(&image_bytes(1000, 574), Platform::Gb).is_err());
     assert!(artwork::prepare(&image_bytes(796, 906), Platform::Gba).is_err());
+    // A Mega Drive cart of no stock shape, or a plain picture of one, is not cut.
+    assert!(artwork::prepare(&image_bytes(720, 488), Platform::Md).is_err());
+    assert!(artwork::prepare(&image_bytes(780, 506), Platform::Md).is_err());
 }
 
 /// A grey cart with a coloured sticker at (x, y, w, h), red on top and blue below.
@@ -498,7 +502,7 @@ fn versions_are_every_cart_front_cut_to_a_label_and_a_picked_one_replaces_the_la
         calls: vec![],
         image: image_bytes(600, 355),
     };
-    let found = versions(&mut http, &cart).unwrap();
+    let found = versions(&mut http, &cart, 1).unwrap();
     assert_eq!(found.len(), 1);
     assert_eq!(
         (found[0].render, found[0].region.as_str()),

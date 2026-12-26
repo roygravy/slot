@@ -163,11 +163,11 @@ impl Frontend {
                         continue;
                     };
                     // The staples sit in the scan's own holes (Roy 5-dec; not the SNES's).
-                    let holes = if platform != Console::Snes { slot_ui::staple_holes(&face.rgba, face.w, face.h, if platform == Console::Psx { 2 } else { 1 }) } else { None };
+                    let holes = if !matches!(platform, Console::Snes | Console::Md) { slot_ui::staple_holes(&face.rgba, face.w, face.h, if platform == Console::Psx { 2 } else { 1 }) } else { None };
                     self.session.app_mut().man_set_holes(n, holes);
                     // The page that lies at the spine takes the paper's round corners.
                     // SNES (Roy 21-nov): every outer corner the small round, the spine square.
-                    if platform != Console::Snes {
+                    if !matches!(platform, Console::Snes | Console::Md) {
                         round_spine_corners(&mut face, 7, false);
                     } else {
                         let back = self.session.app().man_back_page() == Some(n);

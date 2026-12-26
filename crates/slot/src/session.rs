@@ -13,7 +13,7 @@ fn gambatte_boot_rom_status(root: &std::path::Path, platform: Platform) -> Optio
     let (name, expected_size, expected_crc) = match platform {
         Platform::Gb => ("gb_bios.bin", 0x100usize, 0x59C8_598E),
         Platform::Gbc => ("gbc_bios.bin", 0x900usize, 0x4188_4E46),
-        Platform::Gba | Platform::Nes | Platform::Snes | Platform::Psx => return None,
+        Platform::Gba | Platform::Nes | Platform::Snes | Platform::Psx | Platform::Md => return None,
     };
     let path = root.join("BIOS").join(name);
     let bytes = match std::fs::read(&path) {
@@ -61,11 +61,16 @@ pub struct Session {
     root: PathBuf,
     app: App,
     emu: Option<EmuHandle>,
+    /// The other ROM of a Sonic & Knuckles lock-on, set with `set_lock_on`: the Sonic ROM when
+    /// the seated cart is Sonic & Knuckles, or the Sonic & Knuckles ROM when it is the Sonic one.
+    /// None: the seated cart plays as it is.
+    lock_on: Option<PathBuf>,
     /// A Game Boy link's handshake socket, kept open while gambatte runs its own: the other
     /// handheld sees the link end when it closes.
     gb_link: Option<Box<dyn slot_retro::LinkChannel>>,
     sink: Box<dyn AudioSink>,
     gestures: Gestures,
+    md_last_mask: u16,
     pad: Pad,
     rewinding: bool,
     fast: bool,
@@ -95,8 +100,10 @@ impl Session {
             root,
             emu: None,
             gb_link: None,
+            lock_on: None,
             sink,
             gestures: Gestures::new(),
+            md_last_mask: 0,
             pad: Pad::default(),
             rewinding: false,
             fast: false,
@@ -193,6 +200,17 @@ impl Session {
         })
     }
 
+    /// The running game's own frame rate in mHz, 0 without one.
+    pub fn native_mhz(&self) -> u32 {
+        self.emu.as_ref().map_or(0, EmuHandle::native_mhz)
+    }
+
+    pub fn set_present(&self, present: Duration) {
+        if let Some(emu) = &self.emu {
+            emu.set_present(present);
+        }
+    }
+
     pub fn frame(&self) -> Option<FrameRef> {
         self.emu.as_ref().and_then(|e| e.latest_frame())
     }
@@ -232,6 +250,7 @@ impl Session {
         let latched = self.gestures.ff_latched();
         let ps = self.app.playing_platform() == Platform::Psx;
         self.gestures.set_triggers_to_game(ps);
+        self.gestures.set_r2_to_game(false);
         for ev in events {
             match ev {
                 RawEvent::Down(Btn::Lid | Btn::Power) | RawEvent::Up(Btn::Lid | Btn::Power) => {}
@@ -260,7 +279,28 @@ impl Session {
             self.pad.apply(Action::GbaUp(*btn));
         }
         if let Some(emu) = &self.emu {
-            emu.set_input(self.pad.mask());
+            let mut mask = self.pad.mask();
+            // Mega Drive (Roy 19-dec): the core reads Y, B, A as its A, B, C and L, X, R as X, Y, Z.
+            // Device B, A, X, Y, L1, R1 = game A, B, C, X, Y, Z.
+            if self.app.playing_platform() == Platform::Md {
+                use slot_retro::ButtonMask as M;
+                let m = mask.0;
+                let pick = |from: u16, to: u16| if m & from != 0 { to } else { 0 };
+                let keep = m & !(M::A | M::B | M::X | M::Y | M::L | M::R | M::L2 | M::R2 | M::SELECT);
+                mask.0 = keep
+                    | pick(M::B, M::Y)
+                    | pick(M::A, M::B)
+                    | pick(M::X, M::A)
+                    | pick(M::Y, M::L)
+                    | pick(M::L, M::X)
+                    | pick(M::R, M::R)
+                    | (m & M::SELECT);
+                if mask.0 != self.md_last_mask {
+                    eprintln!("slot: md pad in {:#06x} out {:#06x}", m, mask.0);
+                    self.md_last_mask = mask.0;
+                }
+            }
+            emu.set_input(mask);
         }
     }
 
@@ -595,7 +635,7 @@ impl Session {
             emu.set_turbo(self.app.turbo());
             // Only an SNES game's own pad has X and Y: a Game Boy game in the Super Game Boy
             // keeps them as turbo A and B.
-            emu.set_native_xy(matches!(self.app.core(), slot_store::Core::Snes9x | slot_store::Core::PcsxRearmed));
+            emu.set_native_xy(matches!(self.app.core(), slot_store::Core::Snes9x | slot_store::Core::PcsxRearmed | slot_store::Core::GenesisPlusGx));
             emu.set_rewind_recording(self.app.records_rewind());
         }
     }
@@ -654,6 +694,13 @@ impl Session {
         }
     }
 
+    /// Sonic & Knuckles lock-on: the other ROM of the pair (None: no lock-on, the seated cart
+    /// plays alone). Takes effect at the next start. Name the seated cart's stem with
+    /// `core::lock_on_stem` so its states and saves stay apart from the plain Sonic's.
+    pub fn set_lock_on(&mut self, sonic: Option<PathBuf>) {
+        self.lock_on = sonic;
+    }
+
     fn spawn_core(&mut self, stem: &str, serial: &'static str) {
         let Some((rom, platform)) = self
             .app
@@ -710,6 +757,15 @@ impl Session {
         );
         // The core opens on the emulator's thread, so the cart's insert keeps moving meanwhile.
         let root = self.root.clone();
+        let locked = match (&self.lock_on, platform == slot_store::Platform::Md) {
+            (Some(other), true) => crate::core::md_lock_on(&root, &rom, other),
+            _ => None,
+        };
+        // Locked on, the core runs the Sonic ROM: its cheats and achievements follow it.
+        let (lock_on, rom) = match locked {
+            Some((option, sonic)) => (Some(option), sonic),
+            None => (None, rom),
+        };
         let ghosting =
             crate::core::lcd_ghosting_option(core, platform, self.app.lcd_ghosting_for(platform));
         let gbc_colour = if palette.is_none() || platform == slot_store::Platform::Gbc {
@@ -732,6 +788,9 @@ impl Session {
                 false, palette, player,
             );
             if let Some((key, value)) = ghosting {
+                opened.core.set_option(key, value);
+            }
+            if let Some((key, value)) = lock_on {
                 opened.core.set_option(key, value);
             }
             for (key, value) in gbc_colour {
@@ -786,9 +845,10 @@ impl Session {
             Platform::Nes => Console::Nes,
             Platform::Snes => Console::Snes,
             Platform::Psx => Console::PlayStation,
+            Platform::Md => Console::MegaDrive,
         };
         let (user, token) = crate::ra::read_login(&self.root)?;
-        Some(crate::ra::Setup { console, user, token, root: self.root.clone() })
+        Some(crate::ra::Setup { console, user, token, root: self.root.clone(), dir: platform.dir_name() })
     }
 
     fn reload_for_link(&mut self, stem: &str, serial: &'static str) {

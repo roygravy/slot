@@ -142,6 +142,21 @@ impl Frontend {
             compositor.create_texture(w, h, rgba)
         });
         self.session.app_mut().set_sgb_zoom_faces(zoom);
+        // Sonic & Knuckles as the band: the lid's steps behind the cart, one front over it.
+        let sk_sets = slot_ui::SkModel::ALL
+            .into_iter()
+            .flat_map(|model| {
+                let bytes = slot_ui::sk_band(model, 0, true);
+                let front = compositor.create_texture(slot_ui::SLOT_W, slot_ui::SK_BAND_H, bytes);
+                (0..=slot_ui::SK_LID_FRAMES)
+                    .map(|i| {
+                        let bytes = slot_ui::sk_band(model, i, false);
+                        (compositor.create_texture(slot_ui::SLOT_W, slot_ui::SK_BAND_H, bytes), front)
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        self.session.app_mut().set_sk_sets(sk_sets);
         // The colour of each slot's panel, read off its front: the link screen's port wears it.
         let mut slot_colours: Vec<[f32; 4]> = Vec::new();
         let mut port_crops: Vec<Option<Vec<u8>>> = Vec::new();
@@ -160,7 +175,7 @@ impl Frontend {
                 }
                 // The Super Game Boy's band stands taller than the console's.
                 let h = bytes.len() as u32 / (slot_ui::SLOT_W * 4);
-                debug_assert!(h == slot_ui::SLOT_H || h == slot_ui::SGB_BAND_H);
+                debug_assert!(h == slot_ui::SLOT_H || h == slot_ui::SGB_BAND_H || h == slot_ui::MD_BAND_H);
                 compositor.create_texture(slot_ui::SLOT_W, h, bytes)
             };
             let mut sets = vec![
@@ -230,6 +245,8 @@ impl Frontend {
             sets.extend((0..slot_ui::FAV_GOLD_KINDS).map(|k| {
                 (upload(slot_ui::slot_fav_gold(k, false)), upload(slot_ui::slot_fav_gold(k, true)))
             }));
+            // the Genesis band: dark, light, Favorites gold (just before the PlayStation's, the last)
+            sets.extend((0..4).map(|v| (upload(slot_ui::slot_md(v, false)), upload(slot_ui::slot_md(v, true)))));
             // the PlayStation's band, lid shut (its lid and body atlases come with `ps_atlas`)
             sets.push((upload(slot_ui::slot_ps(false)), upload(slot_ui::slot_ps(true))));
             sets
@@ -248,12 +265,22 @@ impl Frontend {
         .map(|lid| compositor.create_texture(slot_ui::NES_LID_W, slot_ui::SLOT_H, lid));
         let ps_atlas = [false, true]
             .map(|lid| compositor.create_texture(slot_ui::PS_ATLAS_W, slot_ui::PS_ATLAS_H, slot_ui::ps_atlas(lid)));
+        let behind = (
+            compositor.create_texture(
+                slot_ui::POWER_TAB_BEHIND_W,
+                slot_ui::POWER_TAB_BEHIND_H,
+                &slot_ui::power_tab_behind(),
+            ),
+            compositor.create_texture(slot_ui::POWER_STEM_W, slot_ui::POWER_STEM_H, &slot_ui::power_stem_behind()),
+            compositor.create_texture(slot_ui::POCKET_IMG_W, slot_ui::POCKET_IMG_H, &slot_ui::pocket_slider_image()),
+        );
         let power = [false, true].map(|light| {
             let knob = slot_ui::power_knob(light);
             let tab = slot_ui::power_tab(light);
             (
                 compositor.create_texture(slot_ui::POWER_KNOB_W, slot_ui::POWER_KNOB_H, knob),
                 compositor.create_texture(slot_ui::POWER_TAB_W, slot_ui::POWER_TAB_H, tab),
+                behind,
             )
         });
         self.session.app_mut().set_power_faces(power);
@@ -451,7 +478,7 @@ impl Frontend {
             })
             .collect();
         let wear_words = words.split_off(words.len() - WEAR_WORDS.len());
-        let slot_names = words.split_off(words.len() - slot_ui::GB_SLOT_CASES.len() - slot_ui::TV_SLOT_CASES.len() - slot_ui::PS_SLOT_CASES.len());
+        let slot_names = words.split_off(words.len() - slot_ui::GB_SLOT_CASES.len() - slot_ui::TV_SLOT_CASES.len() - slot_ui::PS_SLOT_CASES.len() - slot_ui::MD_SLOT_CASES.len());
         let inks = words.split_off(words.len() - crate::shell_picker::MARKERS.len());
         let found = words.split_off(words.len() - 2);
         let tabs = words.split_off(words.len() - 7);

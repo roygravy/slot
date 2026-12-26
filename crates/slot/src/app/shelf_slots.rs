@@ -163,7 +163,7 @@ impl App {
 
     /// Whether the cart going in or seated is the Super Game Boy itself.
     pub fn sgb_seated(&self) -> bool {
-        self.seated_cart().is_some_and(Cart::is_sgb)
+        self.seated_cart().is_some_and(Cart::is_sgb) || self.sk_entering()
     }
 
     /// Take the Super Game Boy out: back to the SNES shelf, the SGB coming out of its slot.
@@ -393,7 +393,7 @@ impl App {
             Platform::Gba => self.state.shader_gba,
             Platform::Gb => self.state.shader_gb,
             Platform::Gbc => self.state.shader_gbc,
-            Platform::Nes | Platform::Snes | Platform::Psx => Shader::Off,
+            Platform::Nes | Platform::Snes | Platform::Psx | Platform::Md => Shader::Off,
         }
     }
 
@@ -418,8 +418,22 @@ impl App {
     /// the Super Game Boy.
     /// The console the game manual belongs to: the game's own, so a Game Boy game in the Super
     /// Game Boy keeps the Game Boy manual while its menu looks like the SNES's.
+    /// The Mega Drive is on the SNES's screen rows, with its own settings (Roy 19-dec).
+    pub(super) fn md_screen(&self) -> bool {
+        self.playing_platform() == Platform::Md
+    }
+
+    pub(super) fn snes_screen_now(&self) -> slot_store::SnesScreenNow {
+        self.state.snes_screen_now(self.md_screen())
+    }
+
     pub fn manual_platform(&self) -> Platform {
         self.seated_cart().map_or(self.platform, |c| c.platform)
+    }
+
+    /// The SNES's manual, upright pages two to a spread: the Mega Drive's is shaped the same (Roy 19-dec).
+    pub fn manual_flat(&self) -> bool {
+        matches!(self.manual_platform(), Platform::Snes | Platform::Md)
     }
 
     pub fn playing_platform(&self) -> Platform {
@@ -443,7 +457,7 @@ impl App {
             Platform::Gb => self.state.gb_black_border,
             Platform::Gbc => self.state.gbc_black_border,
             Platform::Gba => self.state.gba_black_border,
-            Platform::Nes | Platform::Snes | Platform::Psx => false,
+            Platform::Nes | Platform::Snes | Platform::Psx | Platform::Md => false,
         }
     }
 
@@ -469,6 +483,9 @@ impl App {
     /// The slot art for the platform showing: the GBA slot, the Game Boy's for GB and GBC
     /// carts, the NES band with its lid or the SNES band, in the theme's housing.
     pub(super) fn slot_faces(&self) -> Option<(TexId, TexId)> {
+        if self.sk_band() {
+            return self.sk_faces();
+        }
         let sets = self.slot_sets.as_ref()?;
         sets.get(self.slot_index()).copied()
     }
@@ -477,6 +494,16 @@ impl App {
         // The PlayStation's band, the last set.
         if self.slot_platform() == Platform::Psx {
             return self.slot_sets.as_ref().map_or(0, |s| s.len().saturating_sub(1));
+        }
+        // The Genesis band: its four sets just before the PlayStation's; cart black in Originals.
+        if self.slot_platform() == Platform::Md {
+            let first = self.slot_sets.as_ref().map_or(0, |s| s.len().saturating_sub(5));
+            return first + match (self.fav_gold().is_some(), self.originals()) {
+                (true, _) => 2,
+                // Original = the carts' black (set 3), Light = the Light theme's band
+                (false, true) => if self.tv_slot_case() >= 1 { 1 } else { 3 },
+                (false, false) => usize::from(self.light()),
+            };
         }
         // With the Super Game Boy in, the Game Boy carts go into its top: its own colours,
         // whatever the theme.
@@ -490,29 +517,36 @@ impl App {
         }
         if self.originals() {
             if let (Platform::Gb | Platform::Gbc | Platform::Gba, case @ 1..) = (self.slot_platform(), self.gb_slot_case()) {
-                return 16 + case;
+                // the Dark or Light theme's housing: that theme's own art
+                return match slot_ui::slot_theme_case(case) {
+                    Some(light) => self.theme_slot_index(light),
+                    None => 16 + case,
+                };
             }
             // the NES's and SNES's Dark, or DMG Grey (after the GBC's theme slots)
             let snes = usize::from(self.slot_platform() == Platform::Snes);
             match (self.slot_platform(), self.tv_slot_case()) {
                 (Platform::Nes | Platform::Snes, 1) => return (2 + snes) * 2,
-                (Platform::Nes | Platform::Snes, 2) => {
-                    return 16 + slot_ui::GB_SLOT_CASES.len() + 2 + snes
-                }
+                (Platform::Nes | Platform::Snes, 2) => return (2 + snes) * 2 + 1,
                 _ => {}
             }
             return 12 + orig_kind(self.slot_platform());
         }
+        self.theme_slot_index(self.light())
+    }
+
+    /// The slot set of the Dark or Light theme for the platform showing.
+    fn theme_slot_index(&self, light: bool) -> usize {
         if self.slot_platform() == Platform::Gbc {
-            return 16 + slot_ui::GB_SLOT_CASES.len() + usize::from(self.light());
+            return 16 + slot_ui::GB_SLOT_CASES.len() + usize::from(light);
         }
         let kind = match self.slot_platform() {
             Platform::Gba => 0,
             Platform::Gb | Platform::Gbc => 1,
             Platform::Nes => 2,
-            Platform::Snes | Platform::Psx => 3,
+            Platform::Snes | Platform::Psx | Platform::Md => 3,
         };
-        kind * 2 + usize::from(self.light())
+        kind * 2 + usize::from(light)
     }
 
     /// The Game Boy slot's case in Originals, as an index into slot_ui::GB_SLOT_CASES: the
@@ -524,6 +558,7 @@ impl App {
         match self.slot_platform() {
             Platform::Snes => self.state.slot_case_snes,
             Platform::Psx => self.state.slot_case_psx,
+            Platform::Md => self.state.slot_case_md,
             _ => self.state.slot_case_nes,
         }
     }
@@ -535,7 +570,11 @@ impl App {
             .as_ref()
             .and_then(|p| p.slot_case())
             .unwrap_or(usize::from(self.tv_slot_kept()));
-        let cases = if self.slot_platform() == Platform::Psx { slot_ui::PS_SLOT_CASES.len() } else { slot_ui::TV_SLOT_CASES.len() };
+        let cases = match self.slot_platform() {
+            Platform::Psx => slot_ui::PS_SLOT_CASES.len(),
+            Platform::Md => slot_ui::MD_SLOT_CASES.len(),
+            _ => slot_ui::TV_SLOT_CASES.len(),
+        };
         if case < cases { case } else { 0 }
     }
 
@@ -543,7 +582,7 @@ impl App {
     /// frontend to paint when it is first shown.
     pub fn slot_case_wanted(&self) -> Option<usize> {
         let gb = matches!(self.slot_platform(), Platform::Gb | Platform::Gbc | Platform::Gba);
-        (gb && self.originals()).then(|| self.gb_slot_case()).filter(|c| *c > 0)
+        (gb && self.originals()).then(|| self.gb_slot_case()).filter(|c| *c > 0 && slot_ui::slot_theme_case(*c).is_none())
     }
 
     pub(super) fn gb_slot_case(&self) -> usize {
@@ -606,7 +645,7 @@ impl App {
             Platform::Gbc => 2,
             Platform::Gba => 3,
             Platform::Nes => 4,
-            Platform::Snes | Platform::Psx => 5,
+            Platform::Snes | Platform::Psx | Platform::Md => 5,
         })
     }
 
@@ -625,13 +664,14 @@ impl App {
         if self.fav_gold().is_some() {
             return true;
         }
-        // the PlayStation's band is its grey whatever the theme: dark ink on it
+        // the PlayStation's band follows the theme like the others: black in Dark, light in Light
         if self.slot_platform() == Platform::Psx && !self.originals() {
-            return true;
+            return self.light();
         }
         match self.originals() {
             true => match self.slot_platform() {
                 Platform::Gb | Platform::Gbc | Platform::Gba => slot_ui::GB_SLOT_CASES[self.gb_slot_case()].light,
+                Platform::Md => slot_ui::MD_SLOT_CASES[self.tv_slot_case()].light,
                 Platform::Nes | Platform::Snes => slot_ui::TV_SLOT_CASES[self.tv_slot_case()].light,
                 Platform::Psx => slot_ui::PS_SLOT_CASES[self.tv_slot_case()].light,
             },
@@ -673,7 +713,7 @@ impl App {
             Platform::Gb => self.state.pixel_transparency_gb,
             Platform::Gbc => self.state.pixel_transparency_gbc,
             Platform::Gba => self.state.pixel_transparency_gba,
-            Platform::Nes | Platform::Snes | Platform::Psx => false,
+            Platform::Nes | Platform::Snes | Platform::Psx | Platform::Md => false,
         }
     }
 
@@ -693,6 +733,7 @@ impl App {
             Platform::Nes => self.state.sharp_pixels_nes,
             Platform::Snes => self.state.sharp_pixels_snes,
             Platform::Psx => self.state.sharp_pixels_psx,
+            Platform::Md => self.state.sharp_pixels_md,
         }
     }
 
@@ -705,7 +746,7 @@ impl App {
             Platform::Gb => self.state.lcd_ghosting_gb,
             Platform::Gbc => self.state.lcd_ghosting_gbc,
             Platform::Gba => self.state.lcd_ghosting_gba,
-            Platform::Nes | Platform::Snes | Platform::Psx => false,
+            Platform::Nes | Platform::Snes | Platform::Psx | Platform::Md => false,
         }
     }
 
@@ -728,6 +769,13 @@ impl App {
                 mask: s.tv_mask_snes,
                 afterglow: s.tv_afterglow_snes,
             },
+            Platform::Md if s.tv_filter_md => TvLook {
+                cable: s.tv_cable_md,
+                colors: s.md_colors,
+                scanlines: s.tv_scanlines_md,
+                mask: s.tv_mask_md,
+                afterglow: s.tv_afterglow_md,
+            },
             Platform::Psx if s.tv_filter_psx => TvLook {
                 cable: s.tv_cable_psx,
                 colors: s.psx_colors,
@@ -742,13 +790,20 @@ impl App {
 
     /// Left / Right on one of a TV console's screen rows; false for any other row.
     pub(super) fn change_tv_setting(&mut self, row: QuickRow, right: bool) -> bool {
+        let md = self.md_screen();
         let s = &mut self.state;
         match row {
             QuickRow::NesCable => s.tv_cable_nes = step_cable(s.tv_cable_nes, right),
-            QuickRow::SnesCable => s.tv_cable_snes = step_cable(s.tv_cable_snes, right),
+            QuickRow::SnesCable => {
+                let t = s.snes_screen(md);
+                *t.tv_cable = step_cable(*t.tv_cable, right);
+            }
             QuickRow::PsxCable => s.tv_cable_psx = step_cable(s.tv_cable_psx, right),
             QuickRow::NesColors => s.nes_colors = step_colors(s.nes_colors, right),
-            QuickRow::SnesColors => s.snes_colors = step_colors(s.snes_colors, right),
+            QuickRow::SnesColors => {
+                let t = s.snes_screen(md);
+                *t.colors = step_colors(*t.colors, right);
+            }
             QuickRow::PsxColors => s.psx_colors = step_colors(s.psx_colors, right),
             // CRT Filter is the old Scanlines, Mask and Afterglow in one switch: any of them
             // on shows as on, a press sets all three.
@@ -757,18 +812,25 @@ impl App {
                 (s.tv_scanlines_nes, s.tv_mask_nes, s.tv_afterglow_nes) = (on, on, on);
             }
             QuickRow::SnesScanlines => {
-                let on = !(s.tv_scanlines_snes || s.tv_mask_snes || s.tv_afterglow_snes);
-                (s.tv_scanlines_snes, s.tv_mask_snes, s.tv_afterglow_snes) = (on, on, on);
+                let t = s.snes_screen(md);
+                let on = !(*t.tv_scanlines || *t.tv_mask || *t.tv_afterglow);
+                (*t.tv_scanlines, *t.tv_mask, *t.tv_afterglow) = (on, on, on);
             }
             QuickRow::PsxScanlines => {
                 let on = !(s.tv_scanlines_psx || s.tv_mask_psx || s.tv_afterglow_psx);
                 (s.tv_scanlines_psx, s.tv_mask_psx, s.tv_afterglow_psx) = (on, on, on);
             }
             QuickRow::NesMask => s.tv_mask_nes = !s.tv_mask_nes,
-            QuickRow::SnesMask => s.tv_mask_snes = !s.tv_mask_snes,
+            QuickRow::SnesMask => {
+                let t = s.snes_screen(md);
+                *t.tv_mask = !*t.tv_mask;
+            }
             QuickRow::PsxMask => s.tv_mask_psx = !s.tv_mask_psx,
             QuickRow::NesAfterglow => s.tv_afterglow_nes = !s.tv_afterglow_nes,
-            QuickRow::SnesAfterglow => s.tv_afterglow_snes = !s.tv_afterglow_snes,
+            QuickRow::SnesAfterglow => {
+                let t = s.snes_screen(md);
+                *t.tv_afterglow = !*t.tv_afterglow;
+            }
             QuickRow::PsxAfterglow => s.tv_afterglow_psx = !s.tv_afterglow_psx,
             _ => return false,
         }
@@ -784,7 +846,7 @@ impl App {
             | QuickRow::PsxScanlines
             | QuickRow::PsxMask
             | QuickRow::PsxAfterglow => s.tv_filter_psx = true,
-            _ => s.tv_filter_snes = true,
+            _ => *s.snes_screen(md).tv_filter = true,
         }
         true
     }
@@ -1208,6 +1270,7 @@ impl App {
                 Action::GbaDown(Btn::Y) => self.toggle_favorite(),
                 Action::GbaDown(Btn::X) if self.shelf_at == RECENTS_AT => self.forget_recent(),
                 Action::GbaDown(Btn::B) | Action::Eject if self.sgb => self.eject_sgb(),
+                Action::GbaDown(Btn::B) | Action::Eject if self.sk => self.eject_sk(),
                 // B lays the cart on the Deck or takes it off (Roy); in the Super Game Boy it
                 // still takes the SGB out.
                 Action::GbaDown(Btn::B) if self.state.show_deck => self.toggle_deck(),

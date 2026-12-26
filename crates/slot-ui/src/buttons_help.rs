@@ -60,10 +60,10 @@ pub const BUTTON_PAGES: [(&str, &[(&str, &str)]); 5] = [
             ("SELECT + B", "Screen effects on / off"),
             ("SELECT + L2 / R2", "Palette or screen size"),
             ("L1 / R1", "Full screen (GB / GBC)"),
-            ("Hold L2", "Rewind"),
-            ("Hold R2", "Fast-forward"),
+            ("Hold L2", "Rewind (not PSX)"),
+            ("Hold R2", "Fast-forward (not PSX)"),
             ("Double tap R2", "Hold fast-forward"),
-            ("Hold X / Y", "Turbo A / turbo B"),
+            ("Hold X / Y", "Turbo A / B (GB, GBA, NES)"),
         ],
     ),
 ];

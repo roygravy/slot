@@ -1,14 +1,14 @@
 use slot_input::RawEvent::{Down, Up};
 use slot_input::{
-    Action::*, Btn, Btn::*, Gestures, RawEvent, MENU_HOLD_MS, POWER_HOLD_MS, POWER_TAP_MS, SELECT_CHORD_MS,
+    Action::*, Btn, Btn::*, Gestures, RawEvent, MENU_HOLD_MS, POWER_HOLD_MS, POWER_TAP_MS, SELECT_CHORD_MS, SELECT_KEYS_MS,
     SELECT_TAP_MS, VOLUME_REPEAT_DELAY_MS, VOLUME_REPEAT_MS,
 };
 
 #[test]
-fn a_select_that_becomes_a_chord_never_reaches_the_game() {
+fn a_select_that_becomes_a_chord_is_let_go_again_at_once() {
     let mut g = Gestures::new();
-    assert!(g.feed(Down(Select), 0).is_empty());
-    assert_eq!(g.feed(Down(Btn::Up), 120), vec![BrightnessUp]);
+    assert_eq!(g.feed(Down(Select), 0), vec![GbaDown(Select)]);
+    assert_eq!(g.feed(Down(Btn::Up), 120), vec![GbaUp(Select), BrightnessUp]);
     assert!(g.feed(Up(Btn::Up), 160).is_empty());
     assert!(g.feed(Up(Select), 900).is_empty());
     assert!(g.tick(5_000).is_empty());
@@ -17,8 +17,8 @@ fn a_select_that_becomes_a_chord_never_reaches_the_game() {
 #[test]
 fn a_chord_keeps_both_keys_from_the_game() {
     let mut g = Gestures::new();
-    assert!(g.feed(Down(Select), 0).is_empty());
-    assert!(g.feed(Down(R1), 50).is_empty());
+    assert_eq!(g.feed(Down(Select), 0), vec![GbaDown(Select)]);
+    assert_eq!(g.feed(Down(R1), 50), vec![GbaUp(Select)]);
     assert_eq!(
         g.feed(Up(R1), 60),
         vec![SaveState],
@@ -31,20 +31,20 @@ fn a_chord_keeps_both_keys_from_the_game() {
 }
 
 #[test]
-fn a_select_held_past_the_window_reaches_the_game_then() {
+fn a_select_held_past_the_window_stays_down_for_the_game() {
     let mut g = Gestures::new();
-    assert!(g.feed(Down(Select), 0).is_empty());
+    assert_eq!(g.feed(Down(Select), 0), vec![GbaDown(Select)]);
     assert!(g.tick(SELECT_CHORD_MS - 1).is_empty());
-    assert_eq!(g.tick(SELECT_CHORD_MS), vec![GbaDown(Select)]);
+    assert!(g.tick(SELECT_CHORD_MS).is_empty());
     assert!(g.tick(SELECT_CHORD_MS + 100).is_empty());
     assert_eq!(g.feed(Up(Select), 2_000), vec![GbaUp(Select)]);
 }
 
 #[test]
-fn a_game_button_under_select_hands_select_over_first() {
+fn a_game_button_under_select_finds_select_already_down() {
     let mut g = Gestures::new();
-    assert!(g.feed(Down(Select), 0).is_empty());
-    assert_eq!(g.feed(Down(A), 100), vec![GbaDown(Select), GbaDown(A)]);
+    assert_eq!(g.feed(Down(Select), 0), vec![GbaDown(Select)]);
+    assert_eq!(g.feed(Down(A), 100), vec![GbaDown(A)]);
     assert_eq!(g.feed(Up(A), 200), vec![GbaUp(A)]);
     assert!(
         g.tick(SELECT_CHORD_MS).is_empty(),
@@ -57,7 +57,7 @@ fn a_game_button_under_select_hands_select_over_first() {
 fn a_held_select_keeps_chording_long_past_the_window() {
     let mut g = Gestures::new();
     g.feed(Down(Select), 0);
-    assert_eq!(g.feed(Down(Btn::Up), 100), vec![BrightnessUp]);
+    assert_eq!(g.feed(Down(Btn::Up), 100), vec![GbaUp(Select), BrightnessUp]);
     g.feed(Up(Btn::Up), 150);
     assert_eq!(
         g.feed(Down(Btn::Up), SELECT_CHORD_MS + 500),
@@ -76,17 +76,15 @@ fn select_chords_map_to_all_four_axes() {
     ] {
         let mut g = Gestures::new();
         g.feed(RawEvent::Down(Select), 0);
-        assert_eq!(g.feed(RawEvent::Down(btn), 10), vec![want]);
+        assert_eq!(g.feed(RawEvent::Down(btn), 10), vec![GbaUp(Select), want]);
     }
 }
 
 #[test]
-fn a_select_tap_reaches_the_game_on_its_release() {
+fn a_select_tap_reaches_the_game_at_once() {
     let mut g = Gestures::new();
-    assert!(g.feed(Down(Select), 0).is_empty());
-    assert_eq!(g.feed(Up(Select), 80), vec![GbaDown(Select)]);
-    assert!(g.tick(80 + SELECT_TAP_MS - 1).is_empty());
-    assert_eq!(g.tick(80 + SELECT_TAP_MS), vec![GbaUp(Select)]);
+    assert_eq!(g.feed(Down(Select), 0), vec![GbaDown(Select)]);
+    assert_eq!(g.feed(Up(Select), 80), vec![GbaUp(Select)]);
     assert!(g.tick(5_000).is_empty());
 }
 
@@ -107,7 +105,7 @@ fn a_select_press_inside_the_tap_window_hands_back_the_release_it_interrupted() 
     let ups = log.iter().filter(|a| **a == GbaUp(Select)).count();
     assert_eq!(
         (downs, ups),
-        (1, 1),
+        (2, 2),
         "the core was handed {downs} SELECT press(es) and {ups} release(s): {log:?}"
     );
     assert_eq!(
@@ -262,14 +260,13 @@ fn rewind_beats_latched_fast_forward() {
 #[test]
 fn past_the_window_select_and_the_next_key_are_the_games() {
     let mut g = Gestures::new();
-    assert!(g.feed(Down(Select), 0).is_empty());
+    assert_eq!(g.feed(Down(Select), 0), vec![GbaDown(Select)]);
     assert!(
-        g.tick(400).is_empty(),
-        "SELECT was handed over inside its window"
+        g.tick(SELECT_CHORD_MS).is_empty(),
+        "SELECT was handed over twice"
     );
-    assert_eq!(g.tick(SELECT_CHORD_MS), vec![GbaDown(Select)]);
     assert_eq!(
-        g.feed(Down(Btn::Up), SELECT_CHORD_MS + 1),
+        g.feed(Down(Btn::Up), SELECT_KEYS_MS + 1),
         vec![GbaDown(Btn::Up)]
     );
 }
@@ -279,7 +276,7 @@ fn a_chord_landing_late_is_still_a_chord() {
     let mut g = Gestures::new();
     g.feed(Down(Select), 0);
     g.tick(400);
-    assert!(g.feed(Down(R1), 400).is_empty());
+    assert_eq!(g.feed(Down(R1), 400), vec![GbaUp(Select)]);
     assert_eq!(g.feed(Up(R1), 450), vec![SaveState]);
     assert!(
         g.tick(5_000).is_empty(),
@@ -290,10 +287,10 @@ fn a_chord_landing_late_is_still_a_chord() {
 #[test]
 fn a_select_tap_too_short_to_be_polled_is_held_on_to() {
     let mut g = Gestures::new();
-    assert!(g.feed(Down(Select), 0).is_empty());
-    assert_eq!(g.feed(Up(Select), 20), vec![GbaDown(Select)]);
-    assert!(g.tick(20 + SELECT_TAP_MS - 1).is_empty());
-    assert_eq!(g.tick(20 + SELECT_TAP_MS), vec![GbaUp(Select)]);
+    assert_eq!(g.feed(Down(Select), 0), vec![GbaDown(Select)]);
+    assert!(g.feed(Up(Select), 20).is_empty());
+    assert!(g.tick(SELECT_TAP_MS - 1).is_empty());
+    assert_eq!(g.tick(SELECT_TAP_MS), vec![GbaUp(Select)]);
     assert!(
         g.tick(5_000).is_empty(),
         "the release was handed over twice"
@@ -304,7 +301,7 @@ fn a_select_tap_too_short_to_be_polled_is_held_on_to() {
 fn a_select_the_game_has_seen_ends_on_its_own_release() {
     let mut g = Gestures::new();
     g.feed(Down(Select), 0);
-    assert_eq!(g.tick(SELECT_CHORD_MS), vec![GbaDown(Select)]);
+    assert!(g.tick(SELECT_CHORD_MS).is_empty());
     assert_eq!(
         g.feed(Up(Select), SELECT_CHORD_MS + SELECT_TAP_MS),
         vec![GbaUp(Select)]
@@ -414,7 +411,7 @@ fn x_without_select_is_still_the_games_x() {
 fn select_and_menu_open_the_in_game_menu() {
     let mut g = Gestures::new();
     g.feed(Down(Select), 0);
-    assert_eq!(g.feed(Down(Menu), 50), vec![GameMenu]);
+    assert_eq!(g.feed(Down(Menu), 50), vec![GbaUp(Select), GameMenu]);
     assert!(
         g.feed(Up(Menu), 150).is_empty(),
         "the release landed as a second gesture on top of the menu"
@@ -426,7 +423,7 @@ fn select_and_menu_open_the_in_game_menu() {
 fn a_chorded_menu_never_arms_the_eject_hold() {
     let mut g = Gestures::new();
     g.feed(Down(Select), 0);
-    assert_eq!(g.feed(Down(Menu), 50), vec![GameMenu]);
+    assert_eq!(g.feed(Down(Menu), 50), vec![GbaUp(Select), GameMenu]);
     assert!(
         g.tick(50 + MENU_HOLD_MS + 1).is_empty(),
         "holding the menu open ejected the cart"
@@ -441,7 +438,7 @@ fn a_chord_after_a_recent_menu_tap_is_still_the_menu() {
     g.feed(Down(Select), 150);
     assert_eq!(
         g.feed(Down(Menu), 200),
-        vec![GameMenu],
+        vec![GbaUp(Select), GameMenu],
         "a recent tap turned the chord into the switcher"
     );
 }
@@ -449,8 +446,8 @@ fn a_chord_after_a_recent_menu_tap_is_still_the_menu() {
 #[test]
 fn menu_under_a_select_the_game_already_has_is_not_the_menu() {
     let mut g = Gestures::new();
-    assert!(g.feed(Down(Select), 0).is_empty());
-    assert_eq!(g.tick(SELECT_CHORD_MS), vec![GbaDown(Select)]);
+    assert_eq!(g.feed(Down(Select), 0), vec![GbaDown(Select)]);
+    assert!(g.tick(SELECT_CHORD_MS).is_empty());
     assert!(
         g.feed(Down(Menu), 700).is_empty(),
         "a SELECT the game already owns still chorded"
@@ -464,7 +461,7 @@ fn the_menu_button_still_works_after_a_chord() {
     g.feed(Down(Menu), 0);
     assert_eq!(g.feed(Up(Menu), 100), vec![QuickMenu]);
     g.feed(Down(Select), 150);
-    assert_eq!(g.feed(Down(Menu), 200), vec![GameMenu]);
+    assert_eq!(g.feed(Down(Menu), 200), vec![GbaUp(Select), GameMenu]);
     assert!(g.feed(Up(Menu), 250).is_empty());
     assert!(g.feed(Up(Select), 260).is_empty());
     assert!(
@@ -488,8 +485,8 @@ fn y_on_its_own_is_untouched_by_the_colour_chord() {
 #[test]
 fn select_and_l2_or_r2_steps_the_palette_without_rewinding_or_fast_forwarding() {
     let mut g = Gestures::new();
-    assert!(g.feed(Down(Select), 0).is_empty());
-    assert_eq!(g.feed(Down(R2), 10), vec![PaletteNext]);
+    assert_eq!(g.feed(Down(Select), 0), vec![GbaDown(Select)]);
+    assert_eq!(g.feed(Down(R2), 10), vec![GbaUp(Select), PaletteNext]);
     assert!(g.feed(Up(R2), 40).is_empty());
     assert_eq!(g.feed(Down(L2), 60), vec![PalettePrev]);
     assert!(g.feed(Up(L2), 90).is_empty());
@@ -508,8 +505,8 @@ fn l2_and_r2_on_their_own_still_rewind_and_fast_forward() {
 #[test]
 fn select_and_b_toggles_the_screen_effects_and_costs_the_game_nothing() {
     let mut g = Gestures::new();
-    assert!(g.feed(Down(Select), 0).is_empty());
-    assert_eq!(g.feed(Down(B), 60), vec![ShaderPrev]);
+    assert_eq!(g.feed(Down(Select), 0), vec![GbaDown(Select)]);
+    assert_eq!(g.feed(Down(B), 60), vec![GbaUp(Select), ShaderPrev]);
     assert!(g.feed(Up(B), 90).is_empty());
     assert!(g.feed(Up(Select), 200).is_empty());
 }
@@ -517,8 +514,8 @@ fn select_and_b_toggles_the_screen_effects_and_costs_the_game_nothing() {
 #[test]
 fn select_and_a_is_left_to_the_game() {
     let mut g = Gestures::new();
-    assert!(g.feed(Down(Select), 0).is_empty());
-    assert_eq!(g.feed(Down(A), 10), vec![GbaDown(Select), GbaDown(A)]);
+    assert_eq!(g.feed(Down(Select), 0), vec![GbaDown(Select)]);
+    assert_eq!(g.feed(Down(A), 10), vec![GbaDown(A)]);
     assert_eq!(g.feed(Up(A), 40), vec![GbaUp(A)]);
     assert_eq!(g.feed(Up(Select), 200), vec![GbaUp(Select)]);
 }
@@ -535,8 +532,8 @@ fn a_and_b_on_their_own_are_untouched_by_the_shader_chord() {
 #[test]
 fn x_under_select_reaches_the_game() {
     let mut g = Gestures::new();
-    assert!(g.feed(Down(Select), 0).is_empty());
-    assert_eq!(g.feed(Down(X), 10), vec![GbaDown(Select), GbaDown(X)]);
+    assert_eq!(g.feed(Down(Select), 0), vec![GbaDown(Select)]);
+    assert_eq!(g.feed(Down(X), 10), vec![GbaDown(X)]);
 }
 
 #[test]
@@ -545,8 +542,8 @@ fn select_and_either_volume_key_mutes() {
         for vol in [VolUp, VolDown] {
             let mut g = Gestures::new();
             g.set_menu_dpad_display(dpad);
-            assert!(g.feed(Down(Select), 0).is_empty());
-            assert_eq!(g.feed(Down(vol), 100), vec![MuteToggle], "{vol:?}");
+            assert_eq!(g.feed(Down(Select), 0), vec![GbaDown(Select)]);
+            assert_eq!(g.feed(Down(vol), 100), vec![GbaUp(Select), MuteToggle], "{vol:?}");
             assert!(g.tick(100 + VOLUME_REPEAT_DELAY_MS * 3).is_empty(), "{vol:?} ramped the volume");
             assert!(g.feed(Up(vol), 900).is_empty(), "{vol:?}");
             assert!(g.feed(Up(Select), 950).is_empty(), "the mute chord's SELECT reached the game");
@@ -631,8 +628,8 @@ fn volume_up_then_power_takes_a_screenshot() {
 #[test]
 fn start_and_select_reset_at_once_and_the_game_sees_neither() {
     let mut g = Gestures::new();
-    assert!(g.feed(Down(Select), 0).is_empty());
-    assert_eq!(g.feed(Down(Start), 30), vec![ResetGame]);
+    assert_eq!(g.feed(Down(Select), 0), vec![GbaDown(Select)]);
+    assert_eq!(g.feed(Down(Start), 30), vec![GbaUp(Select), ResetGame]);
     assert!(g.tick(2_000).is_empty(), "reset fired twice");
 }
 
@@ -673,7 +670,7 @@ fn the_playstations_triggers_are_the_games_own() {
 fn a_held_brightness_chord_keeps_stepping_until_let_go() {
     let mut g = Gestures::new();
     g.feed(Down(Select), 0);
-    assert_eq!(g.feed(Down(Btn::Left), 100), vec![BlueLightDown]);
+    assert_eq!(g.feed(Down(Btn::Left), 100), vec![GbaUp(Select), BlueLightDown]);
     assert!(g.tick(100 + VOLUME_REPEAT_DELAY_MS - 1).is_empty());
     assert_eq!(g.tick(100 + VOLUME_REPEAT_DELAY_MS), vec![BlueLightDown]);
     assert_eq!(
@@ -682,4 +679,18 @@ fn a_held_brightness_chord_keeps_stepping_until_let_go() {
     );
     g.feed(Up(Btn::Left), 1_000);
     assert!(g.tick(3_000).is_empty());
+}
+
+#[test]
+fn a_slow_second_key_under_select_is_still_a_combination() {
+    let mut g = Gestures::new();
+    g.feed(Down(Select), 0);
+    assert_eq!(g.feed(Down(R1), 1200), vec![GbaUp(Select)]);
+    assert_eq!(g.feed(Up(R1), 1300), vec![SaveState]);
+    let mut g = Gestures::new();
+    g.feed(Down(Select), 0);
+    assert_eq!(g.feed(Down(B), 1200), vec![GbaUp(Select), ShaderPrev]);
+    let mut g = Gestures::new();
+    g.feed(Down(Select), 0);
+    assert_eq!(g.feed(Down(R1), 1600), vec![GbaDown(R1)]);
 }

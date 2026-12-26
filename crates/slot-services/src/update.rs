@@ -31,6 +31,10 @@ pub struct Update {
     status: Mutex<Status>,
     /// A zip from the page is coming in: a download meanwhile would write the same files.
     uploading: AtomicBool,
+    /// The zip the player sent from the page, kept apart from what GitHub offers: the version
+    /// that waits in System.new, or why the zip was refused. None while System.new, if there
+    /// is one, came from GitHub.
+    zip: Mutex<Option<Result<String, String>>>,
     /// What the newest GitHub release says about itself, shown under the update.
     notes: Mutex<Notes>,
     /// A newer BaseOS than the console runs, and the update file made for this console.
@@ -87,6 +91,7 @@ const RELEASES: &str = "https://github.com/roygravy/slot/releases";
 pub static UPDATE: Update = Update {
     status: Mutex::new(Status::Idle),
     uploading: AtomicBool::new(false),
+    zip: Mutex::new(None),
     notes: Mutex::new(Notes {
         version: String::new(),
         text: String::new(),
@@ -117,7 +122,7 @@ impl Update {
     pub fn json(&self, root: &Path) -> String {
         let installed = installed(root);
         let (state, version, done, total, error) = match self.get() {
-            _ if ready(root).is_some() && !self.busy() => {
+            _ if ready(root).is_some() && !self.busy() && self.zip.lock().unwrap().is_none() => {
                 ("ready", ready(root).unwrap_or_default(), 0, 0, String::new())
             }
             Status::Idle => ("idle", String::new(), 0, 0, String::new()),
@@ -170,8 +175,14 @@ impl Update {
             }
             None => "null".to_string(),
         };
+        // A zip from the page: its version while it waits, or what was wrong with it.
+        let zip = match self.zip.lock().unwrap().clone() {
+            Some(Ok(v)) if ready(root).is_some() => format!("{{\"version\":{}}}", crate::web::quote(&v)),
+            Some(Err(e)) => format!("{{\"error\":{}}}", crate::web::quote(&e)),
+            _ => "null".to_string(),
+        };
         format!(
-            "{{\"installed\":{},\"state\":\"{state}\",\"version\":{},\"done\":{done},\"total\":{total},\"error\":{},\"notes\":{},\"link\":{},\"baseos\":{baseos}}}",
+            "{{\"installed\":{},\"state\":\"{state}\",\"version\":{},\"done\":{done},\"total\":{total},\"error\":{},\"notes\":{},\"link\":{},\"zip\":{zip},\"baseos\":{baseos}}}",
             crate::web::quote(&installed),
             crate::web::quote(&version),
             crate::web::quote(&error),
@@ -216,6 +227,8 @@ impl Update {
         let Status::Available { version, url } = self.get() else {
             return Err("Check for an update first");
         };
+        // The download writes System.new again: a zip that waited there is gone.
+        *self.zip.lock().unwrap() = None;
         let root = root.to_path_buf();
         self.set(Status::Downloading {
             version: version.clone(),
@@ -354,9 +367,14 @@ impl Update {
             Err(_) => Err("The upload stopped halfway"),
         };
         let _ = fs::remove_file(&zip);
-        self.set(match &result {
-            Ok(v) => Status::Ready(v.clone()),
-            Err(e) => Status::Failed((*e).into()),
+        // What GitHub offered stays as it was; the zip has its own place beside it. A download
+        // that was ready is gone: the zip took System.new.
+        if matches!(self.get(), Status::Ready(_)) {
+            self.set(Status::Idle);
+        }
+        *self.zip.lock().unwrap() = Some(match &result {
+            Ok(v) => Ok(v.clone()),
+            Err(e) => Err((*e).to_string()),
         });
         result.map(|_| ())
     }
@@ -865,5 +883,37 @@ mod tests {
         assert!(unpack(&zip, r).is_err());
         assert!(ready(r).is_none());
         assert!(!r.join("System.new").exists());
+    }
+
+    #[test]
+    fn a_zip_from_the_page_leaves_what_github_offered_alone() {
+        let d = tempfile::tempdir().unwrap();
+        let r = d.path();
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        let mut w = zip::ZipWriter::new(&mut bytes);
+        let o = zip::write::SimpleFileOptions::default();
+        w.start_file("System/slot", o).unwrap();
+        w.write_all(b"bin").unwrap();
+        w.start_file("System/version.txt", o).unwrap();
+        w.write_all(b"v1.2").unwrap();
+        w.finish().unwrap();
+        let bytes = bytes.into_inner();
+        let u = Update {
+            status: Mutex::new(Status::Available { version: "v1.9".into(), url: "x".into() }),
+            uploading: AtomicBool::new(false),
+            zip: Mutex::new(None),
+            notes: Mutex::new(Notes::default()),
+            baseos: Mutex::new(None),
+            baseos_job: Mutex::new(BaseJob::Idle),
+            baseos_seen: Mutex::new(None),
+        };
+        u.upload(r, bytes.len() as u64, &mut &bytes[..]).unwrap();
+        let j = u.json(r);
+        assert!(j.contains("\"state\":\"available\"") && j.contains("\"version\":\"v1.9\""), "{j}");
+        assert!(j.contains("\"zip\":{\"version\":\"v1.2\"}"), "{j}");
+        // A zip that is not ours is reported beside it, and the offer still stands.
+        assert!(u.upload(r, 5, &mut &b"hello"[..]).is_err());
+        let j = u.json(r);
+        assert!(j.contains("\"state\":\"available\"") && j.contains("\"zip\":{\"error\":"), "{j}");
     }
 }

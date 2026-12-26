@@ -41,10 +41,16 @@ impl App {
                 };
                 let tv = matches!(self.slot_platform(), Platform::Nes | Platform::Snes);
                 let ps = self.slot_platform() == Platform::Psx;
+                let md = self.slot_platform() == Platform::Md;
                 picker
                     .slot_shown()
                     .into_iter()
-                    .map(|c| match tv || ps {
+                    .map(|c| match tv || ps || md {
+                        // the Genesis's after the PlayStation's (frontend)
+                        true if md => (
+                            Some(slot_ui::MD_SLOT_CASES[c].swatch),
+                            shell_picker::swatch_names().len() + slot_ui::GB_SLOT_CASES.len() + slot_ui::TV_SLOT_CASES.len() + slot_ui::PS_SLOT_CASES.len() + c,
+                        ),
                         // the PlayStation's after the TV cases' (frontend)
                         true if ps => (
                             Some(slot_ui::PS_SLOT_CASES[c].swatch),
@@ -63,7 +69,8 @@ impl App {
                 .swatches()
                 .iter()
                 .filter(|_| !picker.sgb())
-                .map(|s| (s.colour(), s.name_index()))
+                // The disc's Original is drawn as the carts' is: a ring with a slash.
+                .map(|s| (if *s == shell_picker::Swatch::DiscBlack { None } else { s.colour() }, s.name_index()))
                 .collect(),
         };
         let light = self.light_ground();
@@ -110,8 +117,11 @@ impl App {
                     _ => (7, 2, g),
                 }),
                 false => picker.model().map(|m| match (picker.sgb(), cart.platform) {
+                (true, _) if picker.pinball() => (10, shell_picker::PINBALL_MODELS.len(), m),
+                (true, _) if picker.sk() => (12, shell_picker::SK_MODELS.len(), m),
                 (true, _) => (4, shell_picker::SGB_MODELS.len(), m),
                 (false, Platform::Snes) => (0, 2, m),
+                (false, Platform::Md) => (10, 2, m),
                 (false, _) => (2, 2, m),
             }),
             },
@@ -153,7 +163,9 @@ impl App {
                 asking: picker.swapping(),
             }),
             confirming: picker.confirming(),
-            sgb: picker.sgb(),
+            // the Genesis's slot studio is a studio like any other, whatever cart it was opened on
+            sgb: picker.sgb() && picker.slot_mode() != Some(true),
+            alone: picker.sgb(),
             poke: picker.motion(self.now()).0,
             clock: picker.motion(self.now()).1,
             rest_turn: self.shelf().selected_play().1,
@@ -164,7 +176,10 @@ impl App {
         let (_, rise) = studio_moves(picker, self.now());
         if rise > 0.01 {
             let from = out.len();
+            // Behind a clear slot the studio's own ground, not the shelf's wallpaper (Roy 22-dec).
+            self.set_slot_frost(1.0 - slot_ui::lift_of(openness));
             self.draw_idle_slot(out);
+            self.set_slot_frost(1.0);
             let mut dy = (1.0 - rise) * SLOT_RISE_PX;
             if let (_, Some((s, k))) = picker.slot_motion(self.now()) {
                 if s < SLOT_HOP_S {

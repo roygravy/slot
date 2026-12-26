@@ -22,7 +22,9 @@ if HL>0:   # keep the grain and the lit rim readable: add the grey housing's own
     med=np.median(grey_house.reshape(-1,3),0)
     house=house+HL*0.55*(grey_house-med)+HL*np.array([10.,10.,12.])   # PS1 grey, a shade cooler than the NES
 k=W/888.0
+PSS=float(os.environ.get('PS_S','1'))
 lx,rx=round((258-28)*k),round((683-28)*k)    # middle block between the wings (photo)
+_c=(lx+rx)/2; lx,rx=round(_c-(_c-lx)*PSS),round(_c+(rx-_c)*PSS)
 NH=round(float(os.environ.get('PS_NH_MM','4'))*W/270)   # middle block 4 mm lower (Roy)
 WING=float(os.environ.get('PS_WING_MM','2.5'))          # round side edges on the wings, mm (Roy 3-dec: A, 2.5)
 WING_SH=float(os.environ.get('PS_WING_SH','0.3'))       # the left wing's shadow on the lowered middle block
@@ -37,7 +39,7 @@ TOP=90; BOT=0; BUTTONS=False                                 # room above the fr
 S=2
 MM=W/270
 NH=round(4*MM)
-R=274*k; CX=W/2; CY=37*k+R; YH=CY+R    # lid, hinge at its back edge
+R=274*k*PSS; CX=W/2; CY=37*k+R; YH=CY+R    # lid, hinge at its back edge
 DC=2500.0; YV=YH+1000.0               # camera seen from the front, as the shelf is: the lid comes up toward it
 LIGHT=(0.35,0.22)
 P=np.array([187,181,149,137,126,106,87,69,39,49,37,70,97,123,143,154,161,169,170],np.float32)/174.0

@@ -29,6 +29,8 @@ const KEEP_PIN: Duration = Duration::from_secs(5 * 60);
 static LAST_PIN: Mutex<Option<(String, Instant)>> = Mutex::new(None);
 /// Where a half-sent game waits before it gets its name.
 const PART: &str = ".rom-manager.part";
+/// Each upload gets its own part file, so two at once never write into the same one.
+static PART_SEQ: AtomicUsize = AtomicUsize::new(0);
 /// Phones ticked "Remember this phone": one secret key a line, the newest last.
 const KEYS: &str = "Config/.manager-keys";
 const MAX_KEYS: usize = 8;
@@ -366,9 +368,10 @@ fn serve(out: &mut TcpStream, reader: &mut BufReader<TcpStream>, shared: &Shared
         ("GET", ["api", "ra"]) => {
             let json = match crate::ra::user(root) {
                 Some(u) => format!(
-                    "{{\"user\":\"{}\",\"key\":{}}}",
+                    "{{\"user\":\"{}\",\"key\":{},\"games\":[{}]}}",
                     u.replace(['\\', '"'], ""),
-                    crate::ra::has_key(root)
+                    crate::ra::has_key(root),
+                    ra_games(root)
                 ),
                 None => "{}".to_string(),
             };
@@ -428,6 +431,8 @@ fn serve(out: &mut TcpStream, reader: &mut BufReader<TcpStream>, shared: &Shared
             upload(root, system, name, req.length, reader)
         }
         ("DELETE", ["api", "games", system, name]) => delete(root, system, name),
+        ("PUT", ["api", "trylabel"]) => picture(req.length, reader)
+            .and_then(|png| fs::write(std::env::temp_dir().join(TRY_LABEL), png).map_err(|_| "The picture can't be shown")),
         ("PUT", ["api", "label", system, name]) => label(root, system, name, req.length, reader),
         ("DELETE", ["api", "label", system, name]) => drop_label(root, system, name),
         ("GET", ["api", "label", system, name]) => {
@@ -436,11 +441,110 @@ fn serve(out: &mut TcpStream, reader: &mut BufReader<TcpStream>, shared: &Shared
                 None => fail(out, "404 Not Found", "No label"),
             };
         }
+        // The labels the console finds online for a game, or for a game searched by name.
+        ("GET", ["api", "versions", system, name]) => {
+            return match found_versions(root, system, name, None) {
+                Ok(json) => reply(out, "200 OK", "application/json", json.as_bytes()),
+                Err(why) => fail(out, "404 Not Found", why),
+            };
+        }
+        ("GET", ["api", "versions", system, name, game]) => {
+            return match game.parse().map_err(|_| "No such game").and_then(|g| found_versions(root, system, name, Some(g))) {
+                Ok(json) => reply(out, "200 OK", "application/json", json.as_bytes()),
+                Err(why) => fail(out, "404 Not Found", why),
+            };
+        }
+        ("GET", ["api", "version", n]) => {
+            return match n.parse::<usize>().ok().and_then(|n| fs::read(versions_dir().join(format!("{n}.png"))).ok()) {
+                Some(png) => reply(out, "200 OK", "image/png", &png),
+                None => fail(out, "404 Not Found", "No label"),
+            };
+        }
+        ("GET", ["api", "labelsearch", system, words]) => {
+            return match search_games(system, words) {
+                Ok(json) => reply(out, "200 OK", "application/json", json.as_bytes()),
+                Err(why) => fail(out, "404 Not Found", why),
+            };
+        }
         // A game's battery save and save states: listed, downloaded and added from the page.
         ("GET", ["api", "saves", system, name]) => {
             return match saves_json(root, system, name) {
                 Ok(json) => reply(out, "200 OK", "application/json", json.as_bytes()),
                 Err(why) => fail(out, "404 Not Found", why),
+            };
+        }
+        // What the console knows of a game: cart shell and marker, for the page's detail sheet.
+        ("GET", ["api", "info", system, name]) => {
+            return match info_json(root, system, name) {
+                Ok(json) => reply(out, "200 OK", "application/json", json.as_bytes()),
+                Err(why) => fail(out, "404 Not Found", why),
+            };
+        }
+        // A cart's colour, finish and shape, written where the cart studio writes them.
+        ("PUT", ["api", "shell", system, name]) => {
+            let mut body = String::new();
+            if req.length > 64 || (&mut *reader).take(req.length).read_to_string(&mut body).is_err() {
+                return fail(out, "400 Bad Request", "Not a shell");
+            }
+            return match set_shell(root, system, name, body.trim()) {
+                Ok(()) => {
+                    // These routes answer themselves, so the end of the function never tells.
+                    tell_console("PUT", path.as_slice(), true);
+                    reply(out, "200 OK", "text/plain", b"ok")
+                }
+                Err(why) => fail(out, "400 Bad Request", why),
+            };
+        }
+        // The ink a blank cart's title is written in.
+        ("PUT", ["api", "marker", system, name]) => {
+            let mut body = String::new();
+            if req.length > 16 || (&mut *reader).take(req.length).read_to_string(&mut body).is_err() {
+                return fail(out, "400 Bad Request", "Not an ink");
+            }
+            let ink = ink(body.trim());
+            return match (ink, cart_of(root, system, name)) {
+                (Some(ink), Some(cart)) => match slot_store::write_marker(root, &cart.stem, ink) {
+                    Ok(()) => {
+                        tell_console("PUT", path.as_slice(), true);
+                        reply(out, "200 OK", "text/plain", b"ok")
+                    }
+                    Err(_) => fail(out, "400 Bad Request", "The card can't be written"),
+                },
+                _ => fail(out, "400 Bad Request", "Not an ink"),
+            };
+        }
+        // Laying a game on the Deck or among the favourites, or taking it off.
+        ("PUT", ["api", "list", which @ ("deck" | "favorites"), system, name]) => {
+            let mut body = String::new();
+            if req.length > 4 || (&mut *reader).take(req.length).read_to_string(&mut body).is_err() {
+                return fail(out, "400 Bad Request", "Not a choice");
+            }
+            return match game_of(root, system, name) {
+                Ok((p, stem)) => match slot_store::set_on_list(root, *which == "deck", p, &stem, body.trim() == "1") {
+                    Ok(()) => {
+                        // Told to the console here: this route answers itself, so the end of
+                        // the function never says it.
+                        tell_console("PUT", path.as_slice(), true);
+                        reply(out, "200 OK", "text/plain", b"ok")
+                    }
+                    Err(_) => fail(out, "400 Bad Request", "The card can't be written"),
+                },
+                Err(why) => fail(out, "404 Not Found", why),
+            };
+        }
+        // The cart's picture; with a look behind it (the studio's line, the marker, the label), that
+        // look is only shown, not written.
+        ("GET", ["api", "cart", system, name, look @ ..]) => {
+            return match cart_png(root, system, name, look) {
+                Some(png) => reply(out, "200 OK", "image/png", &png),
+                None => fail(out, "404 Not Found", "No cart"),
+            };
+        }
+        // The label's own picture, fetched for the page: 200 when the cart is sharper now.
+        ("PUT", ["api", "sharpen", system, name]) => {
+            return match fetch_large_label(root, system, name) {
+                true => reply(out, "200 OK", "text/plain", b"1"),
+                false => reply(out, "200 OK", "text/plain", b"0"),
             };
         }
         ("GET", ["api", "save", system, name]) => {
@@ -509,7 +613,9 @@ fn tell_console(method: &str, path: &[&str], ok: bool) {
             Some(Place::Wallpapers) => "wallpaper",
             _ => return,
         },
-        ("PUT", ["api", "label", ..], true) => "label",
+        ("PUT" | "DELETE", ["api", "label", ..], true) => "label",
+        ("PUT", ["api", "shell" | "marker", ..], true) => "cart",
+        ("PUT", ["api", "list", ..], true) => "lists",
         ("PUT", ["api", "games" | "label", ..] | ["api", "update", "zip"], false) => "failed",
         ("DELETE", ["api", "games", ..], true) => "deleted",
         ("POST", ["api", "rename", ..], true) => "renamed",
@@ -531,12 +637,13 @@ enum Place {
 }
 
 impl Place {
-    const ALL: [Place; 9] = [
+    const ALL: [Place; 10] = [
         Place::Games(Platform::Gb),
         Place::Games(Platform::Gbc),
         Place::Games(Platform::Gba),
         Place::Games(Platform::Nes),
         Place::Games(Platform::Snes),
+        Place::Games(Platform::Md),
         Place::Games(Platform::Psx),
         Place::Bios,
         Place::Wallpapers,
@@ -577,7 +684,7 @@ impl Place {
             Place::Games(Platform::Psx) => Platform::Psx.accepts(Path::new(name)) || ext(&["bin"]),
             Place::Games(p) => p.accepts(Path::new(name)),
             // slot_ files are made by slot itself from the Super Game Boy program.
-            Place::Bios => ext(&["bin", "sfc", "smc"]) && !name.starts_with("slot_"),
+            Place::Bios => ext(&["bin", "sfc", "smc"]) && !name.starts_with("slot_") && name != "sk.bin",
             Place::Wallpapers | Place::Screenshots => ext(&["png"]),
         }
     }
@@ -588,6 +695,7 @@ impl Place {
             Place::Games(Platform::Gba) => "Only .gba files go here",
             Place::Games(Platform::Nes) => "Only .nes files go here",
             Place::Games(Platform::Snes) => "Only .sfc and .smc files go here",
+            Place::Games(Platform::Md) => "Only .md, .gen, .bin and .smd files go here",
             Place::Games(Platform::Psx) => "Only .cue, .bin, .chd, .pbp, .iso, .img and .m3u files go here",
             Place::Bios => "Only .bin, .sfc and .smc files go here",
             Place::Wallpapers | Place::Screenshots => "Only .png pictures go here",
@@ -662,6 +770,192 @@ fn pictures(dir: &Path, prefix: &str, place: Place, out: &mut Vec<(String, u64, 
     }
 }
 
+/// A disc game is one row: later discs and the .bin tracks named in a cue sheet are not listed,
+/// and the first disc stands for all of them, with their sizes added up.
+fn psx_games(dir: &Path, found: Vec<(String, u64, u64)>) -> Vec<(String, u64, u64)> {
+    let size = |p: &Path| fs::metadata(p).map_or(0, |m| m.len());
+    let tracks: Vec<String> = found
+        .iter()
+        .filter(|(n, _, _)| n.to_ascii_lowercase().ends_with(".cue"))
+        .flat_map(|(n, _, _)| slot_store::cue_files(&dir.join(n)))
+        .map(|f| f.to_lowercase())
+        .collect();
+    found
+        .into_iter()
+        .filter(|(n, _, _)| !tracks.contains(&n.to_lowercase()))
+        .filter_map(|(n, bytes, when)| {
+            let path = dir.join(&n);
+            let discs = slot_store::sibling_discs(&path);
+            if discs.first().is_some_and(|first| *first != path) {
+                return None;
+            }
+            let total = slot_store::game_files(&path).iter().map(|f| size(f)).sum::<u64>().max(bytes);
+            Some((n, total, when))
+        })
+        .collect()
+}
+
+/// CRC-32 of a boot ROM, the same sum the console checks.
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for &byte in bytes {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xEDB8_8320 & 0u32.wrapping_sub(crc & 1));
+        }
+    }
+    !crc
+}
+
+/// MD5 of a file, as lowercase hex: the sum the PlayStation BIOS dumps are known by.
+fn md5_hex(data: &[u8]) -> String {
+    const S: [u32; 64] = [
+        7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4,
+        11, 16, 23, 4, 11, 16, 23, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+    ];
+    let k: Vec<u32> = (0..64).map(|i| ((i as f64 + 1.0).sin().abs() * 4294967296.0) as u32).collect();
+    let (mut a0, mut b0, mut c0, mut d0) = (0x6745_2301u32, 0xefcd_ab89u32, 0x98ba_dcfeu32, 0x1032_5476u32);
+    let mut msg = data.to_vec();
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&((data.len() as u64) * 8).to_le_bytes());
+    for chunk in msg.chunks(64) {
+        let m: Vec<u32> = chunk.chunks(4).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]])).collect();
+        let (mut a, mut b, mut c, mut d) = (a0, b0, c0, d0);
+        for i in 0..64 {
+            let (f, g) = match i / 16 {
+                0 => ((b & c) | (!b & d), i),
+                1 => ((d & b) | (!d & c), (5 * i + 1) % 16),
+                2 => (b ^ c ^ d, (3 * i + 5) % 16),
+                _ => (c ^ (b | !d), (7 * i) % 16),
+            };
+            let f = f.wrapping_add(a).wrapping_add(k[i]).wrapping_add(m[g]);
+            a = d;
+            d = c;
+            c = b;
+            b = b.wrapping_add(f.rotate_left(S[i]));
+        }
+        a0 = a0.wrapping_add(a);
+        b0 = b0.wrapping_add(b);
+        c0 = c0.wrapping_add(c);
+        d0 = d0.wrapping_add(d);
+    }
+    [a0, b0, c0, d0].iter().flat_map(|w| w.to_le_bytes()).map(|b| format!("{b:02x}")).collect()
+}
+
+/// What the console makes of a BIOS file, status "ok", "no" (missing) or "bad", with what is wrong.
+/// The same tests as the console: Game Boy and Game Boy Color boot ROMs on size and checksum, the
+/// Game Boy Advance one on size and first byte, a Super Game Boy program on the title in its
+/// header (any name), a PlayStation BIOS on its 512 KB and version text (any name).
+fn bios_rows(dir: &Path) -> Vec<(&'static str, &'static str, String, &'static str, &'static str, &'static str, String)> {
+    let names: Vec<String> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| !n.starts_with('.') && !n.starts_with("slot_"))
+        .collect();
+    let find = |want: &str| names.iter().find(|n| n.as_str() == want).cloned();
+    let read = |n: &str| fs::read(dir.join(n)).unwrap_or_default();
+    let mut rows = Vec::new();
+    let boot = |want: &str, size: usize, crc: u32| match find(want) {
+        None => ("no", "", String::new()),
+        Some(n) => {
+            let b = read(&n);
+            if b.len() != size {
+                ("bad", "Wrong size", n)
+            } else if crc32(&b) != crc {
+                ("bad", "Checksum mismatch", n)
+            } else {
+                ("ok", "", n)
+            }
+        }
+    };
+    let (s, d, f) = boot("gb_bios.bin", 0x100, 0x59C8_598E);
+    rows.push(("Game Boy", "Optional", "gb_bios.bin".into(), "Boot logo", s, d, f));
+    let (s, d, f) = boot("gbc_bios.bin", 0x900, 0x4188_4E46);
+    rows.push(("Game Boy Color", "Optional", "gbc_bios.bin".into(), "Boot logo", s, d, f));
+    let (s, d, f) = match find("gba_bios.bin") {
+        None => ("no", "", String::new()),
+        Some(n) => {
+            let b = read(&n);
+            if b.len() != 16 * 1024 {
+                ("bad", "Wrong size", n)
+            } else if b[0] != 0x18 {
+                ("bad", "Not a Game Boy Advance BIOS", n)
+            } else {
+                ("ok", "", n)
+            }
+        }
+    };
+    rows.push(("Game Boy Advance", "Recommended", "gba_bios.bin".into(), "Startup", s, d, f));
+    // Super Game Boy: the title in the SNES header names program 1 or 2.
+    let sgb = |b: &[u8]| -> Option<u8> {
+        let b = if b.len() % 0x8000 == 512 { &b[512..] } else { b };
+        match b.get(0x7fc0..0x7fd5)? {
+            b"Super GAMEBOY        " => Some(1),
+            b"Super GAMEBOY2       " => Some(2),
+            _ => None,
+        }
+    };
+    let mut found: [Option<String>; 2] = [None, None];
+    let mut notsgb: Vec<String> = Vec::new();
+    for n in names.iter().filter(|n| {
+        let l = n.to_ascii_lowercase();
+        l.ends_with(".sfc") || l.ends_with(".smc")
+    }) {
+        let b = read(n);
+        match if b.len() <= 0x100000 { sgb(&b) } else { None } {
+            Some(w) => found[usize::from(w - 1)].get_or_insert_with(|| n.clone()),
+            None => {
+                notsgb.push(n.clone());
+                continue;
+            }
+        };
+    }
+    for (i, want) in ["SGB1.sfc", "SGB2.sfc"].into_iter().enumerate() {
+        let named = notsgb.iter().find(|n| n.as_str() == want).cloned();
+        let (s, d, f) = match (&found[i], named) {
+            (Some(n), _) => ("ok", "", n.clone()),
+            (None, Some(n)) => ("bad", "Not a Super Game Boy program", n),
+            _ => ("no", "", String::new()),
+        };
+        rows.push(("Super Nintendo", "Optional", want.into(), if i == 0 { "Super Game Boy borders" } else { "Super Game Boy 2 borders" }, s, d, f));
+    }
+    let (s, f) = match find("sk2chip.bin") {
+        Some(n) if fs::metadata(dir.join(&n)).is_ok_and(|m| m.len() > 0) => ("ok", n),
+        Some(n) => ("bad", n),
+        None => ("no", String::new()),
+    };
+    rows.push(("Mega Drive", "Needed", "sk2chip.bin".into(), "Sonic & Knuckles lock-on", s, if s == "bad" { "Empty file" } else { "" }, f));
+    // PlayStation: the three BIOS files the emulator lists first (scph5500, 5501, 5502, its
+    // preferred files, in that order, so it takes them over any other when they are there),
+    // checked on their known MD5 sums.
+    for (want, sub, sum) in [
+        ("scph5501.bin", "US · Compatibility", "490f666e1afb15b7362b406ed1cea246"),
+        ("scph5502.bin", "Europe · Compatibility", "32736f17079d0b2b7024407c39bd3050"),
+        ("scph5500.bin", "Japan · Compatibility", "8dd7d5296a650fac7319bce665a6a53c"),
+    ] {
+        let (s, d, f) = match find(want) {
+            None => ("no", "", String::new()),
+            Some(n) => {
+                let b = read(&n);
+                if b.len() != 512 * 1024 {
+                    ("bad", "Wrong size", n)
+                } else if md5_hex(&b) != sum {
+                    ("bad", "Checksum mismatch", n)
+                } else {
+                    ("ok", "", n)
+                }
+            }
+        };
+        rows.push(("PlayStation", "Recommended", want.into(), sub, s, d, f));
+    }
+    rows
+}
+
 fn list(root: &Path) -> String {
     let mut json = String::from("{\"systems\":{");
     let wear = slot_store::wear::WearBook::read(root);
@@ -675,7 +969,10 @@ fn list(root: &Path) -> String {
             // Newest first, as the console's own Screenshots page shows them.
             found.sort_by(|a, b| b.2.cmp(&a.2));
         } else {
-            found.sort_by_key(|(n, _, _)| slot_store::sort_key(n));
+            found.sort_by_key(|(n, _, _)| slot_store::sort_key(stem(n)));
+        }
+        if p == Place::Games(Platform::Psx) {
+            found = psx_games(&p.dir(root), found);
         }
         let games = found;
         if i > 0 {
@@ -683,6 +980,7 @@ fn list(root: &Path) -> String {
         }
         json.push_str(&format!("\"{}\":[", p.key()));
         // A game says whether it has a label, downloaded or the user's own.
+        let (decks, favs) = (slot_store::list_members(root, true), slot_store::list_members(root, false));
         let labels = match p {
             Place::Games(platform) => Some(label_names(root, platform)),
             _ => None,
@@ -698,11 +996,17 @@ fn list(root: &Path) -> String {
                     // first showed it, else the file's own date) and how long it has been played.
                     let e = wear.get(&slot_store::wear::key(platform, stem(name)));
                     let added = if e.first_seen > 0 { e.first_seen } else { *when };
+                    let on = |l: &[slot_store::Recent]| u8::from(l.iter().any(|r| r.platform == platform && r.stem == stem(name)));
                     json.push_str(&format!(
-                        "[{},{size},{},{added},{}]",
+                        "[{},{size},{},{added},{},{},{},{},{},{}]",
                         quote(name),
                         u8::from(has),
-                        e.play_secs
+                        e.play_secs,
+                        on(&decks),
+                        on(&favs),
+                        e.played_at,
+                        quote(&slot_ui::clean_label(stem(name))),
+                        if platform == Platform::Psx { slot_store::sibling_discs(&p.dir(root).join(name)).len() } else { 1 }
                     ))
                 }
                 _ => json.push_str(&format!("[{},{size}]", quote(name))),
@@ -723,7 +1027,19 @@ fn list(root: &Path) -> String {
     logs.sort_by(|a, b| b.2.cmp(&a.2));
     let logs: Vec<String> = logs.iter().map(|(n, b, _)| format!("[{},{b}]", quote(n))).collect();
     json.push_str(&format!(",\"LOGS\":[{}]", logs.join(",")));
-    json.push_str(&format!("}},\"free\":{}}}", free(root)));
+    // The BIOS page's checklist: group, marking, file it expects, what it is for, state, what is wrong, file found.
+    let check: Vec<String> = bios_rows(&Place::Bios.dir(root))
+        .iter()
+        .map(|(g, r, n, p, s, d, f)| format!("[{},{},{},{},{},{},{}]", quote(g), quote(r), quote(n), quote(p), quote(s), quote(d), quote(f)))
+        .collect();
+    json.push_str(&format!(",\"BIOSCHECK\":[{}]", check.join(",")));
+    // North America (Honolulu to Halifax) says Genesis, the rest Mega Drive, as on the console.
+    let st = slot_store::read_slot_state(root);
+    let america = match st.time_zone.and_then(slot_store::zone_named) {
+        Some(zone) => zone.standard_min <= -240,
+        None => (-600..=-240).contains(&st.utc_offset_min),
+    };
+    json.push_str(&format!("}},\"free\":{},\"america\":{america}}}", free(root)));
     json
 }
 
@@ -796,7 +1112,7 @@ fn upload(
     if exists_any_case(&dir, &name) {
         return Err("A file with that name is already there");
     }
-    let part = dir.join(PART);
+    let part = dir.join(format!("{PART}{}", PART_SEQ.fetch_add(1, Ordering::SeqCst)));
     let written = (|| -> std::io::Result<()> {
         let mut f = File::create(&part)?;
         let copied = std::io::copy(&mut body.take(length), &mut f)?;
@@ -815,6 +1131,74 @@ fn upload(
 
 const MAX_LABEL: u64 = 8 << 20;
 
+/// Where the versions found for the studio wait until one is picked.
+fn versions_dir() -> PathBuf {
+    std::env::temp_dir().join("gravy-manager-versions")
+}
+
+/// The console's own lookup (its studio's label tab): every version LaunchBox holds, best first,
+/// as the regions; the pictures wait in `versions_dir`.
+fn found_versions(root: &Path, system: &str, name: &str, game: Option<u64>) -> Result<String, &'static str> {
+    let cart = cart_of(root, system, name).ok_or("That game isn't there")?;
+    let mut downloader = slot_labels::Downloader::default();
+    let got = match game {
+        Some(g) => downloader.versions_of_at(&cart, g, TIMES),
+        None => downloader.versions_at(&cart, TIMES),
+    };
+    let found = match got {
+        Ok(v) => v,
+        Err(slot_labels::Error::Unavailable(_) | slot_labels::Error::Image(_)) => Vec::new(),
+        Err(_) => return Err("The console can't reach the internet"),
+    };
+    let dir = versions_dir();
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::create_dir_all(&dir);
+    let mut regions = Vec::new();
+    for (i, v) in found.iter().enumerate() {
+        if slot_store::atomic_write(&dir.join(format!("{i}.png")), &v.png).is_err() {
+            break;
+        }
+        regions.push(match v.region.as_str() {
+            "" => "Version".to_owned(),
+            "North America" | "United States" => "USA".to_owned(),
+            r => r.to_owned(),
+        });
+    }
+    Ok(format!("[{}]", regions.iter().map(|r| quote(r)).collect::<Vec<_>>().join(",")))
+}
+
+/// The games a search finds for a shelf: id and name.
+fn search_games(system: &str, words: &str) -> Result<String, &'static str> {
+    let Some(Place::Games(platform)) = Place::named(system) else {
+        return Err("Only games have labels");
+    };
+    let games = slot_labels::Downloader::default()
+        .search(words.trim(), platform)
+        .map_err(|_| "The console can't reach the internet")?;
+    Ok(format!(
+        "[{}]",
+        games.iter().map(|g| format!("[{},{}]", g.id, quote(&g.name))).collect::<Vec<_>>().join(",")
+    ))
+}
+
+/// The label picked in the page's studio, shown on the cart until it is saved.
+const TRY_LABEL: &str = "gravy-manager-label.png";
+
+/// A PNG the page sends.
+fn picture(length: u64, body: &mut impl Read) -> Result<Vec<u8>, &'static str> {
+    if length == 0 || length > MAX_LABEL {
+        return Err("That picture is too big");
+    }
+    let mut png = Vec::with_capacity(length as usize);
+    if body.take(length).read_to_end(&mut png).is_err() || png.len() as u64 != length {
+        return Err("The upload stopped halfway");
+    }
+    if !png.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err("That isn't a picture");
+    }
+    Ok(png)
+}
+
 /// A game's own label, a PNG the page made of the picture picked on the phone: it takes the
 /// place of any label there was, downloaded or not, under the game's name.
 fn label(
@@ -831,16 +1215,7 @@ fn label(
     if !p.dir(root).join(&name).is_file() {
         return Err("That game isn't there");
     }
-    if length == 0 || length > MAX_LABEL {
-        return Err("That picture is too big");
-    }
-    let mut png = Vec::with_capacity(length as usize);
-    if body.take(length).read_to_end(&mut png).is_err() || png.len() as u64 != length {
-        return Err("The upload stopped halfway");
-    }
-    if !png.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return Err("That isn't a picture");
-    }
+    let png = picture(length, body)?;
     let dir = root.join("Labels").join(platform.dir_name());
     fs::create_dir_all(&dir).map_err(|_| "The card can't be written")?;
     let file = format!("{}.png", stem(&name));
@@ -927,6 +1302,312 @@ fn secs(m: &fs::Metadata) -> u64 {
 }
 
 /// `{"sav":[size,modified]|null,"states":[[core,stamp,size,picture],...]}`, newest state first.
+/// The game as the console's own scan knows it: its shell, label and marker.
+fn cart_of(root: &Path, system: &str, name: &str) -> Option<slot_store::Cart> {
+    let (p, stem) = game_of(root, system, name).ok()?;
+    let mut cart = slot_store::scan(root).ok()?.into_iter().find(|c| c.platform == p && c.stem == stem)?;
+    cart.read_header();
+    Some(cart)
+}
+
+/// What the page's detail sheet shows and its cart rows need, as the studio has it: the cart's
+/// pick, the shell it really shipped in, the plain cart Original stands for per shape, and the
+/// shape it has when none is picked.
+fn info_json(root: &Path, system: &str, name: &str) -> Result<String, &'static str> {
+    use slot_store::{Outline, ShellFinish};
+    use slot_ui::{Finish, Mould, Shell};
+    let mut cart = cart_of(root, system, name).ok_or("That game isn't there")?;
+    let word = |f: ShellFinish| match f {
+        ShellFinish::Solid => "solid",
+        ShellFinish::Clear => "clear",
+        ShellFinish::Glitter => "glitter",
+        ShellFinish::SolidGlitter => "solid-glitter",
+        ShellFinish::Metallic => "metallic",
+        ShellFinish::Own => "own",
+    };
+    let look = |c: [u8; 3], f: ShellFinish| format!("[\"{:02x}{:02x}{:02x}\",\"{}\"]", c[0], c[1], c[2], word(f));
+    let plastic = |s: Shell| {
+        look(
+            s.colour,
+            match s.finish {
+                Finish::Solid => ShellFinish::Solid,
+                Finish::Translucent => ShellFinish::Clear,
+                Finish::Glitter => ShellFinish::Glitter,
+                Finish::SolidGlitter => ShellFinish::SolidGlitter,
+                Finish::Metallic => ShellFinish::Metallic,
+            },
+        )
+    };
+    let edit = editable(&cart);
+    // Read before the outline below is reset: it is the pick that says which model the cart is.
+    let special = special_json(&cart);
+    let pick = cart.shell.map_or("null".to_owned(), |c| look(c.colour, c.finish));
+    let shape = |m: Mould| match m {
+        Mould::Rounded | Mould::SnesPal | Mould::MdJp => "\"rounded\"",
+        _ => "\"notched\"",
+    };
+    let marker = cart.marker.map_or("null".to_owned(), |m| format!("\"{:02x}{:02x}{:02x}\"", m[0], m[1], m[2]));
+    let real = plastic(slot_ui::original_shell(&cart));
+    let model = shape(slot_ui::mould_of(&cart));
+    let models = matches!(cart.platform, Platform::Gbc | Platform::Snes | Platform::Md);
+    if let Some(c) = &mut cart.shell {
+        c.outline = Outline::Auto;
+    }
+    let auto = shape(slot_ui::mould_of(&cart));
+    // As the studio's own list (slot's app/link_core.rs, open_shell_picker).
+    let (notched, rounded) = match cart.platform {
+        Platform::Gb => (slot_ui::DMG_SHELL, slot_ui::DMG_SHELL),
+        Platform::Gbc => (slot_ui::DMG_SHELL, slot_ui::GBC_CLEAR_SHELL),
+        Platform::Gba => (slot_ui::DEFAULT_SHELL, slot_ui::DEFAULT_SHELL),
+        Platform::Nes => (slot_ui::TV_GREY_SHELL, slot_ui::TV_GREY_SHELL),
+        Platform::Md => (slot_ui::MD_SHELL, slot_ui::MD_SHELL),
+        Platform::Snes | Platform::Psx => (slot_ui::TV_GREY_SHELL, slot_ui::SFC_SHELL),
+    };
+    let (model, auto) = if models { (model, auto) } else { ("null", "null") };
+    Ok(format!(
+        "{{\"title\":{},\"deck\":{},\"favorite\":{},\"edit\":{edit},\"pick\":{pick},\"real\":{real},\"plain\":{{\"notched\":{},\"rounded\":{}}},\"model\":{model},\"auto\":{auto},\"marker\":{marker},\"special\":{special},\"discs\":{},{}}}",
+        quote(&slot_ui::clean_label(&cart.stem)),
+        slot_store::on_list(root, true, cart.platform, &cart.stem),
+        slot_store::on_list(root, false, cart.platform, &cart.stem),
+        plastic(notched),
+        plastic(rounded),
+        discs_json(&cart),
+        story_json(root, &cart),
+    ))
+}
+
+/// The discs of a multi-disc game as [name, size] pairs; null for any other game.
+fn discs_json(cart: &slot_store::Cart) -> String {
+    if cart.platform != Platform::Psx {
+        return "null".into();
+    }
+    let discs = slot_store::sibling_discs(&cart.rom);
+    if discs.len() < 2 {
+        return "null".into();
+    }
+    let one: Vec<String> = discs
+        .iter()
+        .map(|d| {
+            let bytes: u64 = slot_store::disc_files(d).iter().map(|f| fs::metadata(f).map_or(0, |m| m.len())).sum();
+            format!("[{},{bytes}]", quote(d.file_name().and_then(|n| n.to_str()).unwrap_or("")))
+        })
+        .collect();
+    format!("[{}]", one.join(","))
+}
+
+/// What has been played of a game, as far as the console kept it: play time and the last day, the
+/// photo it was put away with, what it earned on RetroAchievements, its saves and its manual.
+fn story_json(root: &Path, cart: &slot_store::Cart) -> String {
+    let (p, stem) = (cart.platform, cart.stem.as_str());
+    let e = slot_store::wear::WearBook::read(root).get(&slot_store::wear::key(p, stem));
+    let mut moment: Option<(String, &str)> = None;
+    let mut states = 0;
+    for (core, dir) in state_dirs(root, p, stem) {
+        // The state the last time left behind is named in `exit`; an older card has only the newest.
+        let left = fs::read_to_string(dir.join("exit")).unwrap_or_default();
+        let kept = slot_store::StateRing::new(root, p, core, stem).list().unwrap_or_default();
+        states += kept.len();
+        let left_here = kept.iter().any(|s| s.stamp == left.trim());
+        for s in kept {
+            let is_it = !left_here || s.stamp == left.trim();
+            if is_it && s.thumb.is_file() && moment.as_ref().is_none_or(|(at, _)| *at < s.stamp) {
+                moment = Some((s.stamp, core.as_str()));
+            }
+        }
+    }
+    let moment = moment.map_or("null".to_owned(), |(stamp, core)| format!("[\"{core}\",\"{stamp}\"]"));
+    let manual = fs::read_to_string(root.join("System/Cache/Manual").join(p.dir_name()).join(format!("{stem}.pages")))
+        .ok()
+        .and_then(|n| n.trim().parse::<u32>().ok())
+        .unwrap_or(0);
+    let earned = crate::ra::user(root)
+        .and_then(|_| fs::read_to_string(root.join(slot_store::ACHIEVEMENTS_DIR).join(p.dir_name()).join(format!("{stem}.tsv"))).ok())
+        .and_then(|t| earned_json(&t))
+        .unwrap_or("null".to_owned());
+    format!(
+        "\"played\":{},\"last\":{},\"moment\":{moment},\"save\":{},\"states\":{states},\"manual\":{manual},\"earned\":{earned}",
+        e.play_secs,
+        e.played_at,
+        sav_file(root, p, stem).is_some(),
+    )
+}
+
+/// Where every game with achievements stands, as
+/// `[system, game, unlocked, total, points, points_total, last_time, last_badge]`.
+fn ra_games(root: &Path) -> String {
+    let files = |dir: PathBuf| fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path());
+    let mut out = Vec::new();
+    for dir in files(root.join(slot_store::ACHIEVEMENTS_DIR)) {
+        for file in files(dir.clone()).filter(|f| f.extension().is_some_and(|x| x == "tsv")) {
+            let (Some(system), Some(game)) = (dir.file_name(), file.file_stem()) else { continue };
+            let text = fs::read_to_string(&file).unwrap_or_default();
+            let mut lines = text.lines();
+            let n: Vec<u32> = lines.next().unwrap_or("").split('\t').filter_map(|v| v.parse().ok()).collect();
+            let [got, all, points, points_all] = n[..] else { continue };
+            let mut last = lines.next().unwrap_or("").split('\t');
+            let badge = last.next().filter(|b| b.bytes().all(|c| c.is_ascii_alphanumeric())).unwrap_or("");
+            let at = last.next().and_then(|t| t.parse::<i64>().ok()).unwrap_or(0);
+            out.push(format!(
+                "[{},{},{got},{all},{points},{points_all},{at},{}]",
+                quote(&system.to_string_lossy()),
+                quote(&game.to_string_lossy()),
+                quote(badge)
+            ));
+        }
+    }
+    out.join(",")
+}
+
+/// The file slot leaves in [`slot_store::ACHIEVEMENTS_DIR`], for the page.
+fn earned_json(text: &str) -> Option<String> {
+    let mut lines = text.lines();
+    let n: Vec<u32> = lines.next()?.split('\t').map(str::parse).collect::<Result<_, _>>().ok()?;
+    let [got, all, points, points_all] = n[..] else { return None };
+    let badges: Vec<String> = lines
+        .filter_map(|l| {
+            let mut f = l.splitn(4, '\t');
+            let badge = f.next().filter(|b| b.bytes().all(|c| c.is_ascii_alphanumeric()))?;
+            let (at, points) = (f.next()?.parse::<i64>().ok()?, f.next()?.parse::<u32>().ok()?);
+            Some(format!("[{},{at},{points},{}]", quote(badge), quote(f.next()?)))
+        })
+        .collect();
+    Some(format!("{{\"got\":{got},\"all\":{all},\"points\":{points},\"max\":{points_all},\"badges\":[{}]}}", badges.join(",")))
+}
+
+fn set_shell(root: &Path, system: &str, name: &str, value: &str) -> Result<(), &'static str> {
+    let cart = cart_of(root, system, name).ok_or("That game isn't there")?;
+    // The special carts (Pinball, Sonic & Knuckles, Super Game Boy) and discs have no colours to pick.
+    if !editable(&cart) && special_json(&cart) == "null" {
+        return Err("This cart can't be changed");
+    }
+    let choice = match value {
+        "auto" => None,
+        v => Some(slot_store::ShellChoice::parse(v).ok_or("Not a shell")?),
+    };
+    slot_store::cart_shell::write_choice(root, &cart.stem, choice).map_err(|_| "The card can't be written")
+}
+
+/// A marker's ink as the page sends it; "auto" for the one the cart is written in anyway.
+fn ink(word: &str) -> Option<Option<[u8; 3]>> {
+    if word == "auto" {
+        return Some(None);
+    }
+    let n = u32::from_str_radix(word, 16).ok().filter(|_| word.len() == 6)?;
+    let [_, r, g, b] = n.to_be_bytes();
+    Some(Some([r, g, b]))
+}
+
+/// The Model row of the carts with a look of their own, as the console's studio offers it: the
+/// names and order of the console, each with the shell line that is written down for it ("auto"
+/// for the original), and the one shown now. Null for every other cart.
+fn special_json(cart: &slot_store::Cart) -> String {
+    use slot_ui::{PinballModel as P, SgbModel as G, SkModel as K};
+    let own = |outline: &str, finish: &str| format!("{outline} 808080 {finish}");
+    let (list, now): (Vec<(String, &str)>, String) = if cart.is_sgb() {
+        let now = match slot_ui::sgb_model_of(cart) {
+            G::Ntsc => own("notched", "own"),
+            G::Sgb2 => own("rounded", "clear"),
+            _ => "auto".to_owned(),
+        };
+        (vec![("auto".into(), "Europe"), (own("notched", "own"), "USA"), (own("rounded", "clear"), "SGB 2")], now)
+    } else if slot_ui::is_sk(cart) {
+        let now = match slot_ui::sk_model_of(cart) {
+            K::Ntsc => own("notched", "own"),
+            K::Jp => own("rounded", "own"),
+            _ => "auto".to_owned(),
+        };
+        (vec![("auto".into(), "Europe"), (own("notched", "own"), "USA"), (own("rounded", "own"), "Japan")], now)
+    } else if slot_ui::is_pinball(cart) {
+        // The cart the ROM's own region gives is written down as "auto".
+        let rom = slot_ui::pinball_rom_model(cart);
+        let line = |m: P| if m == rom { "auto".to_owned() } else { own(if m == P::Jp { "rounded" } else { "notched" }, "own") };
+        (vec![(line(P::West), "USA/Europe"), (line(P::Jp), "Japan")], line(slot_ui::pinball_model_of(cart)))
+    } else {
+        return "null".to_owned();
+    };
+    let items: Vec<String> = list.iter().map(|(l, n)| format!("[{},{}]", quote(l), quote(n))).collect();
+    format!("{{\"now\":{},\"list\":[{}]}}", quote(&now), items.join(","))
+}
+
+fn editable(cart: &slot_store::Cart) -> bool {
+    use slot_ui::Mould;
+    !cart.is_sgb() && !matches!(slot_ui::mould_of(cart), Mould::Disc | Mould::Pinball | Mould::MdSk | Mould::SgbNtsc | Mould::SgbPal)
+}
+
+/// The cart's picture, drawn by the same code as the shelf's, with its label on it.
+fn cart_png(root: &Path, system: &str, name: &str, look: &[&str]) -> Option<Vec<u8>> {
+    let mut cart = cart_of(root, system, name)?;
+    if let [shell, marker, label] = look {
+        // "same": as the cart has it now.
+        if *shell != "same" {
+            cart.shell = slot_store::ShellChoice::parse(shell);
+        }
+        if *marker != "same" {
+            cart.marker = ink(marker)?;
+        }
+        match *label {
+            "none" => cart.label = None,
+            "new" => cart.label = Some(std::env::temp_dir().join(TRY_LABEL)),
+            _ => {}
+        }
+    }
+    if let Some(large) = cart.label.as_deref().and_then(|kept| large_label(root, &cart, kept)).filter(|p| p.is_file()) {
+        cart.label = Some(large);
+    }
+    // A clear cart is drawn over its board and the back plastic, as on the shelf: back plastic
+    // first, then the board, then the front shell.
+    let under = match slot_ui::shows_interior(&cart) {
+        true => vec![slot_ui::cart_interior(&cart), slot_ui::cart_backing(slot_ui::mould_of(&cart))],
+        false => Vec::new(),
+    };
+    let face = slot_ui::cart_face_large(&cart, TIMES, &under);
+    let mut out = Vec::new();
+    let mut enc = png::Encoder::new(&mut out, face.w, face.h);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.set_compression(png::Compression::Fast);
+    enc.write_header().ok()?.write_image_data(&face.rgba).ok()?;
+    Some(out)
+}
+
+/// A phone has about three pixels where the console has one.
+const TIMES: u32 = 3;
+
+/// Where the card label `kept` is kept in the size the page draws it, named after what is in it:
+/// another label chosen on the console never meets the old one's picture.
+fn large_label(root: &Path, cart: &slot_store::Cart, kept: &Path) -> Option<PathBuf> {
+    let bytes = fs::read(kept).ok()?;
+    let mark = bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3));
+    Some(root.join("System/Cache/Labels/Large").join(cart.platform.dir_name()).join(format!("{mark:016x}.png")))
+}
+
+/// Fetches the label's own picture for a sharp cart on the page. False when the cart shows as
+/// sharp as it can already.
+fn fetch_large_label(root: &Path, system: &str, name: &str) -> bool {
+    let Some(cart) = cart_of(root, system, name) else { return false };
+    let Some(kept) = cart.label.as_deref() else { return false };
+    let Some(to) = large_label(root, &cart, kept) else { return false };
+    if to.exists() || slot_labels::fresh_none(&to.with_extension("none")) {
+        return false;
+    }
+    let Ok(bytes) = fs::read(kept) else { return false };
+    // One of the user's own is kept as large as it came.
+    let (w, _) = slot_ui::label_size(&cart);
+    if bytes.len() < 24 || u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]) > w * 2 {
+        return false;
+    }
+    let _ = to.parent().map(fs::create_dir_all);
+    match slot_labels::Downloader::default().large(&cart, &bytes, TIMES) {
+        Ok(png) => slot_store::atomic_write(&to, &png).is_ok(),
+        // Offline: another time.
+        Err(slot_labels::Error::Network(_)) => false,
+        Err(_) => {
+            let _ = fs::write(to.with_extension("none"), b"");
+            false
+        }
+    }
+}
+
 fn saves_json(root: &Path, system: &str, name: &str) -> Result<String, &'static str> {
     let (p, stem) = game_of(root, system, name)?;
     let sav = sav_file(root, p, &stem)
@@ -985,8 +1666,13 @@ fn put_save(root: &Path, system: &str, name: &str, length: u64, body: &mut impl 
     for ext in ["sav", "srm"] {
         let old = dir.join(format!("{stem}.{ext}"));
         if old.is_file() {
-            fs::rename(&old, dir.join(format!("{stem}.{ext}.bak")))
-                .map_err(|_| "The card can't be written")?;
+            // An earlier backup is never overwritten: the next free .bak, .bak2, ... is used.
+            let bak = (1..)
+                .map(|n| if n == 1 { format!("{stem}.{ext}.bak") } else { format!("{stem}.{ext}.bak{n}") })
+                .map(|n| dir.join(n))
+                .find(|f| !f.exists())
+                .unwrap_or_default();
+            fs::rename(&old, bak).map_err(|_| "The card can't be written")?;
         }
     }
     slot_store::atomic_write(&dir.join(format!("{stem}.sav")), &sav)
@@ -1132,10 +1818,41 @@ fn exists_any_case(dir: &Path, name: &str) -> bool {
     })
 }
 
-/// The file goes; a game's saves stay on the card, so adding it back brings them back.
+/// The game goes with everything kept under its name: saves, save states, label, play time, cart
+/// colour. Another file of the same name in that folder keeps them. RetroAchievements keeps the
+/// account's own record.
 fn delete(root: &Path, system: &str, name: &str) -> Result<(), &'static str> {
     let (p, name) = checked(system, name)?;
-    fs::remove_file(p.dir(root).join(name)).map_err(|_| "That file isn't there")
+    let dir = p.dir(root);
+    let path = dir.join(&name);
+    if !path.is_file() {
+        return Err("That file isn't there");
+    }
+    // A disc game goes whole: every disc and every track their cue sheets name.
+    let mut names = vec![stem(&name).to_string()];
+    let mut files = vec![path.clone()];
+    if p == Place::Games(Platform::Psx) {
+        files.extend(slot_store::game_files(&path).into_iter().filter(|f| *f != path));
+        names = slot_store::sibling_discs(&path)
+            .iter()
+            .filter_map(|d| d.file_stem().and_then(|s| s.to_str()).map(str::to_owned))
+            .chain(names)
+            .collect();
+    }
+    for f in files {
+        fs::remove_file(f).map_err(|_| "The card can't be written")?;
+    }
+    if let Place::Games(plat) = p {
+        for gone in names {
+            let shared = fs::read_dir(&dir).into_iter().flatten().flatten().any(|e| {
+                e.path().file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case(&gone))
+            });
+            if !shared {
+                slot_store::forget_game(root, plat, &gone);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn stem(name: &str) -> &str {
@@ -1143,6 +1860,93 @@ fn stem(name: &str) -> &str {
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or(name)
+}
+
+/// Renames a disc game as one: every disc takes the new name with its own disc number, the
+/// tracks that start with a disc's old name follow, the cue sheets are rewritten to the new track
+/// names, and saves, states, memory card and label move with disc 1.
+fn rename_psx(root: &Path, dir: &Path, from: &str, to: &str) -> Result<(), &'static str> {
+    let first = dir.join(from);
+    let discs = slot_store::sibling_discs(&first);
+    let (old_stem, new_stem) = (stem(from), stem(to));
+    // The new name of each disc: the new name's text around its own disc number.
+    let multi = discs.len() > 1;
+    let around = slot_store::disc_marker(new_stem);
+    if multi && around.is_none() {
+        return Err("Keep the disc number, such as (Disc 1), in the name");
+    }
+    let mut plan: Vec<(String, String)> = Vec::new();
+    let mut cues: Vec<PathBuf> = Vec::new();
+    for d in &discs {
+        let name = d.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
+        let ds = stem(&name).to_string();
+        let ext = &name[ds.len()..];
+        let new_ds = match (multi, around) {
+            (true, Some((end, _))) => {
+                let (old_end, _) = slot_store::disc_marker(&ds).ok_or("That file isn't there")?;
+                let digits = ds[old_end..].chars().take_while(char::is_ascii_digit).count();
+                let new_digits = new_stem[end..].chars().take_while(char::is_ascii_digit).count();
+                // A tail the typed name left as it was stays each disc's own: (Rev 1) on one disc only.
+                let first_end = slot_store::disc_marker(old_stem).map_or(0, |(e, _)| e);
+                let first_tail = &old_stem[first_end + old_stem[first_end..].chars().take_while(char::is_ascii_digit).count()..];
+                let new_tail = &new_stem[end + new_digits..];
+                let tail = if first_tail == new_tail { &ds[old_end + digits..] } else { new_tail };
+                format!("{}{}{}", &new_stem[..end], &ds[old_end..old_end + digits], tail)
+            }
+            _ => new_stem.to_string(),
+        };
+        for f in slot_store::disc_files(d) {
+            let fname = f.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
+            let new_name = if f == *d {
+                format!("{new_ds}{ext}")
+            } else if fname.len() >= ds.len() && fname.is_char_boundary(ds.len()) && fname[..ds.len()].eq_ignore_ascii_case(&ds) {
+                format!("{new_ds}{}", &fname[ds.len()..])
+            } else {
+                continue;
+            };
+            if !plan.iter().any(|(o, _)| *o == fname) {
+                plan.push((fname, new_name));
+            }
+        }
+        if name.to_ascii_lowercase().ends_with(".cue") {
+            cues.push(d.clone());
+        }
+    }
+    // Nothing may land on a file that is already there (a change of case may).
+    let moving: Vec<&String> = plan.iter().map(|(o, _)| o).collect();
+    for (o, n) in &plan {
+        if !o.eq_ignore_ascii_case(n) && !moving.iter().any(|m| m.eq_ignore_ascii_case(n)) && exists_any_case(dir, n) {
+            return Err("A file with that name is already there");
+        }
+    }
+    let texts: Vec<(PathBuf, String)> = cues
+        .iter()
+        .filter_map(|c| fs::read(c).ok().map(|b| (c.clone(), String::from_utf8_lossy(&b).into_owned())))
+        .collect();
+    if plan.iter().all(|(o, n)| o == n) {
+        return Ok(());
+    }
+    slot_store::move_game(root, Platform::Psx, old_stem, new_stem)?;
+    let mut done: Vec<&(String, String)> = Vec::new();
+    for pair in &plan {
+        if fs::rename(dir.join(&pair.0), dir.join(&pair.1)).is_err() {
+            for (o, n) in done.iter().rev().map(|p| (&p.0, &p.1)) {
+                let _ = fs::rename(dir.join(n), dir.join(o));
+            }
+            let _ = slot_store::move_game(root, Platform::Psx, new_stem, old_stem);
+            return Err("The card can't be written");
+        }
+        done.push(pair);
+    }
+    for (cue, text) in texts {
+        let now = plan.iter().find(|(o, _)| cue.file_name().and_then(|n| n.to_str()) == Some(o.as_str())).map_or(cue.clone(), |(_, n)| dir.join(n));
+        let mut out = text;
+        for (o, n) in &plan {
+            out = out.replace(&format!("\"{o}\""), &format!("\"{n}\""));
+        }
+        let _ = fs::write(now, out);
+    }
+    Ok(())
 }
 
 /// Renames the game and everything kept under its name: battery saves, save states and label.
@@ -1163,6 +1967,9 @@ fn rename(root: &Path, system: &str, name: &str, to: &str) -> Result<(), &'stati
     if !from.eq_ignore_ascii_case(&to) && exists_any_case(&dir, &to) {
         return Err("A file with that name is already there");
     }
+    if p == Place::Games(Platform::Psx) {
+        return rename_psx(root, &dir, &from, &to);
+    }
     let (old, new) = (stem(&from), stem(&to));
     if let (Place::Games(p), true) = (p, old != new) {
         slot_store::move_game(root, p, old, new)?;
@@ -1174,6 +1981,32 @@ fn rename(root: &Path, system: &str, name: &str, to: &str) -> Result<(), &'stati
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_bios_checklist_tells_found_missing_and_wrong_apart() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        let mut gba = vec![0u8; 16 * 1024];
+        gba[0] = 0x18;
+        fs::write(p.join("gba_bios.bin"), gba).unwrap();
+        fs::write(p.join("gb_bios.bin"), vec![0u8; 0x100]).unwrap();
+        fs::write(p.join("scph5501.bin"), vec![1u8; 512 * 1024]).unwrap();
+        fs::write(p.join("scph1001.bin"), vec![2u8; 512 * 1024]).unwrap();
+        let mut sgb = vec![0u8; 0x80000];
+        sgb[0x7fc0..0x7fd5].copy_from_slice(b"Super GAMEBOY2       ");
+        fs::write(p.join("any name.sfc"), sgb).unwrap();
+        let rows = bios_rows(p);
+        let at = |n: &str| rows.iter().find(|r| r.2 == n).unwrap();
+        assert_eq!((at("gba_bios.bin").4, at("gb_bios.bin").4, at("gb_bios.bin").5), ("ok", "bad", "Checksum mismatch"));
+        assert_eq!(at("gbc_bios.bin").4, "no");
+        assert_eq!((at("scph5501.bin").4, at("scph5501.bin").5), ("bad", "Checksum mismatch"));
+        assert_eq!((at("scph5500.bin").4, at("scph5502.bin").4), ("no", "no"));
+        assert_eq!(md5_hex(b"abc"), "900150983cd24fb0d6963f7d28e17f72");
+        assert_eq!(md5_hex(&vec![1u8; 512 * 1024]), "07702cbeceb03b16eb7dd5f8395f81a7");
+        assert_eq!(md5_hex(&vec![b'a'; 1_000_000]), "7707d6ae4e027c70eea2a935c2296f21");
+        assert_eq!((at("SGB1.sfc").4, at("SGB2.sfc").4, at("SGB2.sfc").6.as_str()), ("no", "ok", "any name.sfc"));
+        assert_eq!(at("sk2chip.bin").4, "no");
+    }
+
     use super::*;
 
     #[test]
@@ -1195,6 +2028,30 @@ mod tests {
         assert!(checked("SCREENSHOTS", "Saves/x.png").is_err());
         assert!(checked("WALLPAPERS", "GB/x.png").is_err());
         assert_eq!(decode("Pok%C3%A9mon%20Red.gb").unwrap(), "Pokémon Red.gb");
+    }
+
+    #[test]
+    fn delete_takes_only_that_games_files() {
+        let d = tempfile::tempdir().unwrap();
+        let r = d.path();
+        for f in [
+            "Games/GB/Tetris.gb", "Games/GB/Tetris 2.gb", "Games/GBC/Tetris.gbc",
+            "Saves/GB/Tetris.sav", "Saves/GB/Tetris.sav.bak", "Saves/GB/Tetris 2.sav", "Saves/GBC/Tetris.sav",
+            "States/GB/gambatte/Tetris/resume.state", "States/GB/gambatte/Tetris 2/resume.state", "States/GBC/gambatte/Tetris/resume.state",
+            "Labels/GB/Tetris.png", "Labels/GB/Tetris 2.png", "Labels/GBC/Tetris.png",
+        ] {
+            let path = r.join(f);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, b"x").unwrap();
+        }
+        delete(r, "GB", "Tetris.gb").unwrap();
+        for gone in ["Games/GB/Tetris.gb", "Saves/GB/Tetris.sav", "Saves/GB/Tetris.sav.bak", "States/GB/gambatte/Tetris", "Labels/GB/Tetris.png"] {
+            assert!(!r.join(gone).exists(), "{gone}");
+        }
+        assert_eq!(fs::read_to_string(r.join(slot_store::rename::RENAMED)).unwrap(), "GB\tTetris\t\n");
+        for kept in ["Games/GB/Tetris 2.gb", "Games/GBC/Tetris.gbc", "Saves/GB/Tetris 2.sav", "Saves/GBC/Tetris.sav", "States/GB/gambatte/Tetris 2/resume.state", "States/GBC/gambatte/Tetris/resume.state", "Labels/GB/Tetris 2.png", "Labels/GBC/Tetris.png"] {
+            assert!(r.join(kept).exists(), "{kept}");
+        }
     }
 
     #[test]
@@ -1239,7 +2096,7 @@ mod tests {
         // Sorting on the page: the day the shelf first showed it, and its play time.
         fs::create_dir_all(r.join("Config")).unwrap();
         fs::write(r.join("Config/wear.tsv"), "GB/Tetris\t600\t0\t1234\t0\n").unwrap();
-        assert!(list(r).contains("[\"Tetris.gb\",1,0,1234,600]"));
+        assert!(list(r).contains("[\"Tetris.gb\",1,0,1234,600,0,0,0,\"Tetris\",1]"));
     }
 
     #[test]
@@ -1268,6 +2125,44 @@ mod tests {
     }
 
     #[test]
+    fn a_second_save_from_the_phone_keeps_the_first_original() {
+        let d = tempfile::tempdir().unwrap();
+        let r = d.path();
+        for (dir, file) in [("Games/GB", "Tetris.gb"), ("Saves/GB", "Tetris.sav")] {
+            fs::create_dir_all(r.join(dir)).unwrap();
+            fs::write(r.join(dir).join(file), b"ORIGINAL").unwrap();
+        }
+        put_save(r, "GB", "Tetris.gb", 4, &mut &b"phn1"[..]).unwrap();
+        put_save(r, "GB", "Tetris.gb", 4, &mut &b"phn2"[..]).unwrap();
+        assert_eq!(fs::read(r.join("Saves/GB/Tetris.sav")).unwrap(), b"phn2");
+        assert_eq!(fs::read(r.join("Saves/GB/Tetris.sav.bak")).unwrap(), b"ORIGINAL");
+        assert_eq!(fs::read(r.join("Saves/GB/Tetris.sav.bak2")).unwrap(), b"phn1");
+    }
+
+    #[test]
+    fn two_uploads_at_once_each_land_whole() {
+        struct Slow(Vec<u8>, usize);
+        impl Read for Slow {
+            fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+                std::thread::sleep(Duration::from_millis(100));
+                let n = 4.min(b.len()).min(self.0.len() - self.1);
+                b[..n].copy_from_slice(&self.0[self.1..self.1 + n]);
+                self.1 += n;
+                Ok(n)
+            }
+        }
+        let d = tempfile::tempdir().unwrap();
+        let (r, r2) = (d.path().to_path_buf(), d.path().to_path_buf());
+        let a = std::thread::spawn(move || upload(&r, "GBA", "A.gba", 16, &mut Slow(b"AAAAAAAAAAAAAAAA".to_vec(), 0)));
+        std::thread::sleep(Duration::from_millis(150));
+        let b = std::thread::spawn(move || upload(&r2, "GBA", "B.gba", 16, &mut Slow(b"BBBBBBBBBBBBBBBB".to_vec(), 0)));
+        a.join().unwrap().unwrap();
+        b.join().unwrap().unwrap();
+        assert_eq!(fs::read(d.path().join("Games/GBA/A.gba")).unwrap(), b"AAAAAAAAAAAAAAAA");
+        assert_eq!(fs::read(d.path().join("Games/GBA/B.gba")).unwrap(), b"BBBBBBBBBBBBBBBB");
+    }
+
+    #[test]
     fn a_state_from_the_phone_must_fit_the_states_already_there() {
         let d = tempfile::tempdir().unwrap();
         let r = d.path();
@@ -1283,6 +2178,173 @@ mod tests {
         assert!(state_file(r, "GB", "Tetris.gb", "gambatte", "2026-11-28_12-00-00", "state").is_some());
         assert!(state_file(r, "GB", "Tetris.gb", "mgba", "2026-11-28_12-00-00", "state").is_none());
         assert!(state_file(r, "GB", "Tetris.gb", "gambatte", "../../x", "state").is_none());
+    }
+
+    #[test]
+    fn a_cart_changed_on_the_page_is_what_the_studio_would_write() {
+        let d = tempfile::tempdir().unwrap();
+        let r = d.path();
+        fs::create_dir_all(r.join("Games/GBC")).unwrap();
+        fs::create_dir_all(r.join("Config")).unwrap();
+        fs::write(r.join("Games/GBC/Game.gbc"), vec![0u8; 0x8000]).unwrap();
+        let info = || info_json(r, "GBC", "Game.gbc").unwrap();
+        assert!(info().contains("\"pick\":null"), "{}", info());
+        set_shell(r, "GBC", "Game.gbc", "rounded c0282c clear").unwrap();
+        assert!(info().contains("\"pick\":[\"c0282c\",\"clear\"]"), "{}", info());
+        assert!(info().contains("\"model\":\"rounded\",\"auto\":\"notched\""), "{}", info());
+        assert!(cart_png(r, "GBC", "Game.gbc", &["rounded 2f5cc0 clear", "f2f0ea", "same"]).is_some());
+        assert!(set_shell(r, "GBC", "Game.gbc", "junk").is_err());
+        set_shell(r, "GBC", "Game.gbc", "auto").unwrap();
+        assert!(info().contains("\"pick\":null"), "{}", info());
+        slot_store::set_on_list(r, true, Platform::Gbc, "Game", true).unwrap();
+        assert_eq!(fs::read_to_string(r.join("Config/deck.txt")).unwrap(), "gbc/Game\n");
+        assert!(info().contains("\"deck\":true,\"favorite\":false"), "{}", info());
+        slot_store::set_on_list(r, true, Platform::Gbc, "Game", false).unwrap();
+        assert!(info().contains("\"deck\":false"), "{}", info());
+    }
+
+    #[test]
+    fn a_games_story_is_told_and_moves_with_its_name() {
+        let d = tempfile::tempdir().unwrap();
+        let r = d.path();
+        for (dir, file, text) in [
+            ("Games/GB", "Game.gb", "x"),
+            ("Config", "wear.tsv", "GB/Game\t7260\t0\t100\t0\t1766500000\n"),
+            ("Config/Achievements/GB", "Game.tsv", "1\t8\t5\t60\n04311\t1766400000\t5\tFirst \"one\"\n"),
+            ("System", "retroachievements.txt", "roy\ntoken\n"),
+            ("System/Cache/Manual/GB", "Game.pages", "24"),
+            ("States/GB/gambatte/Game", "2026-12-20_10-00-00.state", "x"),
+            ("States/GB/gambatte/Game", "2026-12-20_10-00-00.png", "x"),
+            ("States/GB/gambatte/Game", "2026-12-21_10-00-00.state", "x"),
+            ("States/GB/gambatte/Game", "2026-12-21_10-00-00.png", "x"),
+            ("States/GB/gambatte/Game", "exit", "2026-12-20_10-00-00"),
+        ] {
+            fs::create_dir_all(r.join(dir)).unwrap();
+            fs::write(r.join(dir).join(file), text).unwrap();
+        }
+        let told = "\"played\":7260,\"last\":1766500000,\"moment\":[\"gambatte\",\"2026-12-20_10-00-00\"],\"save\":false,\"states\":2";
+        let earned = "\"earned\":{\"got\":1,\"all\":8,\"points\":5,\"max\":60,\"badges\":[[\"04311\",1766400000,5,\"First \\\"one\\\"\"]]}";
+        let info = info_json(r, "GB", "Game.gb").unwrap();
+        assert!(info.contains(told) && info.contains("\"manual\":24") && info.contains(earned), "{info}");
+        assert_eq!(ra_games(r), "[\"GB\",\"Game\",1,8,5,60,1766400000,\"04311\"]");
+        rename(r, "GB", "Game.gb", "Other.gb").unwrap();
+        let info = info_json(r, "GB", "Other.gb").unwrap();
+        assert!(info.contains(told) && info.contains(earned), "{info}");
+        fs::remove_file(r.join("System/retroachievements.txt")).unwrap();
+        assert!(info_json(r, "GB", "Other.gb").unwrap().contains("\"earned\":null"));
+    }
+
+    #[test]
+    fn a_disc_game_is_listed_renamed_and_deleted_as_one() {
+        let d = tempfile::tempdir().unwrap();
+        let r = d.path();
+        for (dir, file, body) in [
+            ("Games/PSX", "Final (Disc 1).cue", "FILE \"Final (Disc 1) (Track 1).bin\" BINARY\n"),
+            ("Games/PSX", "Final (Disc 1) (Track 1).bin", "aaaa"),
+            ("Games/PSX", "Final (Disc 2).cue", "FILE \"Final (Disc 2).bin\" BINARY\n"),
+            ("Games/PSX", "Final (Disc 2).bin", "bb"),
+            ("Games/PSX", "Other.cue", "FILE \"Other.bin\" BINARY\n"),
+            ("Games/PSX", "Other.bin", "c"),
+            ("Saves/PSX", "Final (Disc 1).srm", "x"),
+            ("States/PSX/pcsx/Final (Disc 1)", "1.state", "x"),
+            ("Labels/PSX", "Final (Disc 1).png", "x"),
+        ] {
+            fs::create_dir_all(r.join(dir)).unwrap();
+            fs::write(r.join(dir).join(file), body).unwrap();
+        }
+        let shown: Vec<_> = psx_games(&r.join("Games/PSX"), {
+            let mut f = Vec::new();
+            pictures(&r.join("Games/PSX"), "", Place::Games(Platform::Psx), &mut f);
+            f
+        });
+        let mut names: Vec<_> = shown.iter().map(|g| g.0.clone()).collect();
+        names.sort();
+        assert_eq!(names, ["Final (Disc 1).cue", "Other.cue"]);
+        let games = r.join("Games/PSX");
+        let all: u64 = ["Final (Disc 1).cue", "Final (Disc 1) (Track 1).bin", "Final (Disc 2).cue", "Final (Disc 2).bin"]
+            .iter()
+            .map(|f| fs::metadata(games.join(f)).unwrap().len())
+            .sum();
+        assert_eq!(shown.iter().find(|g| g.0.starts_with("Final")).unwrap().1, all);
+        rename(r, "PSX", "Final (Disc 1).cue", "Final Fantasy (Disc 1).cue").unwrap();
+        for f in ["Final Fantasy (Disc 1).cue", "Final Fantasy (Disc 1) (Track 1).bin", "Final Fantasy (Disc 2).cue", "Final Fantasy (Disc 2).bin"] {
+            assert!(games.join(f).is_file(), "{f}");
+        }
+        assert!(fs::read_to_string(games.join("Final Fantasy (Disc 2).cue")).unwrap().contains("\"Final Fantasy (Disc 2).bin\""));
+        assert!(fs::read_to_string(games.join("Final Fantasy (Disc 1).cue")).unwrap().contains("\"Final Fantasy (Disc 1) (Track 1).bin\""));
+        assert!(r.join("Saves/PSX/Final Fantasy (Disc 1).srm").is_file());
+        assert!(r.join("States/PSX/pcsx/Final Fantasy (Disc 1)/1.state").is_file());
+        assert!(r.join("Labels/PSX/Final Fantasy (Disc 1).png").is_file());
+        assert!(rename(r, "PSX", "Final Fantasy (Disc 1).cue", "Final Fantasy.cue").is_err());
+        delete(r, "PSX", "Final Fantasy (Disc 1).cue").unwrap();
+        let left: Vec<_> = fs::read_dir(&games).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
+        assert_eq!(left.len(), 2, "{left:?}");
+        assert!(!r.join("Saves/PSX/Final Fantasy (Disc 1).srm").exists());
+        assert!(!r.join("Labels/PSX/Final Fantasy (Disc 1).png").exists());
+    }
+
+    /// Sets of disc names, each made into files with a cue and a track; says how the Manager lists them.
+    fn listed(names: &[&str]) -> Vec<String> {
+        let d = tempfile::tempdir().unwrap();
+        let games = d.path().join("Games/PSX");
+        fs::create_dir_all(&games).unwrap();
+        for n in names {
+            fs::write(games.join(format!("{n}.cue")), format!("FILE \"{n}.bin\" BINARY\n")).unwrap();
+            fs::write(games.join(format!("{n}.bin")), "x").unwrap();
+        }
+        let mut f = Vec::new();
+        pictures(&games, "", Place::Games(Platform::Psx), &mut f);
+        let mut rows: Vec<String> = psx_games(&games, f).into_iter().map(|g| g.0).collect();
+        rows.sort();
+        rows
+    }
+
+    #[test]
+    fn disc_notations_group_as_on_the_console() {
+        // One row each: the console's own rule.
+        for set in [
+            &["Game (Disc 1)", "Game (Disc 2)"][..],
+            &["Game (CD1)", "Game (CD2)"],
+            &["Game [Disc 1 of 2]", "Game [Disc 2 of 2]"],
+            &["Game Disc 1", "Game Disc 2"],
+            &["Game (USA) (Disc 1)", "Game (USA) (Disc 2)"],
+            &["Game (Disc 1) (USA)", "Game (Disc 2) (USA)"],
+            &["Game (Disc 1) (Rev 1)", "Game (Disc 2) (Rev 1)"],
+            &["Game (Disc 1) (USA)", "Game (Disc 2) (Rev 1)"],
+            &["Game (Disc 1)", "Game (Disc 2)", "Game (Disc 3)"],
+            &["Game (Disc 1)", "Game (Disc 2)", "Game (Disc 3)", "Game (Disc 4)"],
+        ] {
+            assert_eq!(listed(set).len(), 1, "{set:?}");
+        }
+        // Not a disc number to the console, so two games here as well.
+        for set in [&["Game (Disk 1)", "Game (Disk 2)"][..], &["Game (Disc A)", "Game (Disc B)"], &["Game (Disc 1)", "Other (Disc 2)"]] {
+            assert_eq!(listed(set).len(), 2, "{set:?}");
+        }
+    }
+
+    #[test]
+    fn disc_game_rename_keeps_each_discs_own_tail() {
+        let d = tempfile::tempdir().unwrap();
+        let r = d.path();
+        let games = r.join("Games/PSX");
+        fs::create_dir_all(&games).unwrap();
+        for n in ["Game (Disc 1) (USA)", "Game (Disc 2) (Rev 1)", "Game (Disc 3) (USA)"] {
+            fs::write(games.join(format!("{n}.cue")), format!("FILE \"{n}.bin\" BINARY\n")).unwrap();
+            fs::write(games.join(format!("{n}.bin")), "x").unwrap();
+        }
+        rename(r, "PSX", "Game (Disc 1) (USA).cue", "Big Game (Disc 1) (USA).cue").unwrap();
+        for n in ["Big Game (Disc 1) (USA)", "Big Game (Disc 2) (Rev 1)", "Big Game (Disc 3) (USA)"] {
+            assert!(games.join(format!("{n}.cue")).is_file() && games.join(format!("{n}.bin")).is_file(), "{n}");
+        }
+        // Without a disc number there is nothing to number the other discs by: nothing moves.
+        assert!(rename(r, "PSX", "Big Game (Disc 1) (USA).cue", "Big Game (Europe).cue").is_err());
+        assert!(games.join("Big Game (Disc 2) (Rev 1).cue").is_file());
+        // A new tail goes to every disc.
+        rename(r, "PSX", "Big Game (Disc 1) (USA).cue", "Big Game (Disc 1) (Europe).cue").unwrap();
+        for n in ["Big Game (Disc 1) (Europe)", "Big Game (Disc 2) (Europe)", "Big Game (Disc 3) (Europe)"] {
+            assert!(games.join(format!("{n}.cue")).is_file() && games.join(format!("{n}.bin")).is_file(), "{n}");
+        }
+        assert!(fs::read_to_string(games.join("Big Game (Disc 2) (Europe).cue")).unwrap().contains("\"Big Game (Disc 2) (Europe).bin\""));
     }
 
     #[test]
@@ -1345,8 +2407,26 @@ mod tests {
         assert!(upload(r, "GBA", "game.GBA", 4, &mut &b"abcd"[..]).is_err());
         assert!(upload(r, "GBA", "Short.gba", 8, &mut &b"abcd"[..]).is_err());
         assert!(!r.join("Games/GBA/Short.gba").exists());
-        assert!(!r.join("Games/GBA").join(PART).exists());
+        assert!(fs::read_dir(r.join("Games/GBA")).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with(PART)));
         delete(r, "GBA", "Game.gba").unwrap();
         assert!(list(r).contains("\"GBA\":[]"));
+    }
+
+    #[test]
+    fn a_special_cart_reports_the_model_it_is_picked_in() {
+        let d = tempfile::tempdir().unwrap();
+        let r = d.path();
+        fs::create_dir_all(r.join("Games/MD")).unwrap();
+        fs::create_dir_all(r.join("Config")).unwrap();
+        let mut md = vec![0u8; 0x8000];
+        md[0x100..0x104].copy_from_slice(b"SEGA");
+        md[0x150..0x150 + 16].copy_from_slice(b"SONIC & KNUCKLES");
+        fs::write(r.join("Games/MD/Sonic.md"), md).unwrap();
+        let now = || info_json(r, "MD", "Sonic.md").unwrap();
+        assert!(now().contains("\"now\":\"auto\""), "{}", now());
+        set_shell(r, "MD", "Sonic.md", "notched 808080 own").unwrap();
+        assert!(now().contains("\"now\":\"notched 808080 own\""), "{}", now());
+        set_shell(r, "MD", "Sonic.md", "rounded 808080 own").unwrap();
+        assert!(now().contains("\"now\":\"rounded 808080 own\""), "{}", now());
     }
 }

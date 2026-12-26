@@ -130,7 +130,7 @@ fn a_region_that_shipped_other_plastic_gets_its_own() {
     assert_eq!(us.finish, Finish::Translucent);
     assert_eq!(jp.finish, Finish::Solid);
     assert!(jp.colour.iter().all(|c| *c > 0xd0), "Japan's is white");
-    assert_ne!(us.colour, DEFAULT_SHELL.colour);
+    assert_eq!(us.colour, slot_ui::GB_CLEAR_SHELL.colour);
 }
 
 #[test]
@@ -260,7 +260,7 @@ fn the_presets_are_the_tables_plastics_each_once() {
     let presets = shell_presets();
     assert_eq!(
         presets.len(),
-        25,
+        23,
         "a table row the presets name has gone missing"
     );
     let mut names: Vec<_> = presets.iter().map(|(n, _)| *n).collect();

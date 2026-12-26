@@ -104,6 +104,17 @@ impl App {
         slot_ui::theme::set_book_light(self.state.book_light);
         slot_ui::set_sgb_band(self.sgb_band());
         slot_ui::set_ps_band(self.slot_platform() == Platform::Psx);
+        // A resumed game's cart goes in over black: no wallpaper there to see through the slot.
+        let resumed = matches!(self.phase, Phase::Inserting { resumed: true, .. });
+        self.set_slot_frost(if resumed { 0.0 } else { 1.0 });
+        // North America (Honolulu to Halifax) says Genesis, the rest Mega Drive.
+        let west = match self.state.time_zone.and_then(slot_store::zone_named) {
+            Some(zone) => zone.standard_min <= -240,
+            None => (-600..=-240).contains(&self.state.utc_offset_min),
+        };
+        slot_store::set_america(west);
+        slot_ui::set_md_band(self.slot_platform() == Platform::Md && !self.sgb_band());
+        slot_ui::set_sk_band(self.sk_band());
         let face = self.ground_face();
         let ground = self.shadow_grounds.iter().find(|(f, _)| Some(*f) == face);
         slot_ui::set_shadow_ground(ground.map(|(_, g)| g.clone()), self.canvas().w);
@@ -482,6 +493,16 @@ impl App {
                 slot_ui::draw_menu_ground(self.canvas(), self.menu_ground(), self.menu_ink(), out)
             }
             Phase::QuickMenu { row } => self.draw_quick_page(row, true, out),
+            Phase::Shelf if self.sk_zoom().is_some() => {
+                let u = self.sk_zoom().unwrap_or(1.0);
+                self.draw_sk_camera(ease(u), ease(((u - 0.35) / 0.65).clamp(0.0, 1.0)), self.shelf_at, out)
+            }
+            Phase::Ejecting { .. } if self.sk_unzoom().is_some() => {
+                if let Some((s, shelf)) = self.sk_unzoom() {
+                    let e = 1.0 - ease(s);
+                    self.draw_sk_camera(e, ease((1.0 - s / 0.65).clamp(0.0, 1.0)), shelf, out)
+                }
+            }
             Phase::Shelf if self.sgb_zoom().is_some() => {
                 self.draw_sgb_zoom(self.sgb_zoom().unwrap_or(1.0), self.shelf_at, out)
             }
@@ -576,7 +597,7 @@ impl App {
                     }
                 }
                 // Over the Super Game Boy the shelf is all SGB: no console band, no clock.
-                if !self.sgb_band() {
+                if !self.sgb_band() && !self.sk_band() {
                     draw_footer(
                         self.canvas(),
                         self.battery,
@@ -952,7 +973,7 @@ impl App {
                     l[match (self.originals(), self.tv_slot_case()) {
                         _ if self.fav_gold().is_some() => 4,
                         (true, 1) => 0,
-                        (true, 2) => 3,
+                        (true, 2) => 1,
                         (true, _) => 2,
                         (false, _) => usize::from(self.light()),
                     }]
@@ -1550,6 +1571,8 @@ impl App {
         }) else {
             return;
         };
+        // Sonic & Knuckles from the Genesis shelf: in it goes, then the Sonic carts' shelf.
+        self.sk_entering = !self.sk && self.shelf().carts.get(at).is_some_and(slot_ui::is_sk);
         eprintln!(
             "slot: launch: insert {cart} at {:.1} ms",
             crate::boot_time::ms()
@@ -1799,7 +1822,8 @@ impl App {
     pub(super) fn open_shell_picker(&mut self) {
         // The Game Boy shelf over the Super Game Boy has no studio: its slot is the SGB's top
         // (Roy 2026-11-07). The GB carts get their studio on the Game Boy shelf itself.
-        if self.shell_picker_faces.is_none() || self.sgb_band() {
+        // The Sonic shelf of the lock-on has no studio either (Roy 2026-12-21).
+        if self.shell_picker_faces.is_none() || self.sgb_band() || self.lock_on_at() == Some(self.shelf_at) {
             return;
         }
         let Some(cart) = self.shelf().carts.get(self.shelf().index) else {
@@ -1828,10 +1852,12 @@ impl App {
             picker.set_wear(dust, wear);
         } else {
             // Wear always counts, an easter egg; no dust (Roy, xg1 xg2).
-            picker.set_wear(0, self.wear.wear_level(&wear_key));
+            let level = if slot_ui::is_sk(cart) { self.wear.sk_wear_level(&wear_key) } else { self.wear.wear_level(&wear_key) };
+            picker.set_wear(0, level);
         }
         let picker = match cart.platform {
             Platform::Snes if cart.is_sgb() => picker.with_sgb(slot_ui::sgb_model_of(cart)),
+            Platform::Md if slot_ui::is_sk(cart) => picker.with_sk(slot_ui::sk_model_of(cart)),
             Platform::Snes => {
                 // The shape the cart shows when none is picked: its label's, else its
                 // region's. Picking the other one writes it down, so a label never holds
@@ -1846,6 +1872,9 @@ impl App {
                 picker.with_snes_model(if pal { 0 } else { 1 })
             }
             // GB games get no Model row: only the Game Boy cart (Roy 2026-11-06).
+            Platform::Gb | Platform::Gbc if slot_ui::is_pinball(cart) => {
+                picker.with_pinball(slot_ui::pinball_model_of(cart), slot_ui::pinball_rom_model(cart))
+            }
             Platform::Gb => picker.without_model(),
             // A dual-mode or Game Boy game in the Color folder came in the Game Boy's cart.
             Platform::Gbc => picker.with_model(match slot_ui::gbc_folder_mould(cart) {
@@ -1853,8 +1882,12 @@ impl App {
                 _ => 1,
             }),
             Platform::Nes => picker.with_metallic(),
+            // Genesis / Mega Drive: the American cart or the Japanese one; auto is the ROM's region.
+            Platform::Md => picker.with_model(
+                (slot_store::md::cached_region(&cart.rom) == slot_store::md::Region::Japan).into(),
+            ),
             // A cd has no cart colour: the studio opens on its Color tab.
-            Platform::Psx => picker.with_disc(cart.label.is_some()),
+            Platform::Psx => picker.with_disc(),
             _ => picker,
         };
         // The studio opens on the cart's own shell; Original is the console's plain cart.
@@ -1875,6 +1908,8 @@ impl App {
                 }
                 Platform::Gba => vec![plastic(slot_ui::DEFAULT_SHELL)],
                 Platform::Nes => vec![plastic(slot_ui::TV_GREY_SHELL)],
+                // Both Genesis carts are black.
+                Platform::Md => vec![plastic(slot_ui::MD_SHELL), plastic(slot_ui::MD_SHELL)],
                 Platform::Snes | Platform::Psx => {
                     vec![plastic(slot_ui::SFC_SHELL), plastic(slot_ui::TV_GREY_SHELL)]
                 }
@@ -1909,6 +1944,12 @@ impl App {
                 usize::from(self.tv_slot_kept()),
                 &[slot_ui::TV_SLOT_CASES.len()],
                 &slot_ui::TV_SLOT_CASES.map(|c| c.finish),
+            ),
+            // the Genesis: its black and the Light theme's
+            (true, Platform::Md) => picker.with_slot_case(
+                usize::from(self.tv_slot_kept()),
+                &[slot_ui::MD_SLOT_CASES.len()],
+                &slot_ui::MD_SLOT_CASES.map(|c| c.finish),
             ),
             _ => picker,
         };
@@ -1982,7 +2023,7 @@ impl App {
         let marker = picker.marker_choice();
         let pal_was = picker.snes_pal();
         let outcome = picker.press(press, now);
-        let version = picker.version();
+        let version = picker.confirmed_version();
         let slot_case = picker.slot_case();
         let reshaped = picker.snes_pal() != pal_was;
         match outcome {
@@ -1999,9 +2040,7 @@ impl App {
             }
             Outcome::Revert(choice, ink) => {
                 self.restyle(&rom, choice, ink);
-                if version.is_some() {
-                    self.relabel(&rom, self.label_was.clone());
-                }
+                self.relabel(&rom, self.label_was.clone());
             }
             Outcome::Save(choice, ink) => {
                 if let Some(case) = slot_case.and_then(|c| u8::try_from(c).ok()) {
@@ -2010,6 +2049,7 @@ impl App {
                         Platform::Gba => &mut self.state.slot_case_gba,
                         Platform::Nes => &mut self.state.slot_case_nes,
                         Platform::Snes => &mut self.state.slot_case_snes,
+                        Platform::Md => &mut self.state.slot_case_md,
                         Platform::Psx => &mut self.state.slot_case_psx,
                         _ => &mut self.state.slot_case_gb,
                     };
@@ -2019,8 +2059,10 @@ impl App {
                     }
                 }
                 self.restyle(&rom, choice, ink);
-                if let Some(i) = version {
-                    self.keep_version(&rom, i);
+                match version {
+                    Some(i) => self.keep_version(&rom, i),
+                    // A label only shown while browsing goes back to the one confirmed.
+                    None => self.relabel(&rom, self.label_was.clone()),
                 }
                 if let Some(root) = &self.root {
                     if let Err(e) = slot_store::write_shell_choice(root, &stem, choice) {
@@ -2059,7 +2101,11 @@ impl App {
         };
         let key = slot_store::wear::key(cart.platform, &cart.stem);
         let now_secs = self.utc_secs().max(0) as u64;
-        self.wear.new_cart(&key, now_secs);
+        if slot_ui::is_sk(cart) {
+            self.wear.new_sk_cart(&key, now_secs);
+        } else {
+            self.wear.new_cart(&key, now_secs);
+        }
         self.save_wear();
         let now = self.now();
         if let Some(picker) = &mut self.shell_picker {

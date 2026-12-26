@@ -2,6 +2,7 @@ import os
 import numpy as np
 from PIL import Image,ImageDraw,ImageFilter
 from scipy.ndimage import gaussian_filter
+from soft_board import soft_board
 src=open('tools/slot_art.py').read().split('MOUTHS = ')[0].replace('ROOT = Path(__file__).resolve().parents[1]','ROOT=None')
 g={'__file__':'tools/slot_art.py'};exec(src,g)
 mouth=g['gb_mouth']();W,H=720,58
@@ -216,10 +217,9 @@ smoke=np.array([150,156,154],np.float32)
 rgb,t,a=layer(False)
 # smoke fades in smoothly below t 0.5: a hard threshold flipped pixels along the glint (Roy: gaps)
 sw_=(np.clip((0.55-t)/0.15,0,1)*(1-RIMW))[...,None]
-rgb=np.where(behind[...,None],rgb,rgb*(1-sw_)+smoke*sw_)
+clear=rgb*(1-sw_)+smoke*sw_
 tb=1-(1-t)*SEE_THROUGH   # st7: a little less see-through (Roy 2026-11-12)
-col=np.where(behind[...,None],rgb*tb[...,None]+(1-tb[...,None])*Ish,rgb)
-al=np.where(behind,a,t)
+col,al=soft_board(behind,Ish,rgb,clear,tb,t,a)
 # the two vertical slide ribs on the back wall, smooth glossy clear like the clear carts'
 # embossed letters (Roy 2026-11-05)
 yf,xf=np.mgrid[0:H,0:W].astype(np.float32)+0.5

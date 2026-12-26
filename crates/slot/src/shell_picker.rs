@@ -12,25 +12,22 @@ const CLOSE_MS: f32 = crate::core_picker::CLOSE_MS as f32;
 
 /// The colours offered, in the order they sit along the row: each one a real cart's or
 /// console's plastic (Roy: the real colours, Pokémon Red's red), with a Nintendo name.
-pub const PALETTE: [(&str, [u8; 3]); 23] = [
+pub const PALETTE: [(&str, [u8; 3]); 20] = [
     ("Famicom White", [0xec, 0xee, 0xe8]),
     ("Super Famicom Grey", [0xc6, 0xc6, 0xc9]),
     ("Pokémon Silver", [0xa9, 0xaa, 0xa7]),
     ("Game Boy Grey", [0x9a, 0x97, 0x8f]),
     ("NES Grey", [0x86, 0x86, 0x8a]),
-    ("WarioWare Smoke", [0x5f, 0x62, 0x64]),
     ("Advance Charcoal", [0x35, 0x35, 0x3a]),
     ("Zelda Black", [0x26, 0x26, 0x2a]),
     ("Pokémon Red", [0xc0, 0x28, 0x2c]),
     ("Donkey Kong Brown", [0xa9, 0x51, 0x3b]),
     ("Pokémon FireRed", [0xd8, 0x52, 0x24]),
-    ("Daisy Orange", [0xf0, 0xa9, 0x5e]),
     ("Pokémon Yellow", [0xe9, 0xa8, 0x26]),
     ("Zelda Gold", [0xba, 0xa2, 0x67]),
     ("Pokémon Gold", [0xb3, 0x8b, 0x3a]),
     ("Pokémon LeafGreen", [0x63, 0xb0, 0x44]),
     ("Pokémon Emerald", [0x24, 0x9c, 0x60]),
-    ("Yoshi Green", [0x2f, 0x8f, 0x4e]),
     ("Zero Suit Turquoise", [0x1f, 0x9f, 0xb6]),
     ("Pokémon Crystal", [0x86, 0xb9, 0xbf]),
     ("Pokémon Sapphire", [0x2f, 0x5c, 0xc0]),
@@ -89,10 +86,15 @@ pub enum Swatch {
     Palette(usize),
     /// A PlayStation disc of black plastic, its only colour (Roy 3-dec).
     DiscBlack,
+    /// The silver CD-R, or the disc's own print: a choice, no longer the standard.
+    DiscSilver,
 }
 
 /// The black disc's swatch.
 pub const DISC_BLACK: [u8; 3] = [0x1b, 0x1c, 0x24];
+
+/// The silver disc's swatch.
+const DISC_SILVER: [u8; 3] = [0xc8, 0xc8, 0xcc];
 
 impl Swatch {
     pub fn colour(self) -> Option<[u8; 3]> {
@@ -101,6 +103,7 @@ impl Swatch {
             Swatch::Custom(c) => Some(c),
             Swatch::Palette(i) => Some(PALETTE[i].1),
             Swatch::DiscBlack => Some(DISC_BLACK),
+            Swatch::DiscSilver => Some(DISC_SILVER),
         }
     }
 
@@ -110,16 +113,24 @@ impl Swatch {
             Swatch::Original => 0,
             Swatch::Custom(_) => 1,
             Swatch::Palette(i) => 2 + i,
-            Swatch::DiscBlack => 2 + PALETTE.len(),
+            // The black disc is the standard one, so it is named Original.
+            Swatch::DiscBlack => 0,
+            Swatch::DiscSilver => 2 + PALETTE.len(),
         }
     }
+}
+
+/// The palette colour closest to `c`.
+pub fn nearest(c: [u8; 3]) -> usize {
+    let d = |p: [u8; 3]| (0..3).map(|i| (i32::from(p[i]) - i32::from(c[i])).pow(2)).sum::<i32>();
+    (0..PALETTE.len()).min_by_key(|&i| d(PALETTE[i].1)).unwrap_or(0)
 }
 
 pub fn swatch_names() -> Vec<&'static str> {
     ["Original", "Custom"]
         .into_iter()
         .chain(PALETTE.iter().map(|(name, _)| *name))
-        .chain(["Black"])
+        .chain(["Silver"])
         .collect()
 }
 
@@ -155,6 +166,45 @@ pub const SGB_MODELS: [slot_ui::SgbModel; 3] = [
     slot_ui::SgbModel::Sgb2,
 ];
 const SGB_ORIGINAL: usize = 0;
+
+/// The Pokémon Pinball carts the studio offers, in its order.
+pub const PINBALL_MODELS: [slot_ui::PinballModel; 2] = [slot_ui::PinballModel::West, slot_ui::PinballModel::Jp];
+
+/// How a Pinball cart is written down (see `slot_ui::pinball_model_of`): not at all for the
+/// one its ROM's region gives.
+pub fn pinball_choice(model: slot_ui::PinballModel, rom: slot_ui::PinballModel) -> Option<ShellChoice> {
+    if model == rom {
+        return None;
+    }
+    let outline = match model {
+        slot_ui::PinballModel::West => Outline::Notched,
+        slot_ui::PinballModel::Jp => Outline::Rounded,
+    };
+    Some(ShellChoice { outline, colour: [0x80, 0x80, 0x80], finish: ShellFinish::Own })
+}
+
+/// The Sonic & Knuckles carts the studio offers, in its order: the European one is the
+/// original, as the Super Game Boy's.
+pub const SK_MODELS: [slot_ui::SkModel; 3] = [
+    slot_ui::SkModel::Pal,
+    slot_ui::SkModel::Ntsc,
+    slot_ui::SkModel::Jp,
+];
+
+/// How a Sonic & Knuckles is written down: in its cart's shell choice (see
+/// `slot_ui::sk_model_of`). None for the original.
+pub fn sk_choice(model: slot_ui::SkModel) -> Option<ShellChoice> {
+    let outline = match model {
+        slot_ui::SkModel::Pal => return None,
+        slot_ui::SkModel::Ntsc => Outline::Notched,
+        slot_ui::SkModel::Jp => Outline::Rounded,
+    };
+    Some(ShellChoice {
+        outline,
+        colour: [0x80, 0x80, 0x80],
+        finish: ShellFinish::Own,
+    })
+}
 
 /// How a Super Game Boy is written down: in its cart's shell choice (see
 /// `slot_ui::sgb_model_of`). None for the original.
@@ -270,12 +320,18 @@ pub struct ShellPicker {
     versions: Versions,
     /// The version of the label shown, once one is.
     version: Option<usize>,
+    /// The version shown was put up by the tab itself, not chosen with A.
+    version_auto: bool,
     /// The versions' thumbnails by line, as the studio draws them (slot_ui::label_lines).
     label_lines: Vec<std::ops::Range<usize>>,
     /// Y asked to take the label off: A does, B does not.
     confirm: bool,
     /// The Super Game Boy: only its model to pick, from `SGB_MODELS`.
     sgb: bool,
+    /// Pokémon Pinball: the Super Game Boy's studio with its own three carts; holds the ROM's.
+    pinball: Option<slot_ui::PinballModel>,
+    /// Sonic & Knuckles: the Super Game Boy's studio, with its own three carts.
+    sk: bool,
     /// A PlayStation disc: Original or Black for a colour, its label and marker.
     disc: bool,
     /// An original Game Boy game: no shape to pick, an older pick of the Color's dropped.
@@ -319,11 +375,12 @@ impl ShellPicker {
         now: Millis,
     ) -> Self {
         let was_colour = was.filter(|c| c.finish != ShellFinish::Own);
-        let custom = was_colour
-            .map(|c| c.colour)
-            .filter(|c| PALETTE.iter().all(|(_, p)| p != c));
+        // No "Custom" swatch (Roy 19-dec): a colour the palette lacks takes its nearest.
+        let was_colour = was_colour.map(|mut c| {
+            c.colour = PALETTE[nearest(c.colour)].1;
+            c
+        });
         let swatches: Vec<Swatch> = std::iter::once(Swatch::Original)
-            .chain(custom.map(Swatch::Custom))
             .chain((0..PALETTE.len()).map(Swatch::Palette))
             .collect();
         let swatch = was_colour
@@ -366,9 +423,12 @@ impl ShellPicker {
             model: None,
             versions: Versions::Unasked,
             version: None,
+            version_auto: false,
             label_lines: Vec::new(),
             confirm: false,
             sgb: false,
+            pinball: None,
+            sk: false,
             disc: false,
             no_shape: false,
             shapes: MODELS,
@@ -405,22 +465,12 @@ impl ShellPicker {
         } else {
             let swatch = match self.swatches.iter().position(|s| s.colour() == Some(real.0)) {
                 Some(i) => i,
-                None => {
-                    // Not a colour of the palette's: it gets a swatch of its own, after Original.
-                    if let Some(Swatch::Custom(_)) = self.swatches.get(1) {
-                        self.swatches.insert(2, Swatch::Custom(real.0));
-                        if self.swatch >= 2 {
-                            self.swatch += 1;
-                        }
-                        2
-                    } else {
-                        self.swatches.insert(1, Swatch::Custom(real.0));
-                        if self.swatch >= 1 {
-                            self.swatch += 1;
-                        }
-                        1
-                    }
-                }
+                // Not a colour of the palette's: its nearest one (Roy 19-dec: no "Custom").
+                None => self
+                    .swatches
+                    .iter()
+                    .position(|s| *s == Swatch::Palette(nearest(real.0)))
+                    .unwrap_or(0),
             };
             (swatch, finish_of(self.finishes, real.1))
         };
@@ -551,14 +601,14 @@ impl ShellPicker {
         self
     }
 
-    /// A PlayStation disc: silver or black on its Color tab, opened on the Color tab.
-    /// Its Color tab offers Original (the silver disc, or its own print) and Black, solid.
-    pub fn with_disc(mut self, labelled: bool) -> Self {
+    /// A PlayStation disc: black or silver on its Color tab, opened on the Color tab.
+    /// Its Color tab offers Original (the black disc, the standard) and Silver (or its own print).
+    pub fn with_disc(mut self) -> Self {
         self.disc = true;
-        self.swatches = vec![Swatch::Original, Swatch::DiscBlack];
-        // A saved choice stays, else black only for a disc with a label.
-        let was_black = self.was.map_or(labelled, |c| c.finish != ShellFinish::Own);
-        self.swatch = usize::from(was_black);
+        self.swatches = vec![Swatch::DiscBlack, Swatch::DiscSilver];
+        // A saved choice stays, else black.
+        let was_black = self.was.is_none_or(|c| c.finish != ShellFinish::Own);
+        self.swatch = usize::from(!was_black);
         self.finish = FINISHES.iter().position(|f| *f == ShellFinish::Solid).unwrap_or(0);
         self.tab = Tab::Colour;
         self.row = self.top_row();
@@ -573,9 +623,37 @@ impl ShellPicker {
         self.sgb
     }
 
+    pub fn pinball(&self) -> bool {
+        self.pinball.is_some()
+    }
+
+    /// The Pokémon Pinball cart: only its model to pick; `rom` is the one its ROM gives.
+    pub fn with_pinball(mut self, now: slot_ui::PinballModel, rom: slot_ui::PinballModel) -> Self {
+        let at = |m| PINBALL_MODELS.iter().position(|x| *x == m).unwrap_or(0);
+        self.model = Some((at(now), at(rom)));
+        self.sgb = true;
+        self.pinball = Some(rom);
+        self.row = Row::Model;
+        self
+    }
+
+    pub fn sk(&self) -> bool {
+        self.sk
+    }
+
+    /// The Sonic & Knuckles cart: as the Super Game Boy's, its model is all there is to pick.
+    pub fn with_sk(mut self, now: slot_ui::SkModel) -> Self {
+        let picked = SK_MODELS.iter().position(|m| *m == now).unwrap_or(SGB_ORIGINAL);
+        self.model = Some((picked, SGB_ORIGINAL));
+        self.sgb = true;
+        self.sk = true;
+        self.row = Row::Model;
+        self
+    }
+
     fn model_count(&self) -> usize {
         if self.sgb {
-            SGB_MODELS.len()
+            if self.pinball.is_some() { PINBALL_MODELS.len() } else if self.sk { SK_MODELS.len() } else { SGB_MODELS.len() }
         } else {
             self.shapes.len()
         }
@@ -722,6 +800,11 @@ impl ShellPicker {
         self.version
     }
 
+    /// The version A chose: a label the tab only put up, or the cursor passed, is not one.
+    pub fn confirmed_version(&self) -> Option<usize> {
+        self.version.filter(|_| !self.version_auto)
+    }
+
     /// The versions came back: how many, or None when they could not be looked for. The
     /// first is shown at once, as the tab is there to pick one.
     pub fn found(&mut self, count: Option<usize>) -> Option<usize> {
@@ -731,6 +814,7 @@ impl ShellPicker {
         };
         if matches!(self.versions, Versions::Found(_)) && self.tab == Tab::Label {
             self.version = Some(0);
+            self.version_auto = true;
         }
         self.version
     }
@@ -753,6 +837,7 @@ impl ShellPicker {
             Versions::Missing
         };
         self.version = (n > 0 && (show_first || self.tab == Tab::Label)).then_some(0);
+        self.version_auto = true;
         self.version
     }
 
@@ -793,6 +878,7 @@ impl ShellPicker {
     pub fn searched(&mut self) {
         self.versions = Versions::Looking;
         self.version = None;
+        self.version_auto = false;
         self.tab = Tab::Label;
         self.row = Row::Label;
     }
@@ -850,7 +936,11 @@ impl ShellPicker {
 
     pub fn choice(&self) -> Option<ShellChoice> {
         if let (true, Some((picked, _))) = (self.sgb, self.model) {
-            return sgb_choice(SGB_MODELS[picked]);
+            return match (self.pinball, self.sk) {
+                (Some(rom), _) => pinball_choice(PINBALL_MODELS[picked], rom),
+                (None, true) => sk_choice(SK_MODELS[picked]),
+                (None, false) => sgb_choice(SGB_MODELS[picked]),
+            };
         }
         // The shape is only written down when it is not the one the region gives.
         let outline = match self.model {
@@ -878,8 +968,8 @@ impl ShellPicker {
                 finish = f;
             }
         }
-        // A disc's Original is written down too: with a label, no choice would mean black.
-        if self.disc && colour.is_none() {
+        // A disc picked silver is written down: no choice means black.
+        if self.disc && self.swatches[self.swatch] == Swatch::DiscSilver {
             return Some(ShellChoice { outline: Outline::Auto, colour: [0, 0, 0], finish: ShellFinish::Own });
         }
         match colour {
@@ -929,7 +1019,7 @@ impl ShellPicker {
     }
 
     fn rows(&self) -> Vec<Row> {
-        if self.sgb {
+        if self.sgb && !self.slot_mode {
             return vec![Row::Model];
         }
         if self.slot_mode {
@@ -1030,6 +1120,7 @@ impl ShellPicker {
         if self.tab == Tab::Label && self.version.is_none() {
             if let Versions::Found(_) = self.versions {
                 self.version = Some(0);
+                self.version_auto = true;
                 return Outcome::Version(0);
             }
         }
@@ -1114,6 +1205,11 @@ impl ShellPicker {
             if self.chosen_at(self.row) == at {
                 break;
             }
+        }
+        // A on the label the tab put up first confirms it.
+        if self.row == Row::Label && self.version == Some(to) && self.version_auto {
+            self.version_auto = false;
+            outcome = Outcome::Version(to);
         }
         outcome
     }
@@ -1219,6 +1315,7 @@ impl ShellPicker {
                             return Outcome::None;
                         }
                         self.version = Some(to);
+                        self.version_auto = false;
                         return Outcome::Version(to);
                     }
                     Row::Colour => {
@@ -1379,10 +1476,10 @@ mod tests {
         let plain = picker(None, true).with_original(grey, vec![grey]);
         assert_eq!(plain.swatches()[plain.swatch()], Swatch::Original);
         assert_eq!(plain.choice(), None);
-        // A shell the palette lacks gets a swatch of its own.
+        // A shell the palette lacks takes its nearest colour: no "Custom" swatch.
         let odd = ([1, 2, 3], ShellFinish::Clear);
         let q = picker(None, true).with_original(odd, vec![grey]);
-        assert_eq!(q.swatches()[q.swatch()], Swatch::Custom(odd.0));
+        assert_eq!(q.swatches()[q.swatch()], Swatch::Palette(nearest(odd.0)));
         assert_eq!(q.choice(), None);
     }
 
@@ -1437,11 +1534,10 @@ mod tests {
     }
 
     #[test]
-    fn a_colour_from_elsewhere_gets_a_swatch_of_its_own() {
+    fn a_colour_from_elsewhere_takes_the_nearest_swatch() {
         let was = ShellChoice::parse("rounded 123456 glitter");
         let p = picker(was, true);
-        assert_eq!(p.swatches()[p.swatch()], Swatch::Custom([0x12, 0x34, 0x56]));
-        assert_eq!(p.choice(), was);
+        assert_eq!(p.swatches()[p.swatch()], Swatch::Palette(nearest([0x12, 0x34, 0x56])));
     }
 
     #[test]
@@ -1638,6 +1734,22 @@ mod tests {
             matches!(p.press(Press::Back, 0), Outcome::Save(None, None)),
             "B keeps the version chosen"
         );
+    }
+
+    #[test]
+    fn a_label_only_shown_is_not_kept_until_a_confirms_it() {
+        let mut p = picker(None, true);
+        p.press(Press::Right, 0);
+        assert_eq!(p.found(Some(3)), Some(0));
+        assert_eq!(p.confirmed_version(), None, "put up by the tab, not chosen");
+        p.press(Press::Down, 0);
+        p.press(Press::Right, 0);
+        assert_eq!(p.confirmed_version(), None, "the cursor only shows it");
+        assert!(matches!(p.press(Press::Keep, 0), Outcome::Version(1)));
+        assert_eq!(p.confirmed_version(), Some(1));
+        p.press(Press::Left, 0);
+        assert!(matches!(p.press(Press::Keep, 0), Outcome::Version(0)));
+        assert_eq!(p.confirmed_version(), Some(0), "A on the first confirms it");
     }
 
     #[test]

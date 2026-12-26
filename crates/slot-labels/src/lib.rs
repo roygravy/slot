@@ -63,6 +63,8 @@ pub fn label_size(platform: Platform) -> (u32, u32) {
         Platform::Gbc => (223, 199),
         // A cd label is square, the cd's own size.
         Platform::Psx => (360, 360),
+        // The Genesis sticker: its well less the margin round it.
+        Platform::Md => (234, 187),
     }
 }
 
@@ -226,7 +228,39 @@ impl Downloader {
     /// Every version of the cart's label LaunchBox holds, best first. Blocking; call only on a
     /// background worker.
     pub fn versions(&mut self, cart: &Cart) -> Result<Vec<Version>, Error> {
-        versions(&mut self.http, cart)
+        versions(&mut self.http, cart, 1)
+    }
+
+    /// The same, each cut `times` as large as the shelf's, for the phone: cut again from the
+    /// original, never enlarged.
+    pub fn versions_at(&mut self, cart: &Cart, times: u32) -> Result<Vec<Version>, Error> {
+        versions(&mut self.http, cart, times)
+    }
+
+    /// The label the card has, `kept`, cut again from its cart front at `times` the shelf's size,
+    /// for a sharp picture on the phone. Blocking.
+    pub fn large(&mut self, cart: &Cart, kept: &[u8], times: u32) -> Result<Vec<u8>, Error> {
+        if cart.platform == Platform::Psx {
+            return Err(Error::Unavailable("a cd's label is large already".into()));
+        }
+        let known = catalog::crc32(&cart.rom).map(|crc| catalog::lookup(catalog::INDEX, crc)).unwrap_or_default();
+        let mut last = Error::Unavailable("no cartridge artwork".into());
+        let mut tried = Vec::new();
+        for url in known {
+            match self.http.get(&url).and_then(|b| artwork::prepare_large(&b, cart.platform, kept, times)) {
+                Ok(png) => return Ok(png),
+                Err(e @ Error::Network(_)) => return Err(e),
+                Err(e) => last = e,
+            }
+            tried.push(url);
+        }
+        for (_, _, url) in source::all_fronts(&mut self.http, cart)?.into_iter().filter(|f| !tried.contains(&f.2)).take(VERSIONS) {
+            match self.http.get(&url).and_then(|b| artwork::prepare_large(&b, cart.platform, kept, times)) {
+                Ok(png) => return Ok(png),
+                Err(e) => last = e,
+            }
+        }
+        Err(last)
     }
 
     /// The games a search for the words typed finds for the cart's shelf. Blocking.
@@ -236,8 +270,13 @@ impl Downloader {
 
     /// Every version of the label of a game picked from a search, best first. Blocking.
     pub fn versions_of(&mut self, cart: &Cart, game: u64) -> Result<Vec<Version>, Error> {
+        self.versions_of_at(cart, game, 1)
+    }
+
+    /// The same, each cut `times` as large as the shelf's.
+    pub fn versions_of_at(&mut self, cart: &Cart, game: u64, times: u32) -> Result<Vec<Version>, Error> {
         let fronts = source::fronts_of(&mut self.http, cart, game)?;
-        cut(&mut self.http, cart, fronts)
+        cut(&mut self.http, cart, fronts, times)
     }
 
     /// The game's manual cover (Roy 19-nov): its clear logo from LaunchBox on the box's
@@ -557,7 +596,7 @@ fn prepare(
     Err(last)
 }
 
-fn versions(http: &mut impl Transport, cart: &Cart) -> Result<Vec<Version>, Error> {
+fn versions(http: &mut impl Transport, cart: &Cart, times: u32) -> Result<Vec<Version>, Error> {
     let fronts = match source::all_fronts(http, cart) {
         Ok(fronts) => fronts,
         // A title LaunchBox does not know may still have its checksum in slot's index.
@@ -575,7 +614,7 @@ fn versions(http: &mut impl Transport, cart: &Cart) -> Result<Vec<Version>, Erro
         }
         Err(e) => return Err(e),
     };
-    cut(http, cart, fronts)
+    cut(http, cart, fronts, times)
 }
 
 /// The cart fronts fetched and cut to labels, at most `VERSIONS` of them.
@@ -583,13 +622,14 @@ fn cut(
     http: &mut impl Transport,
     cart: &Cart,
     fronts: Vec<(bool, String, String)>,
+    times: u32,
 ) -> Result<Vec<Version>, Error> {
     let mut found = Vec::new();
     let mut last = Error::Unavailable("no cartridge artwork".into());
     for (render, region, url) in fronts.into_iter().take(VERSIONS) {
         match http
             .get(&url)
-            .and_then(|bytes| artwork::prepare(&bytes, cart.platform))
+            .and_then(|bytes| artwork::prepare_times(&bytes, cart.platform, times))
         {
             Ok(png) => found.push(Version {
                 render,
@@ -637,6 +677,7 @@ pub fn clear_manual_cache(root: &Path) {
     let _ = std::fs::remove_file(root.join("System/Cache/Labels/none-4.txt"));
     forget_notes(&root.join("System/Cache/Cheats"), "-checked.txt");
     forget_notes(&root.join("System/Cache/Achievements"), ".none");
+    let _ = std::fs::remove_dir_all(root.join("System/Cache/Labels/Large"));
     let dir = root.join("System/Cache/Manual");
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::create_dir_all(&dir);
@@ -724,7 +765,8 @@ pub fn manual_count(root: &Path, cart: &Cart) -> Option<usize> {
 fn views(pdf: &mut manual::Pdf, pages: &[manual::Obj], platform: Platform) -> Vec<(usize, Option<bool>)> {
     let mut out = Vec::new();
     for (i, page) in pages.iter().enumerate() {
-        if platform != Platform::Snes && pdf.page_wide(page) {
+        let ratio = if platform == Platform::Md { 1.1 } else { 1.9 };
+        if platform != Platform::Snes && pdf.page_wider(page, ratio) {
             if i > 0 {
                 out.push((i, Some(false)));
             }

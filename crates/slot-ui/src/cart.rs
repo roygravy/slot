@@ -1,7 +1,7 @@
 use slot_store::{Cart, Outline, Platform};
 
 use crate::art;
-use crate::bitmaps::{self, Mould, SgbModel, TvPart, SNES_CART_W};
+use crate::bitmaps::{self, Mould, PinballModel, SgbModel, SkModel, TvPart, SNES_CART_W};
 use crate::board::{BOARD_H, BOARD_W};
 use crate::shell::{shell_for, Finish, Shell};
 use crate::silhouette::{mould_mask, GbShell};
@@ -91,18 +91,64 @@ const NES_LABEL: (u32, u32, u32, u32) = (126, 0, 141, 228);
 /// The American SNES label well, x 68..292, y 0..102 of 360x231, over the top edge too:
 /// measured on Roy's photo of an American cart (Dracula X), 2.2 wide to tall.
 const SNES_LABEL: (u32, u32, u32, u32) = (68, 0, 224, 102);
+/// The Genesis label: its well flush with the cart's top, x 42..278, down to y 189 of 320x206;
+/// the Japanese cart has the same well.
+const MD_LABEL: (u32, u32, u32, u32) = (42, 0, 236, 189);
+const MD_LABEL_RADIUS: f32 = 5.0;
+/// Rows over which a Mega Drive label fades in from the shell at its top edge.
+const MD_FADE: u32 = 8;
 /// The European and Japanese SNES label sits inset, with plastic above it: x 29..306,
 /// y 13..110 of 336x228.
 const SNES_PAL_LABEL: (u32, u32, u32, u32) = (29, 13, 277, 97);
 
+/// The Sonic & Knuckles cart, by its header's name: the lock-on cart has a mould of its own.
+pub fn is_sk(cart: &Cart) -> bool {
+    cart.platform == Platform::Md && slot_store::md::cached_is_sk(&cart.rom)
+}
+
+/// Pokémon Pinball (VPHE / VPHP / VPHJ): its own rumble cart, black, the Japanese one yellow.
+pub fn is_pinball(cart: &Cart) -> bool {
+    matches!(cart.platform, Platform::Gb | Platform::Gbc)
+        && slot_store::gb::cached_header(&cart.rom).is_some_and(|h| h.cgb & 0x80 != 0 && h.code.starts_with("VPH"))
+}
+
+/// Which Pokémon Pinball cart is shown: the studio's pick, kept in the cart's shell choice
+/// (rounded: Japan, notched: USA/Europe), else the ROM's own region.
+pub fn pinball_model_of(cart: &Cart) -> PinballModel {
+    match cart.shell.map(|c| c.outline) {
+        Some(Outline::Notched) => PinballModel::West,
+        Some(Outline::Rounded) => PinballModel::Jp,
+        _ => pinball_rom_model(cart),
+    }
+}
+
+/// The region of the Pinball ROM itself (VPHJ is Japan, the rest USA/Europe).
+pub fn pinball_rom_model(cart: &Cart) -> PinballModel {
+    match slot_store::gb::cached_header(&cart.rom).map(|h| h.code.ends_with('J')) {
+        Some(true) => PinballModel::Jp,
+        _ => PinballModel::West,
+    }
+}
+
 /// The mould a cart is drawn in: its console's, and for the Game Boys and the SNES the one
 /// its region or colour picks, unless the player picked another.
+
 pub fn mould_of(cart: &Cart) -> Mould {
     let outline = cart.shell.map(|c| c.outline);
     match cart.platform {
         Platform::Gba => Mould::Gba,
         Platform::Nes => Mould::Nes,
         Platform::Psx => Mould::Disc,
+        // The studio's Cart row can pick either one; otherwise the ROM's region does.
+        Platform::Md if is_sk(cart) => Mould::MdSk,
+        Platform::Md => match outline {
+            Some(Outline::Notched) => Mould::Md,
+            Some(Outline::Rounded) => Mould::MdJp,
+            _ => match slot_store::md::cached_region(&cart.rom) {
+                slot_store::md::Region::West => Mould::Md,
+                slot_store::md::Region::Japan => Mould::MdJp,
+            },
+        },
         Platform::Snes if cart.is_sgb() => sgb_model_of(cart).mould(),
         Platform::Snes => match outline {
             Some(Outline::Notched) => Mould::SnesNtsc,
@@ -118,6 +164,7 @@ pub fn mould_of(cart: &Cart) -> Mould {
                 },
             },
         },
+        Platform::Gb | Platform::Gbc if is_pinball(cart) => Mould::Pinball,
         // An original Game Boy game only ever wears the Game Boy cart, even when an older
         // studio pick gave it the Color's shape (Roy 2026-11-06).
         Platform::Gb => Mould::Notched,
@@ -154,6 +201,17 @@ pub fn sgb_model_of(cart: &Cart) -> SgbModel {
     }
 }
 
+/// Which Sonic & Knuckles the cart is, as the studio set it: kept in its shell choice, the
+/// notched outline for the American one, the rounded for the Japanese. The European one is
+/// the original.
+pub fn sk_model_of(cart: &Cart) -> SkModel {
+    match cart.shell.map(|c| c.outline) {
+        Some(Outline::Notched) => SkModel::Ntsc,
+        Some(Outline::Rounded) => SkModel::Jp,
+        _ => SkModel::Pal,
+    }
+}
+
 pub fn gb_shell_of(cart: &Cart) -> Option<GbShell> {
     match mould_of(cart) {
         Mould::Notched => Some(GbShell::Notched),
@@ -182,8 +240,9 @@ fn spec(mould: Mould) -> Spec {
         Mould::Nes => (NES_LABEL, true),
         Mould::SnesNtsc => (SNES_LABEL, true),
         Mould::SnesPal => (SNES_PAL_LABEL, false),
+        Mould::Md | Mould::MdJp => (MD_LABEL, true),
         // The Super Game Boys' stickers are in their art.
-        Mould::SgbNtsc | Mould::SgbPal | Mould::Disc => ((0, 0, w, h), false),
+        Mould::SgbNtsc | Mould::SgbPal | Mould::Disc | Mould::MdSk | Mould::Pinball => ((0, 0, w, h), false),
     };
     Spec {
         w,
@@ -196,7 +255,8 @@ fn spec(mould: Mould) -> Spec {
             Mould::Nes => NES_LABEL_RADIUS,
             Mould::SnesNtsc => SNES_LABEL_RADIUS,
             Mould::SnesPal => SNES_PAL_LABEL_RADIUS,
-            Mould::SgbNtsc | Mould::SgbPal | Mould::Disc => 0.0,
+            Mould::Md | Mould::MdJp => MD_LABEL_RADIUS,
+            Mould::SgbNtsc | Mould::SgbPal | Mould::Disc | Mould::MdSk | Mould::Pinball => 0.0,
         },
         mask: mould_mask(mould),
         mould,
@@ -205,12 +265,14 @@ fn spec(mould: Mould) -> Spec {
             Mould::Notched => bitmaps::gb_cart(),
             Mould::Rounded => bitmaps::gbc_cart(),
             Mould::Disc => crate::disc::blank_face(),
+            Mould::Pinball => bitmaps::pinball_face(false),
             tv => bitmaps::tv_art(tv, TvPart::Cart),
         },
     }
 }
 
 pub const SEATED_W: u32 = 240;
+const MD_SEATED_W: u32 = 216;
 const SEATED_H: u32 = 141;
 const GB_SEATED_H: u32 = 259;
 
@@ -219,15 +281,26 @@ const GB_SEATED_H: u32 = 259;
 pub fn seated_box(mould: Mould) -> (u32, u32) {
     // The cd shrinks on its way into its well, as every cart does.
     if mould == Mould::Disc {
-        return (272, 272);
+        return (240, 240);
     }
     let (w, h) = mould.size();
+    // In Sonic & Knuckles' band a Genesis cart is as much smaller as S&K is.
+    if crate::slot_chrome::sk_band_on() && matches!(mould, Mould::Md | Mould::MdJp) {
+        let k = bitmaps::SK_SCALE;
+        return ((w as f32 * k).round() as u32, (h as f32 * k).round() as u32);
+    }
     let seated_w = match mould {
         Mould::SnesPal | Mould::SgbPal => SEATED_W * w / SNES_CART_W,
+        // The Genesis cart seats as wide as the SNES cart (Roy 19-dec), its slot made to fit.
+        Mould::Md | Mould::MdJp => MD_SEATED_W,
+        // Sonic & Knuckles: its Genesis body as wide as a Genesis cart's, the block and lid wider.
+        Mould::MdSk => MD_SEATED_W * w / bitmaps::MD_CART_W,
         _ => SEATED_W,
     };
     let full = match mould {
         Mould::SnesPal | Mould::SgbPal => SNES_CART_W,
+        Mould::Md | Mould::MdJp => w * SEATED_W / MD_SEATED_W,
+        Mould::MdSk => bitmaps::MD_CART_W * SEATED_W / MD_SEATED_W,
         _ => w,
     };
     (seated_w, (h * SEATED_W + full / 2) / full)
@@ -250,9 +323,15 @@ pub const FAV_EDGE_MARGIN: u32 = 12;
 /// The distance in px from every pixel of a `w` x `h` plane to the nearest set one (two-pass
 /// chamfer, good to a fraction of a pixel over these reaches).
 fn distances(set: &[bool], w: usize, h: usize) -> Vec<f32> {
+    let mut d: Vec<f32> = set.iter().map(|&s| if s { 0.0 } else { 1e6 }).collect();
+    chamfer(&mut d, w, h);
+    d
+}
+
+/// Two chamfer passes over a distance plane whose seeds are already set.
+fn chamfer(d: &mut [f32], w: usize, h: usize) {
     const A: f32 = 1.0;
     const B: f32 = std::f32::consts::SQRT_2;
-    let mut d: Vec<f32> = set.iter().map(|&s| if s { 0.0 } else { 1e6 }).collect();
     for y in 0..h {
         for x in 0..w {
             let i = y * w + x;
@@ -291,7 +370,80 @@ fn distances(set: &[bool], w: usize, h: usize) -> Vec<f32> {
             d[i] = v;
         }
     }
-    d
+}
+
+/// The signed distance, in px, of every pixel centre of a `w` x `h` plane to the edge of a
+/// silhouette whose edge is anti-aliased (`cover` 0..=255 per pixel, the box at (`m`, `m`)):
+/// positive outside, negative inside. The edge pixels give their own distance from their
+/// coverage and the direction of the edge, so a slanted side stays a straight line instead of
+/// a stair of whole pixels; the rest is chamfered out from those.
+fn aa_signed(mask: &[u8], cw: usize, ch: usize, m: usize) -> (Vec<f32>, usize, usize) {
+    let (w, h) = (cw + 2 * m, ch + 2 * m);
+    let mut a = vec![0f32; w * h];
+    for y in 0..ch {
+        for x in 0..cw {
+            a[(y + m) * w + x + m] = mask[y * cw + x] as f32 / 255.0;
+        }
+    }
+    let at = |x: i64, y: i64| -> f32 {
+        if x < 0 || y < 0 || x >= w as i64 || y >= h as i64 { 0.0 } else { a[y as usize * w + x as usize] }
+    };
+    let mut edge = vec![f32::NAN; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let v = a[y * w + x];
+            if v <= 0.02 || v >= 0.98 {
+                continue;
+            }
+            let (xi, yi) = (x as i64, y as i64);
+            let gx = (at(xi + 1, yi - 1) + 2.0 * at(xi + 1, yi) + at(xi + 1, yi + 1))
+                - (at(xi - 1, yi - 1) + 2.0 * at(xi - 1, yi) + at(xi - 1, yi + 1));
+            let gy = (at(xi - 1, yi + 1) + 2.0 * at(xi, yi + 1) + at(xi + 1, yi + 1))
+                - (at(xi - 1, yi - 1) + 2.0 * at(xi, yi - 1) + at(xi + 1, yi - 1));
+            let g = gx.hypot(gy);
+            // How far the pixel's coverage puts its centre from the edge, along the edge's
+            // normal (a half-plane through a unit square: the chord is 1 / max(|nx|, |ny|)).
+            let s = if g > 1e-4 { (0.5 - v) * (gx / g).abs().max((gy / g).abs()) } else { 0.5 - v };
+            edge[y * w + x] = s.clamp(-0.75, 0.75);
+        }
+    }
+    // A sharp edge (no partial pixel between cart and nothing) seeds from both sides: half a
+    // pixel from the edge.
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x;
+            if !edge[i].is_nan() {
+                continue;
+            }
+            let full = a[i] >= 0.98;
+            let (xi, yi) = (x as i64, y as i64);
+            let sharp = [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|&(dx, dy)| {
+                let n = at(xi + dx, yi + dy);
+                if full { n <= 0.02 } else { n >= 0.98 }
+            });
+            if sharp {
+                edge[i] = if full { -0.5 } else { 0.5 };
+            }
+        }
+    }
+    let mut out = vec![1e6f32; w * h];
+    let mut inn = vec![1e6f32; w * h];
+    for i in 0..w * h {
+        if !edge[i].is_nan() {
+            out[i] = edge[i];
+            inn[i] = -edge[i];
+        }
+    }
+    chamfer(&mut out, w, h);
+    chamfer(&mut inn, w, h);
+    let sd = (0..w * h)
+        .map(|i| match (edge[i].is_nan(), a[i] > 0.5) {
+            (false, _) => edge[i],
+            (true, true) => -inn[i],
+            (true, false) => out[i],
+        })
+        .collect();
+    (sd, w, h)
 }
 
 /// The cart's silhouette on a plane `m` px larger all round: how far each pixel lies outside
@@ -299,6 +451,16 @@ fn distances(set: &[bool], w: usize, h: usize) -> Vec<f32> {
 fn mould_distances(mould: Mould, m: usize) -> (Vec<f32>, Vec<f32>, usize, usize) {
     let (cw, ch) = mould.size();
     let mask = mould_mask(mould);
+    if mould == Mould::Pinball {
+        // Slanted sides: edge distances from the anti-aliased silhouette, so the glow and the
+        // edge light run along them as straight lines. The values are the plane's own ones
+        // as the whole-pixel version gives them (out: distance to the nearest inside pixel
+        // centre, 0 inside; in: the same from outside).
+        let (sd, w, h) = aa_signed(mask, cw as usize, ch as usize, m);
+        let out_d = sd.iter().map(|&d| (d + 0.5).max(0.0)).collect();
+        let in_d = sd.iter().map(|&d| (-d + 0.5).max(0.0)).collect();
+        return (out_d, in_d, w, h);
+    }
     let (w, h) = (cw as usize + 2 * m, ch as usize + 2 * m);
     let mut inside = vec![false; w * h];
     for y in 0..ch as usize {
@@ -397,6 +559,9 @@ pub fn spot_edge_face(mould: Mould) -> CartFace {
     let m = SPOT_EDGE_MARGIN as usize;
     let (cw, ch) = mould.size();
     let mask = mould_mask(mould);
+    if mould == Mould::Pinball {
+        return spot_edge_slanted(mask, cw as usize, ch as usize, m);
+    }
     let (w, h) = (cw as usize + 2 * m, ch as usize + 2 * m);
     let inside = |x: usize, y: usize| {
         x >= m && y >= m && x < m + cw as usize && y < m + ch as usize
@@ -474,6 +639,74 @@ pub fn spot_edge_face(mould: Mould) -> CartFace {
 
 pub const SPOT_EDGE_MARGIN: u32 = 22;
 
+/// How much of the light from above an edge catches, from its outward normal's y (-1 faces
+/// straight up): the top and its rounded corners, not a side that leans a few degrees.
+fn faces_up(ny: f32) -> f32 {
+    let t = ((-ny - 0.3) / 0.6).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The spotlight's edge light for a silhouette with slanted sides (the Pinball cart): the same
+/// look as the others, but measured from the anti-aliased edge and its normal, not from whole
+/// pixels per column, so the slanted sides carry no row of dots and the halo has no steps.
+fn spot_edge_slanted(mask: &[u8], cw: usize, ch: usize, m: usize) -> CartFace {
+    let (sd, w, h) = aa_signed(mask, cw, ch, m);
+    let cover = |x: usize, y: usize| -> f32 {
+        if x >= m && y >= m && x < m + cw && y < m + ch { mask[(y - m) * cw + (x - m)] as f32 / 255.0 } else { 0.0 }
+    };
+    // The outward normal's y of the distance field at a pixel.
+    let ny = |x: usize, y: usize| -> f32 {
+        let (x, y) = (x.clamp(1, w - 2), y.clamp(1, h - 2));
+        let gx = sd[y * w + x + 1] - sd[y * w + x - 1];
+        let gy = sd[(y + 1) * w + x] - sd[(y - 1) * w + x];
+        gy / gx.hypot(gy).max(1e-6)
+    };
+    let mut rgba = vec![0u8; w * h * 4];
+    for x in 0..w {
+        let u = (x as f32 - w as f32 / 2.0) / (cw as f32 / 2.0);
+        let across = (1.0 - 0.45 * u * u).max(0.0);
+        // The column's top: its first pixel that is cart, and where its edge lies inside it.
+        let top = (0..h).find(|&y| cover(x, y) >= 0.5);
+        let (edge_y, col_up) = match top {
+            Some(t) => {
+                let c = |y: usize| if y < t + 1 { cover(x, y) } else { 0.0 };
+                let covered = cover(x, t) + t.checked_sub(1).map_or(0.0, c) + t.checked_sub(2).map_or(0.0, c);
+                ((t + 1) as f32 - covered, faces_up(ny(x, t)))
+            }
+            None => (0.0, 0.0),
+        };
+        for y in 0..h {
+            let a = cover(x, y);
+            let below = top.is_some_and(|t| y + 1 >= t);
+            let (line, wash) = if a > 0.0 && below {
+                let t = y as f32 - edge_y;
+                let lit = col_up * a.min(1.0);
+                (lit * (-(t / 1.8).powi(2)).exp(), lit * (0.42 * (-t.max(0.0) / 12.0).exp() + 0.16 * (-t.max(0.0) / 70.0).exp()))
+            } else {
+                (0.0, 0.0)
+            };
+            // A halo of scattered light round the whole silhouette, strongest on top.
+            let d = sd[y * w + x].max(0.0) + 0.5;
+            let halo = 0.5 * (0.15 + 0.85 * faces_up(ny(x, y))) * (-d / 6.0).exp() * (1.0 - a.min(1.0));
+            // A side that leans away from the light still shows a fine line, an even one.
+            let side = 0.3 * (1.0 - faces_up(ny(x, y))) * (-((sd[y * w + x] + 0.5) / 1.3).powi(2)).exp() * a.min(1.0);
+            let line = line.max(side);
+            let al = ((line + wash * (1.0 - line) + halo) * across).clamp(0.0, 1.0);
+            if al < 0.004 {
+                continue;
+            }
+            let k = line / (line + wash + halo).max(1e-6);
+            let (hot, warm) = ([255.0, 244.0, 190.0], [255.0, 200.0, 84.0]);
+            let o = (y * w + x) * 4;
+            for c in 0..3 {
+                rgba[o + c] = (warm[c] + (hot[c] - warm[c]) * k).round() as u8;
+            }
+            rgba[o + 3] = (al * 255.0).round() as u8;
+        }
+    }
+    CartFace { rgba, w: w as u32, h: h as u32 }
+}
+
 /// Where the cart's foot touches the floor, as fractions of its box's width: the span of the
 /// lowest few rows of its silhouette, so a ground shadow follows the foot and not the box
 /// (a NES cart's feet sit in from its sides). A disc keeps its whole width.
@@ -544,7 +777,7 @@ pub fn perch_shadow_face(mould: Mould) -> CartFace {
     CartFace { rgba, w: w as u32, h: h as u32 }
 }
 
-fn box_blur(a: &mut [f32], w: usize, h: usize, r: usize) {
+pub(crate) fn box_blur(a: &mut [f32], w: usize, h: usize, r: usize) {
     let n = (2 * r + 1) as f32;
     let mut tmp = vec![0f32; a.len()];
     for y in 0..h {
@@ -577,7 +810,7 @@ pub fn cart_face(cart: &Cart) -> CartFace {
 
 pub fn is_clear(cart: &Cart) -> bool {
     // A Super Game Boy 2's clear plastic is in its finished art already.
-    !cart.is_sgb() && shell_for(cart).finish.clear()
+    !cart.is_sgb() && mould_of(cart) != Mould::Pinball && shell_for(cart).finish.clear()
 }
 
 /// Whether the shelf draws this cart's coloured interior under its plastic: any clear cart.
@@ -591,7 +824,7 @@ pub fn shows_interior(cart: &Cart) -> bool {
 pub fn cart_interior(cart: &Cart) -> CartFace {
     let colour = shell_for(cart).colour;
     let mould = mould_of(cart);
-    if mould == Mould::Disc {
+    if matches!(mould, Mould::Disc | Mould::Pinball) {
         let (w, h) = mould.size();
         return CartFace { rgba: vec![0; (w * h * 4) as usize], w, h };
     }
@@ -626,7 +859,7 @@ pub fn cart_interior(cart: &Cart) -> CartFace {
 /// The board a clear cart's plastic is drawn over, between the back and front shells. A GBA cart
 /// gets `board.png`. A pak gets `gb_board.png`, cut to the notched or rounded outline.
 pub fn cart_backing(mould: Mould) -> CartFace {
-    if mould == Mould::Disc {
+    if matches!(mould, Mould::Disc | Mould::Pinball) {
         let (w, h) = mould.size();
         return CartFace { rgba: vec![0; (w * h * 4) as usize], w, h };
     }
@@ -664,17 +897,91 @@ pub fn cart_face_with(cart: &Cart, art: Option<Vec<u8>>) -> CartFace {
     cart_face_aged(cart, art, 0, 0, 0)
 }
 
+/// The Pinball cart's face at its resting size on the shelf (`PINBALL_REST_W` x `_H`), worn as
+/// [`cart_face_aged`] wears it. None for every other cart.
+pub fn cart_face_rest(cart: &Cart, wear: u8, seed: u64) -> Option<CartFace> {
+    if mould_of(cart) != Mould::Pinball {
+        return None;
+    }
+    let jp = pinball_model_of(cart) == PinballModel::Jp;
+    let (w, h) = (bitmaps::PINBALL_REST_W, bitmaps::PINBALL_REST_H);
+    let mut face = CartFace { rgba: bitmaps::pinball_rest_face(jp).to_vec(), w, h };
+    if wear > 0 {
+        // The wear is worked out once, on the full-size art, and what it changed is laid on this
+        // one at its size, so the marks sit in the same places when the cart is picked up.
+        let (bw, bh) = Mould::Pinball.size();
+        let clean = bitmaps::pinball_face(jp);
+        let mut big = CartFace { rgba: clean.to_vec(), w: bw, h: bh };
+        worn_art_sticker(&mut big, wear, seed, (16, 12, 240, 102), 5..=7, if jp { 100.0 } else { 140.0 });
+        let delta: Vec<f32> = big.rgba.iter().zip(clean).map(|(a, b)| *a as f32 - *b as f32).collect();
+        let small = area_resample(&delta, bw as usize, bh as usize, w as usize, h as usize);
+        for (px, d) in face.rgba.iter_mut().zip(small) {
+            *px = (*px as f32 + d).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    Some(face)
+}
+
+/// A 4-channel plane of `f32` resampled to `ow` x `oh` by area: each new pixel is the average
+/// of the old ones it covers, in proportion.
+fn area_resample(src: &[f32], w: usize, h: usize, ow: usize, oh: usize) -> Vec<f32> {
+    let weights = |n: usize, on: usize| -> Vec<Vec<(usize, f32)>> {
+        let k = n as f32 / on as f32;
+        (0..on)
+            .map(|o| {
+                let (a, b) = (o as f32 * k, (o + 1) as f32 * k);
+                (a.floor() as usize..(b.ceil() as usize).min(n))
+                    .map(|i| (i, ((i + 1) as f32).min(b) - (i as f32).max(a)))
+                    .map(|(i, wt)| (i, wt / k))
+                    .collect()
+            })
+            .collect()
+    };
+    let (wx, wy) = (weights(w, ow), weights(h, oh));
+    let mut tmp = vec![0f32; ow * h * 4];
+    for y in 0..h {
+        for (ox, taps) in wx.iter().enumerate() {
+            for c in 0..4 {
+                tmp[(y * ow + ox) * 4 + c] = taps.iter().map(|&(i, wt)| src[(y * w + i) * 4 + c] * wt).sum();
+            }
+        }
+    }
+    let mut out = vec![0f32; ow * oh * 4];
+    for (oy, taps) in wy.iter().enumerate() {
+        for x in 0..ow {
+            for c in 0..4 {
+                out[(oy * ow + x) * 4 + c] = taps.iter().map(|&(i, wt)| tmp[(i * ow + x) * 4 + c] * wt).sum();
+            }
+        }
+    }
+    out
+}
+
 /// The cart's face with `dust` and `wear` (0..=3 each) baked in: plastic and sticker wear first,
 /// then the dust film over everything. The same seed always gives the same marks.
 pub fn cart_face_aged(cart: &Cart, art: Option<Vec<u8>>, dust: u8, wear: u8, seed: u64) -> CartFace {
     let mould = mould_of(cart);
+    if mould == Mould::Pinball {
+        // The Pinball cart is one cart only: its sticker is in the art.
+        let (w, h) = mould.size();
+        let mut face = CartFace { rgba: bitmaps::pinball_face(pinball_model_of(cart) == PinballModel::Jp).to_vec(), w, h };
+        let jp = pinball_model_of(cart) == PinballModel::Jp;
+        worn_art_sticker(&mut face, wear, seed, (16, 12, 240, 102), 5..=7, if jp { 100.0 } else { 140.0 });
+        return face;
+    }
+    if mould == Mould::MdSk {
+        // Sonic & Knuckles: its sticker is in the art, one per model.
+        let (w, h) = mould.size();
+        let mut face = CartFace { rgba: bitmaps::sk_face(sk_model_of(cart)).to_vec(), w, h };
+        worn_art_sticker(&mut face, wear, seed, (6, 71, 352, 110), 68..=69, 31.0);
+        return face;
+    }
     if mould.sgb() {
         let (w, h) = mould.size();
-        return CartFace {
-            rgba: bitmaps::sgb_face(sgb_model_of(cart)).to_vec(),
-            w,
-            h,
-        };
+        let mut face = CartFace { rgba: bitmaps::sgb_face(sgb_model_of(cart)).to_vec(), w, h };
+        // its logo label is plastic, not paper: it wears like the cart itself
+        crate::wear::wear_plastic(&mut face, wear, seed, None);
+        return face;
     }
     if mould == Mould::Disc {
         let (w, h) = mould.size();
@@ -695,15 +1002,379 @@ pub fn cart_face_aged(cart: &Cart, art: Option<Vec<u8>>, dust: u8, wear: u8, see
     plastic_label_bed(&s, &shell, &mut face);
     sparkle(&s, shell.finish, &mut face);
     let paper = art.is_some();
+    let bare = (wear > 0 && paper).then(|| face.rgba.clone());
     let label = art.unwrap_or_else(|| generated_label(&s, &shell, &label_text(cart), cart.marker));
     paste_label(&s, &mut face, &label, paper);
+    if !paper {
+        fade_md_well(&s, &mut face);
+    }
     clip_to_silhouette(&s, &mut face);
+    // What shows where the sticker is gone: the cart's own well, aged like the rest of it.
+    let bare = bare.map(|rgba| {
+        let mut b = CartFace { rgba, w: face.w, h: face.h };
+        clip_to_silhouette(&s, &mut b);
+        crate::wear::wear_plastic(&mut b, wear, seed, None);
+        b.rgba
+    });
     if wear > 0 {
-        crate::wear::wear_plastic(&mut face, wear, seed);
-        crate::wear::wear_label(&mut face, sticker_rect(&s), wear, seed);
+        // Without a label art the name is marker straight on the plastic: no sticker to wear.
+        if paper {
+            // the sticker's own shape (its round corners, soft edge) as it was pasted
+            let cover = label_cover(&s);
+            let mask: Vec<bool> = cover.iter().map(|c| *c > 0.0).collect();
+            crate::wear::wear_plastic_shaped(&mut face, wear, seed, Some(sticker_rect(&s)), Some(&mask));
+            let before = face.rgba.clone();
+            crate::wear::wear_label_shaped(&mut face, sticker_rect(&s), wear, seed, bare.as_deref(), Some(&mask), false);
+            // the worn sticker meets the cart as softly as the print did
+            for (i, c) in cover.iter().enumerate() {
+                if *c > 0.0 && *c < 1.0 {
+                    for k in 0..3 {
+                        let v = before[i * 4 + k] as f32 * (1.0 - c) + face.rgba[i * 4 + k] as f32 * c;
+                        face.rgba[i * 4 + k] = v.round() as u8;
+                    }
+                }
+            }
+        } else {
+            crate::wear::wear_plastic(&mut face, wear, seed, None);
+        }
     }
     crate::dust::dust_face(&mut face, dust, seed);
     face
+}
+
+/// Whether [`cart_face_large`] draws this cart's label itself: the special carts and the discs
+/// have it in their art.
+fn draws_label(mould: Mould) -> bool {
+    !matches!(mould, Mould::Pinball | Mould::MdSk | Mould::Disc) && !mould.sgb()
+}
+
+/// The cart `times` as large as on the shelf, for the GRAVY Manager on a phone. The plastic is the
+/// shelf's own, drawn out evenly; the label is drawn from the picture itself and the marker's
+/// title from its letters, so both are as sharp as their source. `under` is laid behind a clear
+/// cart's plastic.
+pub fn cart_face_large(cart: &Cart, times: u32, under: &[CartFace]) -> CartFace {
+    let mould = mould_of(cart);
+    let s = spec(mould);
+    let own = draws_label(mould);
+    let shell = shell_for(cart);
+    let mut face = if own {
+        let mut face = shell_face(&s, &shell);
+        plastic_label_bed(&s, &shell, &mut face);
+        sparkle(&s, shell.finish, &mut face);
+        // No label yet: only what the well itself wears.
+        paste_label(&s, &mut face, &vec![0; (s.label.2 * s.label.3 * 4) as usize], false);
+        if cart.label.is_none() {
+            fade_md_well(&s, &mut face);
+        }
+        face
+    } else {
+        cart_face(cart)
+    };
+    // The outline is cut at the large size.
+    let layers = under.iter().filter(|l| (l.w, l.h) == (face.w, face.h));
+    let mut base = vec![0u8; face.rgba.len()];
+    for top in layers.map(|l| &l.rgba).chain([&face.rgba]) {
+        for (d, t) in base.chunks_exact_mut(4).zip(top.chunks_exact(4)) {
+            lay_over(d, t);
+        }
+    }
+    face.rgba = base;
+    let mut big = enlarge(&face, times);
+    if !own {
+        return big;
+    }
+    let (_, _, ww, wh) = s.label;
+    let (lx, ly, lw, lh) = sticker_rect(&s);
+    let large = |v: u32| v * times;
+    let art = cart.label.as_deref().and_then(|p| art::cover_label_large(p, ww, wh, times));
+    if let Some(art) = art {
+        let (lw, lh, lx, ly) = (large(lw), large(lh), large(lx), large(ly));
+        let (ww, wh, radius) = (large(ww), large(wh), s.radius * times as f32);
+        let shape = |x: u32, y: u32| match s.square_top {
+            true => corner_cover(x, y + lh, lw, 2 * lh, radius),
+            false => corner_cover(x, y, lw, lh, radius),
+        };
+        for y in 0..times.min(big.h - ly - lh) {
+            for x in 0..lw {
+                let cast = shape(x, lh - 1) * STICKER_SHADOW[0] / 255;
+                let d = (((y + ly + lh) * big.w + x + lx) * 4) as usize;
+                for c in 0..3 {
+                    big.rgba[d + c] = (big.rgba[d + c] as u32 * (255 - cast) / 255) as u8;
+                }
+            }
+        }
+        let k = (lw as f32 / ww as f32).max(lh as f32 / wh as f32);
+        let ox = (lw as f32 - ww as f32 * k) / 2.0;
+        let oy = if s.square_top { 0.0 } else { (lh as f32 - wh as f32 * k) / 2.0 };
+        let fade = MD_FADE * times;
+        for y in 0..lh {
+            let dark = if matches!(s.mould, Mould::Md | Mould::MdJp) && y < fade {
+                let t = (y as f32 + 0.5) / fade as f32;
+                0.15 + 0.85 * t * t * (3.0 - 2.0 * t)
+            } else {
+                1.0
+            };
+            for x in 0..lw {
+                let mut px = sample(&art, ww, wh, (x as f32 + 0.5 - ox) / k, (y as f32 + 0.5 - oy) / k);
+                for c in &mut px[..3] {
+                    *c = (*c as f32 * dark).round() as u8;
+                }
+                px[3] = (px[3] as u32 * shape(x, y) / 255) as u8;
+                let d = (((y + ly) * big.w + x + lx) * 4) as usize;
+                lay_over(&mut big.rgba[d..d + 4], &px);
+            }
+        }
+    } else {
+        let ink = title_ink(&s, &shell, &label_text(cart), cart.marker, times);
+        // Written over the well as the shelf's paste does, a touch smaller inside its margin.
+        let k = (lw as f32 / ww as f32).max(lh as f32 / wh as f32);
+        let ox = (lw as f32 - ww as f32 * k) / 2.0;
+        let oy = if s.square_top { 0.0 } else { (lh as f32 - wh as f32 * k) / 2.0 };
+        let t = times as f32;
+        for y in 0..large(lh) {
+            for x in 0..large(lw) {
+                let px = sample(&ink, large(ww), large(wh), (x as f32 + 0.5 - ox * t) / k, (y as f32 + 0.5 - oy * t) / k);
+                let d = (((y + large(ly)) * big.w + x + large(lx)) * 4) as usize;
+                lay_over(&mut big.rgba[d..d + 4], &px);
+            }
+        }
+    }
+    let outline: Vec<u8> = s.mask.iter().flat_map(|a| [0, 0, 0, *a]).collect();
+    let outline = enlarge(&CartFace { rgba: outline, w: s.w, h: s.h }, times);
+    for (px, cover) in big.rgba.chunks_exact_mut(4).zip(outline.rgba.chunks_exact(4)) {
+        px[3] = ((px[3] as u32 * cover[3] as u32 + 127) / 255) as u8;
+    }
+    big
+}
+
+/// `t` over `d`, both RGBA.
+fn lay_over(d: &mut [u8], t: &[u8]) {
+    let (ta, da) = (u32::from(t[3]), u32::from(d[3]));
+    let oa = ta * 255 + da * (255 - ta);
+    if ta == 0 || oa == 0 {
+        return;
+    }
+    for c in 0..3 {
+        d[c] = ((u32::from(t[c]) * ta * 255 + u32::from(d[c]) * da * (255 - ta) + oa / 2) / oa) as u8;
+    }
+    d[3] = ((oa + 127) / 255) as u8;
+}
+
+/// The picture `times` as large, drawn out along smooth curves (Catmull-Rom, one way at a time).
+fn enlarge(face: &CartFace, times: u32) -> CartFace {
+    if times <= 1 {
+        return CartFace { rgba: face.rgba.clone(), w: face.w, h: face.h };
+    }
+    let n = times as usize;
+    // The weights of the four source pixels round each of the `times` places in a pixel.
+    let steps: Vec<(isize, [f32; 4])> = (0..n)
+        .map(|i| {
+            let at = (i as f32 + 0.5) / times as f32 - 0.5;
+            let from = at.floor();
+            let t = at - from;
+            let w = [
+                ((-0.5 * t + 1.0) * t - 0.5) * t,
+                (1.5 * t - 2.5) * t * t + 1.0,
+                ((-1.5 * t + 2.0) * t + 0.5) * t,
+                (0.5 * t - 0.5) * t * t,
+            ];
+            (from as isize - 1, w)
+        })
+        .collect();
+    let (w, h) = (face.w as usize, face.h as usize);
+    let src: Vec<[f32; 4]> = face
+        .rgba
+        .chunks_exact(4)
+        .map(|p| {
+            let a = p[3] as f32 / 255.0;
+            [p[0] as f32 * a, p[1] as f32 * a, p[2] as f32 * a, a]
+        })
+        .collect();
+    let mix = |from: &[[f32; 4]], at: &dyn Fn(usize) -> usize, i: usize, len: usize| {
+        let (off, weights) = &steps[i % n];
+        let mut out = [0f32; 4];
+        for (j, k) in weights.iter().enumerate() {
+            let p = from[at(((i / n) as isize + off + j as isize).clamp(0, len as isize - 1) as usize)];
+            for c in 0..4 {
+                out[c] += p[c] * k;
+            }
+        }
+        out
+    };
+    let mut wide = Vec::with_capacity(w * n * h);
+    for y in 0..h {
+        for x in 0..w * n {
+            wide.push(mix(&src, &|i| y * w + i, x, w));
+        }
+    }
+    let mut rgba = Vec::with_capacity(w * n * h * n * 4);
+    for y in 0..h * n {
+        for x in 0..w * n {
+            let p = mix(&wide, &|i| i * w * n + x, y, h);
+            let a = p[3].clamp(0.0, 1.0);
+            let un = if a > 0.002 { 1.0 / a } else { 0.0 };
+            for c in 0..3 {
+                rgba.push((p[c] * un).round().clamp(0.0, 255.0) as u8);
+            }
+            rgba.push((a * 255.0).round() as u8);
+        }
+    }
+    CartFace { rgba, w: face.w * times, h: face.h * times }
+}
+
+/// No label art on a Mega Drive cart: the empty well's top fades into the shell the same way.
+fn fade_md_well(s: &Spec, face: &mut CartFace) {
+    if !matches!(s.mould, Mould::Md | Mould::MdJp) {
+        return;
+    }
+    let (lx, ly, lw, _) = sticker_rect(s);
+    for y in 0..MD_FADE {
+        let t = (y as f32 + 0.5) / MD_FADE as f32;
+        let k = 0.15 + 0.85 * t * t * (3.0 - 2.0 * t);
+        for x in 0..lw {
+            let d = (((y + ly) * s.w + x + lx) * 4) as usize;
+            for c in 0..3 {
+                face.rgba[d + c] = (face.rgba[d + c] as f32 * k).round() as u8;
+            }
+        }
+    }
+}
+
+/// Wear for a cart whose sticker is part of its art (Pinball, Sonic & Knuckles). The sticker's
+/// own shape is read from the face, where it differs from the plastic round it (`rows` above
+/// the sticker give that plastic; `window` is (x0, y0, x1, y1) to look in, `t` how far a pixel
+/// must differ). The plastic under it is drawn, and the wear runs along that shape.
+fn worn_art_sticker(face: &mut CartFace, wear: u8, seed: u64, window: (u32, u32, u32, u32), rows: std::ops::RangeInclusive<u32>, t: f32) {
+    if wear == 0 {
+        return;
+    }
+    let (w, h) = (face.w as i32, face.h as i32);
+    let (x0, y0, x1, y1) = (window.0 as i32, window.1 as i32, window.2 as i32, window.3 as i32);
+    let px = |x: i32, y: i32| {
+        let i = ((y * w + x) * 4) as usize;
+        [face.rgba[i] as f32, face.rgba[i + 1] as f32, face.rgba[i + 2] as f32]
+    };
+    let mut plastic = [0f32; 3];
+    let mut n = 0f32;
+    for y in rows {
+        for x in (x0 + 40)..(x1 - 40) {
+            let p = px(x, y as i32);
+            for c in 0..3 {
+                plastic[c] += p[c];
+            }
+            n += 1.0;
+        }
+    }
+    let plastic = plastic.map(|v| v / n);
+    let differs = |x: i32, y: i32| {
+        let p = px(x, y);
+        ((p[0] - plastic[0]).powi(2) + (p[1] - plastic[1]).powi(2) + (p[2] - plastic[2]).powi(2)).sqrt() > t
+    };
+    // the sticker is convex: its shape is the hull of the pixels that differ (where its print
+    // is the colour of the plastic round it, an edge of it is missed; the hull closes that)
+    let mut pts: Vec<(i32, i32)> = Vec::new();
+    for y in y0..y1 {
+        let xs: Vec<i32> = (x0..x1).filter(|&x| differs(x, y)).collect();
+        pts.extend(xs.first().map(|&x| (x, y)));
+        pts.extend(xs.last().map(|&x| (x, y)));
+    }
+    for x in x0..x1 {
+        let ys: Vec<i32> = (y0..y1).filter(|&y| differs(x, y)).collect();
+        pts.extend(ys.first().map(|&y| (x, y)));
+        pts.extend(ys.last().map(|&y| (x, y)));
+    }
+    pts.sort();
+    pts.dedup();
+    let cross = |o: (i32, i32), a: (i32, i32), b: (i32, i32)| (a.0 - o.0) as i64 * (b.1 - o.1) as i64 - (a.1 - o.1) as i64 * (b.0 - o.0) as i64;
+    let mut hull: Vec<(i32, i32)> = Vec::new();
+    for pass in 0..2 {
+        let start = hull.len();
+        let it: Box<dyn Iterator<Item = &(i32, i32)>> = if pass == 0 { Box::new(pts.iter()) } else { Box::new(pts.iter().rev()) };
+        for &p in it {
+            while hull.len() >= start + 2 && cross(hull[hull.len() - 2], hull[hull.len() - 1], p) <= 0 {
+                hull.pop();
+            }
+            hull.push(p);
+        }
+        hull.pop();
+    }
+    // how much of each pixel the sticker covers: 4 x 4 samples against the hull, so the edge
+    // is as soft as the print's own
+    let mut cov = vec![0f32; (w * h) as usize];
+    let mut mask = vec![false; (w * h) as usize];
+    let (mut bx0, mut by0, mut bx1, mut by1) = (w, h, 0, 0);
+    if hull.len() >= 3 {
+        // the pixel centres were the hull's corners: its true edge lies half a pixel further out
+        let inside = |fx: f32, fy: f32| {
+            (0..hull.len()).all(|k| {
+                let (a, b) = (hull[k], hull[(k + 1) % hull.len()]);
+                let (ax, ay, bx, by) = (a.0 as f32 + 0.5, a.1 as f32 + 0.5, b.0 as f32 + 0.5, b.1 as f32 + 0.5);
+                let len = ((bx - ax).powi(2) + (by - ay).powi(2)).sqrt().max(1e-3);
+                ((bx - ax) * (fy - ay) - (by - ay) * (fx - ax)) / len >= -0.5
+            })
+        };
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let mut n = 0;
+                for sy in 0..4 {
+                    for sx in 0..4 {
+                        if inside(x as f32 + (sx as f32 + 0.5) / 4.0, y as f32 + (sy as f32 + 0.5) / 4.0) {
+                            n += 1;
+                        }
+                    }
+                }
+                if n > 0 {
+                    let i = (y * w + x) as usize;
+                    cov[i] = n as f32 / 16.0;
+                    mask[i] = true;
+                    bx0 = bx0.min(x);
+                    by0 = by0.min(y);
+                    bx1 = bx1.max(x);
+                    by1 = by1.max(y);
+                }
+            }
+        }
+    }
+    if bx1 <= bx0 || by1 <= by0 {
+        return;
+    }
+    let rect = (bx0 as u32, by0 as u32, (bx1 - bx0 + 1) as u32, (by1 - by0 + 1) as u32);
+    let on = |x: i32, y: i32| x >= 0 && y >= 0 && x < w && y < h && mask[(y * w + x) as usize];
+    // the same face without the sticker: its shape filled with the plastic, sunk a little,
+    // darker along the edges the light comes over (top, left)
+    let mut bare = CartFace { rgba: face.rgba.clone(), w: face.w, h: face.h };
+    for y in (by0 - 1)..=(by1 + 1) {
+        for x in (bx0 - 1)..=(bx1 + 1) {
+            if x < 0 || y < 0 || x >= w || y >= h {
+                continue;
+            }
+            // the shape grown by a pixel, so none of the sticker's edge is left
+            let near = (-1..=1).any(|dy| (-1..=1).any(|dx| on(x + dx, y + dy)));
+            if !near {
+                continue;
+            }
+            let shade = (1..=3)
+                .find(|k| !on(x, y - k) || !on(x - k, y))
+                .map_or(if !on(x, y + 1) { 1.06 } else { 1.0 }, |k| 0.78 + 0.07 * (k - 1) as f32);
+            let i = ((y * w + x) * 4) as usize;
+            for c in 0..3 {
+                bare.rgba[i + c] = (plastic[c] * shade).min(255.0).round() as u8;
+            }
+        }
+    }
+    crate::wear::wear_plastic(&mut bare, wear, seed, None);
+    crate::wear::wear_plastic_shaped(face, wear, seed, Some(rect), Some(&mask));
+    let before = face.rgba.clone();
+    crate::wear::wear_label_shaped(face, rect, wear, seed, Some(&bare.rgba), Some(&mask), true);
+    // the worn sticker meets the cart as softly as the print did
+    for (i, c) in cov.iter().enumerate() {
+        if *c > 0.0 && *c < 1.0 {
+            for k in 0..3 {
+                let v = before[i * 4 + k] as f32 * (1.0 - c) + face.rgba[i * 4 + k] as f32 * c;
+                face.rgba[i * 4 + k] = v.round() as u8;
+            }
+        }
+    }
 }
 
 fn clip_to_silhouette(s: &Spec, face: &mut CartFace) {
@@ -725,16 +1396,29 @@ pub fn label_colour(title: &str) -> [u8; 3] {
 pub fn disc_is_black(cart: &Cart) -> bool {
     match cart.shell {
         Some(s) => s.finish != slot_store::ShellFinish::Own,
-        // Not chosen yet: a disc with a label is black, one without stays silver (Roy 4-dec).
-        None => cart.label.is_some(),
+        // Not chosen yet: black, the standard disc (Roy 24-dec).
+        None => true,
     }
 }
 
 pub fn label_text(cart: &Cart) -> String {
-    clean_label(&cart.stem)
+    // A Sonic cart on Sonic & Knuckles' shelf plays as "... & Knuckles"; its label is its own.
+    match cart.stem.strip_suffix(" & Knuckles") {
+        Some(own) if slot_store::md::cached_is_sonic(&cart.rom) => clean_label(own),
+        _ => clean_label(&cart.stem),
+    }
 }
 
 pub fn clean_label(stem: &str) -> String {
+    clean_label_with(stem, true)
+}
+
+/// The cart's printed text keeps the old look: a spaced hyphen is dropped, not shown as a colon.
+pub fn clean_label_plain(stem: &str) -> String {
+    clean_label_with(stem, false)
+}
+
+fn clean_label_with(stem: &str, colon_sep: bool) -> String {
     let mut bare = String::with_capacity(stem.len());
     let mut depth = 0u32;
     for ch in stem.chars() {
@@ -746,8 +1430,18 @@ pub fn clean_label(stem: &str) -> String {
         }
     }
 
+    let bare = article_first(&bare);
     let mut out = String::with_capacity(bare.len());
-    for word in bare.split_whitespace().filter(|w| *w != "-") {
+    let mut colon = false;
+    for word in bare.split_whitespace() {
+        if word == "-" {
+            colon = colon_sep && !out.is_empty();
+            continue;
+        }
+        if colon && !out.ends_with(':') {
+            out.push(':');
+        }
+        colon = false;
         if !out.is_empty() {
             out.push(' ');
         }
@@ -758,6 +1452,30 @@ pub fn clean_label(stem: &str) -> String {
     } else {
         out
     }
+}
+
+/// "Legend of Zelda, The - A Link" -> "The Legend of Zelda - A Link" (also ", A" / ", An" and the common French, German, Spanish, Italian, Dutch articles).
+/// Sorting is untouched: the file name already sorts without the article.
+const ARTICLES: [&str; 22] = [
+    "The", "An", "A", "Les", "Le", "La", "L'", "Der", "Die", "Das", "El", "Los", "Las", "Il", "Lo",
+    "Gli", "Un", "Una", "De", "Het", "Een", "I",
+];
+
+fn article_first(name: &str) -> String {
+    for art in ARTICLES {
+        let pat = format!(", {art}");
+        let mut from = 0;
+        while let Some(i) = name[from..].find(&pat) {
+            let at = from + i;
+            let after = &name[at + pat.len()..];
+            if at > 0 && (after.is_empty() || after.starts_with(' ')) {
+                let sep = if art.ends_with('\'') { "" } else { " " };
+                return format!("{art}{sep}{}{}", name[..at].trim_start(), after);
+            }
+            from = at + pat.len();
+        }
+    }
+    name.to_string()
 }
 
 pub fn label_tags(stem: &str) -> Vec<String> {
@@ -888,7 +1606,7 @@ fn dress(s: &Spec, rgba: &mut [u8]) {
         Mould::Notched => "GAME BOY",
         Mould::Rounded => "GAME BOY COLOR",
         // The TV carts carry no name above a label that runs to their top edge.
-        Mould::Nes | Mould::SnesNtsc | Mould::SnesPal | Mould::SgbNtsc | Mould::SgbPal | Mould::Disc => return,
+        Mould::Nes | Mould::SnesNtsc | Mould::SnesPal | Mould::SgbNtsc | Mould::SgbPal | Mould::Disc | Mould::Md | Mould::MdJp | Mould::MdSk | Mould::Pinball => return,
     };
     stamp_console(rgba, s.w, s.h, title, y0);
 }
@@ -1160,7 +1878,7 @@ fn plastic_label_bed(s: &Spec, shell: &Shell, face: &mut CartFace) {
         Mould::Gba => Some((0.48, 0.44, 0.026, Mark::Sink(0.40))),
         Mould::Rounded => Some((0.5, 0.65, 0.012, Mark::Hole)),
         // The NES cart's art has its own, from the photo it was drawn from.
-        Mould::Nes | Mould::SnesNtsc | Mould::SnesPal | Mould::SgbNtsc | Mould::SgbPal | Mould::Disc => None,
+        Mould::Nes | Mould::SnesNtsc | Mould::SnesPal | Mould::SgbNtsc | Mould::SgbPal | Mould::Disc | Mould::Md | Mould::MdJp | Mould::MdSk | Mould::Pinball => None,
     };
     let (dimple_x, dimple_y, dimple_r, kind) = match mark {
         Some((fx, fy, fr, kind)) => (lw as f32 * fx, lh as f32 * fy, s.w as f32 * fr, kind),
@@ -1258,25 +1976,32 @@ enum Mark {
 /// plastic in marker, dark on a Game Boy pak and white on a GBA cart or any near-black pak,
 /// unless another marker was picked for it.
 fn generated_label(s: &Spec, shell: &Shell, title: &str, marker: Option<[u8; 3]>) -> Vec<u8> {
+    title_ink(s, shell, title, marker, 1)
+}
+
+/// The title in marker on a clear ground the size of the label's well, `times` as large.
+fn title_ink(s: &Spec, shell: &Shell, title: &str, marker: Option<[u8; 3]>, times: u32) -> Vec<u8> {
     let (_, _, lw, lh) = s.label;
     let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
     for b in title.as_bytes() {
         seed = (seed ^ *b as u64).wrapping_mul(0x0000_0100_0000_01b3);
     }
-    let mut rgba = vec![0u8; (lw * lh * 4) as usize];
+    let mut rgba = vec![0u8; (lw * lh * times * times * 4) as usize];
     let Some(font) = text::marker_font() else {
         return rgba;
     };
     let room_w = (lw - 2 * PAD) as f32;
     let room_h = (lh - 2 * PAD) as f32;
     let max_px = match s.mould {
-        Mould::Gba | Mould::SnesNtsc | Mould::SnesPal | Mould::SgbNtsc | Mould::SgbPal | Mould::Disc => {
+        Mould::Gba | Mould::SnesNtsc | Mould::SnesPal | Mould::SgbNtsc | Mould::SgbPal | Mould::Disc | Mould::Md | Mould::MdJp | Mould::MdSk | Mould::Pinball => {
             lh as f32 / 2.1
         }
         Mould::Notched | Mould::Rounded | Mould::Nes => room_h / 2.6,
     };
     let mut layout = text::fit_box(font, title, room_w, room_h, MAX_LINES, max_px, MIN_PX);
     layout.tracking = 0.0;
+    // The same lines, only written larger.
+    layout.px *= times as f32;
     let near_black = shell.colour.iter().map(|&c| u32::from(c)).sum::<u32>() < 3 * 0x30;
     let (ink, strength) = match s.mould {
         Mould::Notched
@@ -1293,7 +2018,7 @@ fn generated_label(s: &Spec, shell: &Shell, title: &str, marker: Option<[u8; 3]>
         _ => ([0xf2, 0xf0, 0xea], 245),
     };
     let ink = marker.unwrap_or(ink);
-    for (i, a) in text::marker_coverage(lw, lh, &layout, seed)
+    for (i, a) in text::marker_coverage(lw * times, lh * times, &layout, seed)
         .into_iter()
         .enumerate()
     {
@@ -1316,9 +2041,10 @@ fn label_inset(mould: Mould) -> (u32, u32, u32, u32) {
         Mould::Nes => (2, 2, 0, 2),
         Mould::SnesNtsc => (3, 1, 0, 2),
         Mould::SnesPal => (1, 1, 0, 2),
+        Mould::Md | Mould::MdJp => (1, 1, 0, 2),
         // Set a little high in the well: even margins read as sitting too low (Roy 2026-11-15).
         Mould::Gba | Mould::Notched | Mould::Rounded => (1, 1, 0, 2),
-        Mould::SgbNtsc | Mould::SgbPal | Mould::Disc => (0, 0, 0, 0),
+        Mould::SgbNtsc | Mould::SgbPal | Mould::Disc | Mould::MdSk | Mould::Pinball => (0, 0, 0, 0),
     }
 }
 
@@ -1331,6 +2057,25 @@ fn sticker_rect(s: &Spec) -> (u32, u32, u32, u32) {
     let (wx, wy, ww, wh) = s.label;
     let (il, ir, it, ib) = label_inset(s.mould);
     (wx + il, wy + it, ww - il - ir, wh - it - ib)
+}
+
+/// How much of each pixel of the face the pasted sticker covers (0..=1): its rounded corners
+/// as `paste_label` draws them.
+fn label_cover(s: &Spec) -> Vec<f32> {
+    let (lx, ly, lw, lh) = sticker_rect(s);
+    let mut cover = vec![0f32; (s.w * s.h) as usize];
+    for y in 0..lh {
+        for x in 0..lw {
+            let c = match s.square_top {
+                true => corner_cover(x, y + lh, lw, 2 * lh, s.radius),
+                false => corner_cover(x, y, lw, lh, s.radius),
+            };
+            if y + ly < s.h && x + lx < s.w {
+                cover[((y + ly) * s.w + x + lx) as usize] = c as f32 / 255.0;
+            }
+        }
+    }
+    cover
 }
 
 fn paste_label(s: &Spec, face: &mut CartFace, label: &[u8], paper: bool) {
@@ -1404,6 +2149,15 @@ fn paste_label(s: &Spec, face: &mut CartFace, label: &[u8], paper: bool) {
                 continue;
             }
             let d = (((y + ly) * s.w + x + lx) * 4) as usize;
+            // A Mega Drive label's top fades into the dark shell, as on the real sticker.
+            let mut px = px;
+            if matches!(s.mould, Mould::Md | Mould::MdJp) && y < MD_FADE {
+                let t = (y as f32 + 0.5) / MD_FADE as f32;
+                let k = 0.15 + 0.85 * t * t * (3.0 - 2.0 * t);
+                for c in 0..3 {
+                    px[c] = (px[c] as f32 * k).round() as u8;
+                }
+            }
             for c in 0..3 {
                 face.rgba[d + c] =
                     ((px[c] as u32 * a + face.rgba[d + c] as u32 * (255 - a) + 127) / 255)
@@ -1417,7 +2171,7 @@ fn paste_label(s: &Spec, face: &mut CartFace, label: &[u8], paper: bool) {
 }
 
 /// The `w`x`h` RGBA image at (`fx`, `fy`), bilinear, colour weighted by its alpha.
-fn sample(img: &[u8], w: u32, h: u32, fx: f32, fy: f32) -> [u8; 4] {
+pub(crate) fn sample(img: &[u8], w: u32, h: u32, fx: f32, fy: f32) -> [u8; 4] {
     if w == 0 || h == 0 {
         return [0; 4];
     }

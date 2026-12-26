@@ -27,3 +27,11 @@ fn a_short_frame_is_not_a_thumbnail() {
     assert!(thumb::png(&[]).is_none());
     assert!(thumb::png(&vec![0u8; (GBA_W * GBA_H * 4) as usize - 4]).is_none());
 }
+
+#[test]
+fn a_genesis_frame_is_kept_whole() {
+    let (w, h) = slot_store::MD_CANVAS;
+    let frame = vec![0x80u8; (w * h * 4) as usize];
+    let (_, tw, th) = decode(&thumb::png(&frame).expect("encode"));
+    assert_eq!((tw, th), (w, h));
+}

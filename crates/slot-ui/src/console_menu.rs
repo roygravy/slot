@@ -68,6 +68,8 @@ pub enum ConsoleLook {
     Gba,
     Nes,
     Snes,
+    /// Sega blue on white, the blue of the SEGA logo the games show (Roy 19-dec).
+    Md,
     /// The PlayStation's own system screens (psx_menu.rs).
     Psx,
 }
@@ -240,6 +242,16 @@ impl<'a> Pad<'a> {
         }
     }
 
+    /// The colour at a console pixel, as the frame holds it now.
+    pub fn get(&self, x: i32, y: i32) -> Option<Rgb> {
+        let (cx, cy) = (self.ox + x * self.sx, self.oy + y);
+        if cy < 0 || cy >= self.canvas_h || cx < 0 || cx >= self.canvas_w {
+            return None;
+        }
+        let at = ((cy * self.canvas_w + cx) * 4) as usize;
+        self.buf.get(at..at + 3).map(|p| [p[2], p[1], p[0]])
+    }
+
     pub fn fill(&mut self, x: i32, y: i32, w: i32, h: i32, c: Rgb) {
         for j in y..y + h {
             for i in x..x + w {
@@ -352,8 +364,10 @@ pub fn paint_console_menu(buf: &mut [u8], canvas: (u32, u32), picture: (u32, u32
         ConsoleLook::Gbc | ConsoleLook::Nes => Colours { bg: [248, 248, 248], fg: [24, 24, 24] },
         ConsoleLook::Gba => Colours { bg: [240, 240, 248], fg: [32, 32, 64] },
         ConsoleLook::Snes | ConsoleLook::Psx => Colours { bg: [240, 244, 255], fg: [32, 48, 128] },
+        ConsoleLook::Md => Colours { bg: [248, 248, 248], fg: [0, 101, 239] },
     };
     let Colours { bg, fg } = colours;
+    ROUND.store(menu.look == ConsoleLook::Md, std::sync::atomic::Ordering::Relaxed);
     // The picture behind the menu goes dark, as behind the Save States window: toward the
     // Game Boy's darkest shade, else black (Roy 22-nov: the whole menu).
     let deep = if menu.look == ConsoleLook::Gb { fg } else { [0, 0, 0] };
@@ -394,6 +408,8 @@ pub fn paint_console_menu(buf: &mut [u8], canvas: (u32, u32), picture: (u32, u32
         h - bh - 10 - if w <= 160 { 6 } else { 10 }
     };
     // The window: a double line round it.
+    let up = if menu.head.is_empty() { 0 } else { TAB_H - 1 };
+    let under = corners_under(&pad, x0 - 1, y0 - 1 - up, bw + 2, bh - 1 + TAB_H + 2 + up);
     pad.fill(x0, y0, bw, bh, bg);
     pad.outline(x0, y0, bw, bh, fg);
     pad.outline(x0 + 2, y0 + 2, bw - 4, bh - 4, fg);
@@ -439,13 +455,64 @@ pub fn paint_console_menu(buf: &mut [u8], canvas: (u32, u32), picture: (u32, u32
     // The legend: a tab on the window's foot, the window's width, in its dark ink.
     pad.legend_tab(x0, y0 + bh - 1, bw, menu.tab, fg, bg, false);
     // A light line round window and tab, so it stands out on a dark picture (Roy 22-nov).
-    let up = if menu.head.is_empty() { 0 } else { TAB_H - 1 };
     if up > 0 {
         pad.legend_tab(x0, y0 - up, bw, menu.head, fg, bg, false);
     }
     pad.outline(x0 - 1, y0 - 1 - up, bw + 2, bh - 1 + TAB_H + 2 + up, bg);
+    round_corners(&mut pad, under, x0 - 1, y0 - 1 - up, bw + 2, bh - 1 + TAB_H + 2 + up);
 }
 
+
+/// The Mega Drive's window has round corners, so it differs from the Nintendo ones (Roy 19-dec).
+static ROUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+const ROUND_R: i32 = 6;
+
+/// What lies under the window's four corners, before it is drawn: put back outside the round.
+fn corners_under(pad: &Pad, x: i32, y: i32, w: i32, h: i32) -> Option<Vec<Option<Rgb>>> {
+    if !ROUND.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    let mut out = Vec::new();
+    for (right, foot) in [(false, false), (true, false), (false, true), (true, true)] {
+        for j in 0..ROUND_R {
+            for i in 0..ROUND_R {
+                out.push(pad.get(if right { x + w - 1 - i } else { x + i }, if foot { y + h - 1 - j } else { y + j }));
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Rounds the drawn window's corners: outside the round the picture comes back; on it, the
+/// lines the window's edge has there (its side's lines near the side, its top's near the top)
+/// follow the curve.
+fn round_corners(pad: &mut Pad, under: Option<Vec<Option<Rgb>>>, x: i32, y: i32, w: i32, h: i32) {
+    let Some(under) = under else { return };
+    let r = ROUND_R;
+    for (c, (right, foot)) in [(false, false), (true, false), (false, true), (true, true)].into_iter().enumerate() {
+        let at = |i: i32, j: i32| (if right { x + w - 1 - i } else { x + i }, if foot { y + h - 1 - j } else { y + j });
+        let side: Vec<Option<Rgb>> = (0..r).map(|k| { let (px, py) = at(k, r); pad.get(px, py) }).collect();
+        let top: Vec<Option<Rgb>> = (0..r).map(|k| { let (px, py) = at(r, k); pad.get(px, py) }).collect();
+        for j in 0..r {
+            for i in 0..r {
+                let (px, py) = at(i, j);
+                let d = ((r as f32 - i as f32 - 0.5).powi(2) + (r as f32 - j as f32 - 0.5).powi(2)).sqrt();
+                let colour = if d > r as f32 {
+                    under[(c as i32 * r * r + j * r + i) as usize]
+                } else {
+                    let k = (r as f32 - d).floor() as usize;
+                    if k >= r as usize {
+                        continue;
+                    }
+                    if i < j { side[k] } else { top[k] }
+                };
+                if let Some(colour) = colour {
+                    pad.dot(px, py, colour);
+                }
+            }
+        }
+    }
+}
 
 /// The window's width for a picture `w` console pixels wide.
 fn window_width(w: i32) -> i32 {
@@ -460,15 +527,17 @@ fn window_width(w: i32) -> i32 {
 
 /// The window with its double line, head tab and legend tab, as the main menu has.
 fn frame(pad: &mut Pad, x0: i32, y0: i32, bw: i32, bh: i32, head: &str, tab: &str, fg: Rgb, bg: Rgb) {
+    let up = if head.is_empty() { 0 } else { TAB_H - 1 };
+    let under = corners_under(pad, x0 - 1, y0 - 1 - up, bw + 2, bh - 1 + TAB_H + 2 + up);
     pad.fill(x0, y0, bw, bh, bg);
     pad.outline(x0, y0, bw, bh, fg);
     pad.outline(x0 + 2, y0 + 2, bw - 4, bh - 4, fg);
     pad.legend_tab(x0, y0 + bh - 1, bw, tab, fg, bg, false);
-    let up = if head.is_empty() { 0 } else { TAB_H - 1 };
     if up > 0 {
         pad.legend_tab(x0, y0 - up, bw, head, fg, bg, false);
     }
     pad.outline(x0 - 1, y0 - 1 - up, bw + 2, bh - 1 + TAB_H + 2 + up, bg);
+    round_corners(pad, under, x0 - 1, y0 - 1 - up, bw + 2, bh - 1 + TAB_H + 2 + up);
 }
 
 /// A progress bar 5 high: outline, inside filled for `frac`. `on`: on a black line.
@@ -882,6 +951,7 @@ fn look_inks(look: ConsoleLook, buf: &[u8], cw: i32, ch: i32, ox: i32, oy: i32, 
         ConsoleLook::Gbc | ConsoleLook::Nes => Colours { bg: [248, 248, 248], fg: [24, 24, 24] },
         ConsoleLook::Gba => Colours { bg: [240, 240, 248], fg: [32, 32, 64] },
         ConsoleLook::Snes | ConsoleLook::Psx => Colours { bg: [240, 244, 255], fg: [32, 48, 128] },
+        ConsoleLook::Md => Colours { bg: [248, 248, 248], fg: [0, 101, 239] },
     }
 }
 

@@ -1,7 +1,7 @@
 //! Play time, blow time and wear per game, for the dust-and-wear look of the carts.
 //!
 //! Stored in `Config/wear.tsv`, one line per game:
-//! `key  play_secs  blown_at  first_seen  wear_base` (times are unix seconds, 0 = never).
+//! `key  play_secs  blown_at  first_seen  wear_base  played_at` (times are unix seconds, 0 = never).
 //! Dust grows with days since the last blow (or first sighting) and is removed by blowing or playing.
 //! Wear grows with play time and is removed only by a new cart; play time itself is kept.
 
@@ -22,6 +22,8 @@ pub struct Entry {
     pub blown_at: u64,
     pub first_seen: u64,
     pub wear_base: u64,
+    /// When it was last played.
+    pub played_at: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -49,7 +51,7 @@ impl WearBook {
             let mut f = line.split('\t');
             let Some(k) = f.next().filter(|k| !k.is_empty()) else { continue };
             let mut n = || f.next().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0);
-            let e = Entry { play_secs: n(), blown_at: n(), first_seen: n(), wear_base: n() };
+            let e = Entry { play_secs: n(), blown_at: n(), first_seen: n(), wear_base: n(), played_at: n() };
             entries.insert(k.to_string(), e);
         }
         WearBook { entries }
@@ -58,7 +60,7 @@ impl WearBook {
     pub fn render(&self) -> String {
         let mut out = String::new();
         for (k, e) in &self.entries {
-            out.push_str(&format!("{k}\t{}\t{}\t{}\t{}\n", e.play_secs, e.blown_at, e.first_seen, e.wear_base));
+            out.push_str(&format!("{k}\t{}\t{}\t{}\t{}\t{}\n", e.play_secs, e.blown_at, e.first_seen, e.wear_base, e.played_at));
         }
         out
     }
@@ -90,8 +92,24 @@ impl WearBook {
         }
     }
 
-    pub fn add_play(&mut self, key: &str, secs: u64) {
-        self.entries.entry(key.to_string()).or_default().play_secs += secs;
+    /// Seconds just played. `now` 0 (clock not set) leaves the date as it was.
+    pub fn add_play(&mut self, key: &str, secs: u64, now: u64) {
+        let e = self.entries.entry(key.to_string()).or_default();
+        e.play_secs += secs;
+        if now > 0 {
+            e.played_at = now;
+        }
+    }
+
+    /// A game renamed keeps its play time and dates.
+    pub fn forget(&mut self, key: &str) {
+        self.entries.remove(key);
+    }
+
+    pub fn rename(&mut self, old: &str, new: &str) {
+        if let Some(e) = self.entries.remove(old) {
+            self.entries.insert(new.to_string(), e);
+        }
     }
 
     /// Blowing clears the dust only.
@@ -126,6 +144,34 @@ impl WearBook {
         let e = self.get(key);
         level(e.play_secs.saturating_sub(e.wear_base), &WEAR_SECS)
     }
+
+    /// Play time of every Sonic game locked on to Sonic & Knuckles (kept under `lock_on_stem`:
+    /// "<Sonic game> & Knuckles"), whatever the cart in the slot was called. Not the cart's own.
+    fn lock_on_secs(&self, key: &str) -> u64 {
+        let Some((platform, _)) = key.split_once('/') else { return 0 };
+        self.entries
+            .iter()
+            .filter(|(k, _)| k.as_str() != key && k.strip_prefix(platform).is_some_and(|r| r.starts_with('/')) && k.ends_with(" & Knuckles"))
+            .map(|(_, e)| e.play_secs)
+            .sum()
+    }
+
+    /// The Sonic & Knuckles cart's wear counts its own play time and that of every game locked
+    /// on to it together.
+    pub fn sk_wear_level(&self, key: &str) -> u8 {
+        let e = self.get(key);
+        level((e.play_secs + self.lock_on_secs(key)).saturating_sub(e.wear_base), &WEAR_SECS)
+    }
+
+    /// A fresh Sonic & Knuckles cart: its wear starts over, counted from all the time played
+    /// so far (its own and its lock-ons'), which stays on record.
+    pub fn new_sk_cart(&mut self, key: &str, now: u64) {
+        let total = self.get(key).play_secs + self.lock_on_secs(key);
+        self.new_cart(key, now);
+        if let Some(e) = self.entries.get_mut(key) {
+            e.wear_base = total;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -137,12 +183,31 @@ mod tests {
     fn round_trip() {
         let mut b = WearBook::default();
         b.see("GBA/Game", 1000);
-        b.add_play("GBA/Game", 99);
+        b.add_play("GBA/Game", 99, 3000);
         b.blow("GBA/Game", 2000);
         b.new_cart("GBA/Game", 0);
         let back = WearBook::parse(&b.render());
         assert_eq!(back, b);
-        assert_eq!(back.get("GBA/Game"), Entry { play_secs: 99, blown_at: 2000, first_seen: 1000, wear_base: 99 });
+        assert_eq!(back.get("GBA/Game"), Entry { play_secs: 99, blown_at: 2000, first_seen: 1000, wear_base: 99, played_at: 3000 });
+    }
+
+    #[test]
+    fn sk_counts_its_lock_ons() {
+        let sk = "Mega Drive/Sonic & Knuckles";
+        let mut b = WearBook::default();
+        b.add_play(sk, 3600, 0);
+        b.add_play("Mega Drive/Sonic 3 & Knuckles", 3600, 0);
+        b.add_play("Mega Drive/Sonic 2 & Knuckles", 2 * 3600, 0);
+        b.add_play("Mega Drive/Sonic 3", 99 * 3600, 0);
+        b.add_play("GBA/Foo & Knuckles", 99 * 3600, 0);
+        assert_eq!(b.sk_wear_level(sk), 1, "4 h of S&K and its lock-ons: used; Sonic 3 alone and other consoles do not count");
+        assert_eq!(b.get(sk).play_secs, 3600);
+        assert_eq!(b.wear_level(sk), 0);
+        b.new_sk_cart(sk, 0);
+        assert_eq!(b.sk_wear_level(sk), 0, "new again, the time stays on record");
+        assert_eq!(b.get(sk).play_secs, 3600);
+        b.add_play("Mega Drive/Sonic 3 & Knuckles", 2 * 3600, 0);
+        assert_eq!(b.sk_wear_level(sk), 1);
     }
 
     #[test]
@@ -154,7 +219,7 @@ mod tests {
         assert_eq!(b.dust_level("a", t0 + 7 * DAY), 1);
         assert_eq!(b.dust_level("a", t0 + 30 * DAY), 2);
         assert_eq!(b.dust_level("a", t0 + 90 * DAY), 3);
-        b.add_play("a", 99 * 3600);
+        b.add_play("a", 99 * 3600, 0);
         assert_eq!(b.dust_level("a", t0 + 90 * DAY), 3, "playing does not clean");
         b.blow("a", t0 + 90 * DAY);
         assert_eq!(b.dust_level("a", t0 + 90 * DAY), 0);
@@ -171,11 +236,11 @@ mod tests {
     #[test]
     fn wear_levels_and_new_cart() {
         let mut b = WearBook::default();
-        b.add_play("a", 2 * 3600 - 1);
+        b.add_play("a", 2 * 3600 - 1, 0);
         assert_eq!(b.wear_level("a"), 0);
-        b.add_play("a", 1);
+        b.add_play("a", 1, 0);
         assert_eq!(b.wear_level("a"), 1);
-        b.add_play("a", 40 * 3600);
+        b.add_play("a", 40 * 3600, 0);
         assert_eq!(b.wear_level("a"), 3);
         b.see("a", DAY);
         assert!(b.dust_level("a", 200 * DAY) > 0);
@@ -189,7 +254,7 @@ mod tests {
     fn disk_round_trip() {
         let dir = std::env::temp_dir().join(format!("slot-wear-{}", std::process::id()));
         let mut b = WearBook::default();
-        b.add_play("GB/x", 5);
+        b.add_play("GB/x", 5, 0);
         b.write(&dir).unwrap();
         assert_eq!(WearBook::read(&dir), b);
         let _ = std::fs::remove_dir_all(&dir);

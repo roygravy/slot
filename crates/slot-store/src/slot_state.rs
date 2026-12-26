@@ -296,6 +296,7 @@ pub struct SlotState {
     /// The NES and SNES picture at 8:7, the shape of the console's own picture, instead of 4:3.
     pub tv_8x7_nes: bool,
     pub tv_8x7_snes: bool,
+    pub tv_8x7_md: bool,
     /// The Game Boy slot's case in Originals: 0 the DMG's grey, then the Play It Loud clear
     /// and colours (slot_ui::GB_SLOT_CASES).
     pub slot_case_gb: u8,
@@ -309,6 +310,7 @@ pub struct SlotState {
     /// 1 Dark, 2 DMG Grey (Roy 2026-11-12, st5).
     pub slot_case_nes: u8,
     pub slot_case_snes: u8,
+    pub slot_case_md: u8,
     /// The PlayStation's slot in Originals, from slot_ui::PS_SLOT_CASES (Roy 2026-11-29).
     pub slot_case_psx: u8,
     pub rumble: bool,
@@ -385,10 +387,12 @@ pub struct SlotState {
     /// The NES and SNES too, before the CRT's lines and mask (off by default: the TV look as it was).
     pub sharp_pixels_nes: bool,
     pub sharp_pixels_snes: bool,
+    pub sharp_pixels_md: bool,
     pub sharp_pixels_psx: bool,
     /// On a 3:2 panel: the NES / SNES picture across the whole screen instead of 4:3 (off by default).
     pub tv_full_nes: bool,
     pub tv_full_snes: bool,
+    pub tv_full_md: bool,
     pub tv_full_psx: bool,
     /// General's Screen Calibration row off: the panel without its calibration (to compare).
     /// Off by default (Roy 2026-11-17).
@@ -410,22 +414,28 @@ pub struct SlotState {
     /// for each on its own: NES, SNES.
     pub tv_filter_nes: bool,
     pub tv_filter_snes: bool,
+    pub tv_filter_md: bool,
     pub tv_filter_psx: bool,
     pub tv_cable_nes: TvCable,
     pub tv_cable_snes: TvCable,
+    pub tv_cable_md: TvCable,
     pub tv_cable_psx: TvCable,
     pub nes_colors: NesColors,
     /// The SNES's colours: its own RGB (Authentic), or as a Trinitron's decoder made them.
     pub snes_colors: NesColors,
+    pub md_colors: NesColors,
     pub psx_colors: NesColors,
     pub tv_scanlines_nes: bool,
     pub tv_scanlines_snes: bool,
+    pub tv_scanlines_md: bool,
     pub tv_scanlines_psx: bool,
     pub tv_mask_nes: bool,
     pub tv_mask_snes: bool,
+    pub tv_mask_md: bool,
     pub tv_mask_psx: bool,
     pub tv_afterglow_nes: bool,
     pub tv_afterglow_snes: bool,
+    pub tv_afterglow_md: bool,
     pub tv_afterglow_psx: bool,
 }
 
@@ -645,11 +655,13 @@ impl Default for SlotState {
             gbc_fill_height: false,
             tv_8x7_nes: false,
             tv_8x7_snes: false,
+            tv_8x7_md: false,
             slot_case_gb: 0,
             slot_case_gbc: SLOT_CASE_GBC_ORIGINAL,
             slot_case_gba: SLOT_CASE_GBA_ORIGINAL,
             slot_case_nes: 0,
             slot_case_snes: 0,
+            slot_case_md: 0,
             slot_case_psx: 0,
             rumble: true,
             home_wifi_enabled: false,
@@ -704,9 +716,11 @@ impl Default for SlotState {
             sharp_pixels_gba: true,
             sharp_pixels_nes: false,
             sharp_pixels_snes: false,
+            sharp_pixels_md: false,
             sharp_pixels_psx: false,
             tv_full_nes: false,
             tv_full_snes: false,
+            tv_full_md: false,
             tv_full_psx: false,
             calibration_off: true,
             gba_shape: false,
@@ -719,23 +733,29 @@ impl Default for SlotState {
             effects_saved_gba: 0,
             tv_filter_nes: true,
             tv_filter_snes: true,
+            tv_filter_md: true,
             tv_filter_psx: true,
             // The PlayStation starts clean: no cable, scanlines, mask or afterglow (Roy 2026-11-29).
             // RF out of the box, Authentic colours (Roy 2026-11-14).
             tv_cable_nes: TvCable::Rf,
             tv_cable_snes: TvCable::Rf,
+            tv_cable_md: TvCable::Rf,
             tv_cable_psx: TvCable::Off,
             nes_colors: NesColors::Authentic,
             snes_colors: NesColors::Authentic,
+            md_colors: NesColors::Authentic,
             psx_colors: NesColors::Authentic,
             tv_scanlines_nes: true,
             tv_scanlines_snes: true,
+            tv_scanlines_md: true,
             tv_scanlines_psx: false,
             tv_mask_nes: true,
             tv_mask_snes: true,
+            tv_mask_md: true,
             tv_mask_psx: false,
             tv_afterglow_nes: true,
             tv_afterglow_snes: true,
+            tv_afterglow_md: true,
             tv_afterglow_psx: false,
         }
     }
@@ -810,6 +830,34 @@ fn read_list(root: &Path, name: &str) -> Vec<Recent> {
     list
 }
 
+/// Whether a game is on the Deck or among the favourites, for the ROM Manager's page.
+pub fn on_list(root: &Path, deck: bool, platform: Platform, stem: &str) -> bool {
+    let list = read_list(root, if deck { DECK_FILE } else { FAVORITES_FILE });
+    list.iter().any(|r| r.platform == platform && r.stem == stem)
+}
+
+/// The games on the Deck or among the favourites, for the ROM Manager's list.
+pub fn list_members(root: &Path, deck: bool) -> Vec<Recent> {
+    read_list(root, if deck { DECK_FILE } else { FAVORITES_FILE })
+}
+
+/// Lays a game on the Deck or among the favourites, or takes it off: the lists' own files.
+pub fn set_on_list(root: &Path, deck: bool, platform: Platform, stem: &str, on: bool) -> std::io::Result<()> {
+    let name = if deck { DECK_FILE } else { FAVORITES_FILE };
+    let mut list = read_list(root, name);
+    list.retain(|r| !(r.platform == platform && r.stem == stem));
+    if on {
+        list.push(Recent { platform, stem: stem.to_string() });
+    }
+    write_list(root, name, &list)
+}
+
+/// Reads the Deck and the favourites again, after the ROM Manager changed them.
+pub fn reload_lists(root: &Path, s: &mut SlotState) {
+    s.favorites = read_list(root, FAVORITES_FILE);
+    s.deck = read_list(root, DECK_FILE);
+}
+
 fn write_list(root: &Path, name: &str, list: &[Recent]) -> std::io::Result<()> {
     let text: String = list
         .iter()
@@ -865,12 +913,14 @@ pub fn write_slot_state(root: &Path, s: &SlotState) -> std::io::Result<()> {
     text.push_str(&format!("gbc_fill_height={}\n", s.gbc_fill_height as u8));
     text.push_str(&format!("tv_8x7_nes={}\n", s.tv_8x7_nes as u8));
     text.push_str(&format!("tv_8x7_snes={}\n", s.tv_8x7_snes as u8));
+    text.push_str(&format!("tv_8x7_md={}\n", s.tv_8x7_md as u8));
     text.push_str(&format!("dim={}\n", s.dim));
-    text.push_str(&format!("slot_case_gb4={}\n", s.slot_case_gb));
-    text.push_str(&format!("slot_case_gbc3={}\n", s.slot_case_gbc));
-    text.push_str(&format!("slot_case_gba3={}\n", s.slot_case_gba));
+    text.push_str(&format!("slot_case_gb7={}\n", s.slot_case_gb));
+    text.push_str(&format!("slot_case_gbc5={}\n", s.slot_case_gbc));
+    text.push_str(&format!("slot_case_gba5={}\n", s.slot_case_gba));
     text.push_str(&format!("slot_case_nes={}\n", s.slot_case_nes));
     text.push_str(&format!("slot_case_snes={}\n", s.slot_case_snes));
+    text.push_str(&format!("slot_case_md={}\n", s.slot_case_md));
     text.push_str(&format!("slot_case_psx={}\n", s.slot_case_psx));
     text.push_str(&format!("cart_sgb={}\n", s.cart_sgb as u8));
     text.push_str(&format!("sgb_border={}\n", s.sgb_border));
@@ -889,32 +939,40 @@ pub fn write_slot_state(root: &Path, s: &SlotState) -> std::io::Result<()> {
         ("sharp_pixels_gba", s.sharp_pixels_gba),
         ("sharp_pixels_nes", s.sharp_pixels_nes),
         ("sharp_pixels_snes", s.sharp_pixels_snes),
+        ("sharp_pixels_md", s.sharp_pixels_md),
         ("sharp_pixels_psx", s.sharp_pixels_psx),
         ("tv_full_nes", s.tv_full_nes),
         ("tv_full_snes", s.tv_full_snes),
+        ("tv_full_md", s.tv_full_md),
         ("tv_full_psx", s.tv_full_psx),
         ("calibration_off", s.calibration_off),
         ("gba_shape", s.gba_shape),
         ("tv_filter_nes", s.tv_filter_nes),
         ("tv_filter_snes", s.tv_filter_snes),
+        ("tv_filter_md", s.tv_filter_md),
         ("tv_filter_psx", s.tv_filter_psx),
         ("tv_scanlines_nes", s.tv_scanlines_nes),
         ("tv_scanlines_snes", s.tv_scanlines_snes),
+        ("tv_scanlines_md", s.tv_scanlines_md),
         ("tv_scanlines_psx", s.tv_scanlines_psx),
         ("tv_mask_nes", s.tv_mask_nes),
         ("tv_mask_snes", s.tv_mask_snes),
+        ("tv_mask_md", s.tv_mask_md),
         ("tv_mask_psx", s.tv_mask_psx),
         ("tv_afterglow_nes", s.tv_afterglow_nes),
         ("tv_afterglow_snes", s.tv_afterglow_snes),
+        ("tv_afterglow_md", s.tv_afterglow_md),
         ("tv_afterglow_psx", s.tv_afterglow_psx),
     ] {
         text.push_str(&format!("{key}={}\n", on as u8));
     }
     text.push_str(&format!("tv_cable_nes={}\n", s.tv_cable_nes.name()));
     text.push_str(&format!("tv_cable_snes={}\n", s.tv_cable_snes.name()));
+    text.push_str(&format!("tv_cable_md={}\n", s.tv_cable_md.name()));
     text.push_str(&format!("tv_cable_psx={}\n", s.tv_cable_psx.name()));
     text.push_str(&format!("nes_colors={}\n", s.nes_colors.name()));
     text.push_str(&format!("snes_colors={}\n", s.snes_colors.name()));
+    text.push_str(&format!("md_colors={}\n", s.md_colors.name()));
     text.push_str(&format!("psx_colors={}\n", s.psx_colors.name()));
     text.push_str(&format!("show_fps={}\n", s.show_fps as u8));
     text.push_str(&format!("achievements={}\n", s.achievements as u8));
@@ -989,13 +1047,18 @@ fn parse(text: &str) -> Option<SlotState> {
     let mut gbc_fill_height = None;
     let mut tv_8x7_nes = None;
     let mut tv_8x7_snes = None;
+    let mut tv_8x7_md = None;
     let mut slot_case_gb = None;
+    let mut slot_case_gb5 = None;
+    let (mut slot_case_gb7, mut slot_case_gbc5, mut slot_case_gba5) = (None, None, None);
+    let (mut slot_case_gb6, mut slot_case_gbc4, mut slot_case_gba4): (Option<u8>, Option<u8>, Option<u8>) = (None, None, None);
     let mut slot_case_gbc = None;
     let mut slot_case_gba = None;
     let (mut old_gb2, mut old_gb, mut old_gbc, mut old_gba) = (None, None, None, None);
     let (mut old_gb3, mut old_gbc2, mut old_gba2) = (None, None, None);
     let mut slot_case_nes = None;
     let mut slot_case_snes = None;
+    let mut slot_case_md = None;
     let mut slot_case_psx = None;
     let mut cart_sgb = None;
     let mut sgb_border = None;
@@ -1050,9 +1113,11 @@ fn parse(text: &str) -> Option<SlotState> {
     let mut sharp_pixels_gba = None;
     let mut sharp_pixels_nes = None;
     let mut sharp_pixels_snes = None;
+    let mut sharp_pixels_md = None;
     let mut sharp_pixels_psx = None;
     let mut tv_full_nes = None;
     let mut tv_full_snes = None;
+    let mut tv_full_md = None;
     let mut tv_full_psx = None;
     let mut calibration_off = None;
     let mut gba_shape = None;
@@ -1063,21 +1128,27 @@ fn parse(text: &str) -> Option<SlotState> {
     let mut effects_saved_gba = None;
     let mut tv_filter_nes = None;
     let mut tv_filter_snes = None;
+    let mut tv_filter_md = None;
     let mut tv_filter_psx = None;
     let mut tv_cable_nes = None;
     let mut tv_cable_snes = None;
+    let mut tv_cable_md = None;
     let mut tv_cable_psx = None;
     let mut nes_colors = None;
     let mut snes_colors = None;
+    let mut md_colors = None;
     let mut psx_colors = None;
     let mut tv_scanlines_nes = None;
     let mut tv_scanlines_snes = None;
+    let mut tv_scanlines_md = None;
     let mut tv_scanlines_psx = None;
     let mut tv_mask_nes = None;
     let mut tv_mask_snes = None;
+    let mut tv_mask_md = None;
     let mut tv_mask_psx = None;
     let mut tv_afterglow_nes = None;
     let mut tv_afterglow_snes = None;
+    let mut tv_afterglow_md = None;
     let mut tv_afterglow_psx = None;
     for line in text.lines().filter(|l| !l.is_empty()) {
         let Some((key, value)) = line.split_once('=') else {
@@ -1110,7 +1181,15 @@ fn parse(text: &str) -> Option<SlotState> {
             "gbc_fill_height" => gbc_fill_height = flag(value),
             "tv_8x7_nes" => tv_8x7_nes = flag(value),
             "tv_8x7_snes" => tv_8x7_snes = flag(value),
+            "tv_8x7_md" => tv_8x7_md = flag(value),
             "slot_case_gb4" => slot_case_gb = value.parse::<u8>().ok(),
+            "slot_case_gb7" => slot_case_gb7 = value.parse::<u8>().ok(),
+            "slot_case_gbc5" => slot_case_gbc5 = value.parse::<u8>().ok(),
+            "slot_case_gba5" => slot_case_gba5 = value.parse::<u8>().ok(),
+            "slot_case_gb6" => slot_case_gb6 = value.parse::<u8>().ok(),
+            "slot_case_gbc4" => slot_case_gbc4 = value.parse::<u8>().ok(),
+            "slot_case_gba4" => slot_case_gba4 = value.parse::<u8>().ok(),
+            "slot_case_gb5" => slot_case_gb5 = value.parse::<u8>().ok(),
             "slot_case_gbc3" => slot_case_gbc = value.parse::<u8>().ok(),
             "slot_case_gba3" => slot_case_gba = value.parse::<u8>().ok(),
             "slot_case_gb3" => old_gb3 = value.parse::<u8>().ok().map(trimmed_case),
@@ -1124,6 +1203,7 @@ fn parse(text: &str) -> Option<SlotState> {
             "slot_case_gba" => old_gba = value.parse::<u8>().ok().map(|v| old_case(&OLD_GBA, v)),
             "slot_case_nes" => slot_case_nes = value.parse::<u8>().ok(),
             "slot_case_snes" => slot_case_snes = value.parse::<u8>().ok(),
+            "slot_case_md" => slot_case_md = value.parse::<u8>().ok(),
             "slot_case_psx" => slot_case_psx = value.parse::<u8>().ok(),
             "cart_sgb" => cart_sgb = flag(value),
             "sgb_border" => sgb_border = value.parse::<u8>().ok(),
@@ -1185,29 +1265,37 @@ fn parse(text: &str) -> Option<SlotState> {
             "sharp_pixels_gba" => sharp_pixels_gba = flag(value),
             "sharp_pixels_nes" => sharp_pixels_nes = flag(value),
             "sharp_pixels_snes" => sharp_pixels_snes = flag(value),
+            "sharp_pixels_md" => sharp_pixels_md = flag(value),
             "sharp_pixels_psx" => sharp_pixels_psx = flag(value),
             "tv_full_nes" => tv_full_nes = flag(value),
             "tv_full_snes" => tv_full_snes = flag(value),
+            "tv_full_md" => tv_full_md = flag(value),
             "tv_full_psx" => tv_full_psx = flag(value),
             "calibration_off" => calibration_off = flag(value),
             "gba_shape" => gba_shape = flag(value),
             "tv_filter_nes" => tv_filter_nes = flag(value),
             "tv_filter_snes" => tv_filter_snes = flag(value),
+            "tv_filter_md" => tv_filter_md = flag(value),
             "tv_filter_psx" => tv_filter_psx = flag(value),
             "tv_cable_nes" => tv_cable_nes = TvCable::parse(value),
             "tv_cable_snes" => tv_cable_snes = TvCable::parse(value),
+            "tv_cable_md" => tv_cable_md = TvCable::parse(value),
             "tv_cable_psx" => tv_cable_psx = TvCable::parse(value),
             "nes_colors" => nes_colors = NesColors::parse(value),
             "snes_colors" => snes_colors = NesColors::parse(value),
+            "md_colors" => md_colors = NesColors::parse(value),
             "psx_colors" => psx_colors = NesColors::parse(value),
             "tv_scanlines_nes" => tv_scanlines_nes = flag(value),
             "tv_scanlines_snes" => tv_scanlines_snes = flag(value),
+            "tv_scanlines_md" => tv_scanlines_md = flag(value),
             "tv_scanlines_psx" => tv_scanlines_psx = flag(value),
             "tv_mask_nes" => tv_mask_nes = flag(value),
             "tv_mask_snes" => tv_mask_snes = flag(value),
+            "tv_mask_md" => tv_mask_md = flag(value),
             "tv_mask_psx" => tv_mask_psx = flag(value),
             "tv_afterglow_nes" => tv_afterglow_nes = flag(value),
             "tv_afterglow_snes" => tv_afterglow_snes = flag(value),
+            "tv_afterglow_md" => tv_afterglow_md = flag(value),
             "tv_afterglow_psx" => tv_afterglow_psx = flag(value),
             "remember_position" => remember_position = flag(value),
             "start_shelf" => start_shelf = Some(value.to_string()).filter(|v| !v.is_empty()),
@@ -1247,12 +1335,32 @@ fn parse(text: &str) -> Option<SlotState> {
         gbc_fill_height: gbc_fill_height.unwrap_or(gb_fill_height.unwrap_or(false)),
         tv_8x7_nes: tv_8x7_nes.unwrap_or(false),
         tv_8x7_snes: tv_8x7_snes.unwrap_or(false),
-        slot_case_gb: slot_case_gb.or(old_gb3).or(old_gb2).or(old_gb).unwrap_or(0),
-        slot_case_gbc: slot_case_gbc.or(old_gbc2).or(old_gbc).unwrap_or(SLOT_CASE_GBC_ORIGINAL),
-        slot_case_gba: slot_case_gba.or(old_gba2).or(old_gba).unwrap_or(SLOT_CASE_GBA_ORIGINAL),
-        slot_case_nes: slot_case_nes.unwrap_or(0),
-        slot_case_snes: slot_case_snes.unwrap_or(0),
-        slot_case_psx: slot_case_psx.unwrap_or(0),
+        tv_8x7_md: tv_8x7_md.unwrap_or(false),
+        // gb5 counts 33 colours a model (Dark and Light added, Roy 2026-12-19); older keys 31
+        // gb7 counts 31 colours a model (Dark went too, it was the black: 2026-12-21); gb6 counted
+        // 32 (Light went), gb5 33, older keys 31
+        slot_case_gb: slot_case_gb7.unwrap_or_else(|| {
+            let v = slot_case_gb6.map(|v| (v / 32, v % 32)).unwrap_or_else(|| {
+                let v = slot_case_gb5
+                    .or(slot_case_gb.or(old_gb3).or(old_gb2).or(old_gb).map(|v| if v >= 31 { v + 2 } else { v }))
+                    .unwrap_or(0);
+                (v / 33, light_to_grey(v % 33))
+            });
+            v.0 * 31 + dark_to_black(v.1)
+        }),
+        slot_case_gbc: slot_case_gbc5.unwrap_or_else(|| {
+            dark_to_black(slot_case_gbc4.unwrap_or_else(|| light_to_grey(slot_case_gbc.or(old_gbc2).or(old_gbc).unwrap_or(SLOT_CASE_GBC_ORIGINAL))))
+        }),
+        slot_case_gba: slot_case_gba5.unwrap_or_else(|| {
+            dark_to_black(slot_case_gba4.unwrap_or_else(|| light_to_grey(slot_case_gba.or(old_gba2).or(old_gba).unwrap_or(SLOT_CASE_GBA_ORIGINAL))))
+        }),
+        // DMG Grey left the NES/SNES studio when Light became the same grey (2026-12-21):
+        // the old Grey (2) is now Light (2), the old Light (3) too.
+        slot_case_nes: slot_case_nes.map_or(0, |c| c.min(2)),
+        slot_case_snes: slot_case_snes.map_or(0, |c| c.min(2)),
+        slot_case_md: slot_case_md.unwrap_or(0),
+        // PlayStation: Dark (6) went, it was Net Yaroze (2); Light (7) is 6 now
+        slot_case_psx: slot_case_psx.map_or(0, |c| match c { 6 => 2, 7.. => 6, c => c }),
         cart_sgb: cart_sgb.unwrap_or(false),
         sgb_border: sgb_border.unwrap_or(0),
         rumble: rumble.unwrap_or(fallback.rumble),
@@ -1319,9 +1427,11 @@ fn parse(text: &str) -> Option<SlotState> {
         sharp_pixels_gba: sharp_pixels_gba.unwrap_or(fallback.sharp_pixels_gba),
         sharp_pixels_nes: sharp_pixels_nes.unwrap_or(fallback.sharp_pixels_nes),
         sharp_pixels_snes: sharp_pixels_snes.unwrap_or(fallback.sharp_pixels_snes),
+        sharp_pixels_md: sharp_pixels_md.unwrap_or(fallback.sharp_pixels_md),
         sharp_pixels_psx: sharp_pixels_psx.unwrap_or(fallback.sharp_pixels_psx),
         tv_full_nes: tv_full_nes.unwrap_or(fallback.tv_full_nes),
         tv_full_snes: tv_full_snes.unwrap_or(fallback.tv_full_snes),
+        tv_full_md: tv_full_md.unwrap_or(fallback.tv_full_md),
         tv_full_psx: tv_full_psx.unwrap_or(fallback.tv_full_psx),
         calibration_off: calibration_off.unwrap_or(fallback.calibration_off),
         gba_shape: gba_shape.unwrap_or(fallback.gba_shape),
@@ -1335,21 +1445,27 @@ fn parse(text: &str) -> Option<SlotState> {
         effects_saved_gba: effects_saved_gba.unwrap_or(fallback.effects_saved_gba),
         tv_filter_nes: tv_filter_nes.unwrap_or(fallback.tv_filter_nes),
         tv_filter_snes: tv_filter_snes.unwrap_or(fallback.tv_filter_snes),
+        tv_filter_md: tv_filter_md.unwrap_or(fallback.tv_filter_md),
         tv_filter_psx: tv_filter_psx.unwrap_or(fallback.tv_filter_psx),
         tv_cable_nes: tv_cable_nes.unwrap_or(fallback.tv_cable_nes),
         tv_cable_snes: tv_cable_snes.unwrap_or(fallback.tv_cable_snes),
+        tv_cable_md: tv_cable_md.unwrap_or(fallback.tv_cable_md),
         tv_cable_psx: tv_cable_psx.unwrap_or(fallback.tv_cable_psx),
         nes_colors: nes_colors.unwrap_or(fallback.nes_colors),
         snes_colors: snes_colors.unwrap_or(fallback.snes_colors),
+        md_colors: md_colors.unwrap_or(fallback.md_colors),
         psx_colors: psx_colors.unwrap_or(fallback.psx_colors),
         tv_scanlines_nes: tv_scanlines_nes.unwrap_or(fallback.tv_scanlines_nes),
         tv_scanlines_snes: tv_scanlines_snes.unwrap_or(fallback.tv_scanlines_snes),
+        tv_scanlines_md: tv_scanlines_md.unwrap_or(fallback.tv_scanlines_md),
         tv_scanlines_psx: tv_scanlines_psx.unwrap_or(fallback.tv_scanlines_psx),
         tv_mask_nes: tv_mask_nes.unwrap_or(fallback.tv_mask_nes),
         tv_mask_snes: tv_mask_snes.unwrap_or(fallback.tv_mask_snes),
+        tv_mask_md: tv_mask_md.unwrap_or(fallback.tv_mask_md),
         tv_mask_psx: tv_mask_psx.unwrap_or(fallback.tv_mask_psx),
         tv_afterglow_nes: tv_afterglow_nes.unwrap_or(fallback.tv_afterglow_nes),
         tv_afterglow_snes: tv_afterglow_snes.unwrap_or(fallback.tv_afterglow_snes),
+        tv_afterglow_md: tv_afterglow_md.unwrap_or(fallback.tv_afterglow_md),
         tv_afterglow_psx: tv_afterglow_psx.unwrap_or(fallback.tv_afterglow_psx),
     })
 }
@@ -1435,6 +1551,17 @@ fn trimmed_case(old: u8) -> u8 {
     model * 31 + new
 }
 
+/// A case index inside one model's 33 colours (last = Light) to the 32 now: Light is DMG Grey.
+fn light_to_grey(i: u8) -> u8 {
+    if i == 32 { 0 } else { i }
+}
+
+/// A case index inside one model's 32 colours (last = Dark) to the 31 now: Dark is the model's
+/// black, the same colour (Play It Loud Black, Black, Black, Onyx: all the 14th).
+fn dark_to_black(i: u8) -> u8 {
+    if i == 31 { 13 } else { i }
+}
+
 fn pocket_light_case(old: u8) -> u8 {
     match old {
         0..=22 => old,
@@ -1445,5 +1572,92 @@ fn pocket_light_case(old: u8) -> u8 {
         30 => 23, // Light Clear Yellow
         31..=34 => old - 7,
         _ => 0,
+    }
+}
+
+/// The SNES's screen settings, or the Mega Drive's own set of the same ones (Roy 19-dec: its
+/// own settings, exactly the SNES's), to change.
+pub struct SnesScreen<'a> {
+    pub tv_8x7: &'a mut bool,
+    pub sharp_pixels: &'a mut bool,
+    pub tv_full: &'a mut bool,
+    pub tv_filter: &'a mut bool,
+    pub tv_cable: &'a mut TvCable,
+    pub colors: &'a mut NesColors,
+    pub tv_scanlines: &'a mut bool,
+    pub tv_mask: &'a mut bool,
+    pub tv_afterglow: &'a mut bool,
+}
+
+/// The same settings, as they stand.
+#[derive(Clone, Copy)]
+pub struct SnesScreenNow {
+    pub tv_8x7: bool,
+    pub sharp_pixels: bool,
+    pub tv_full: bool,
+    pub tv_filter: bool,
+    pub tv_cable: TvCable,
+    pub colors: NesColors,
+    pub tv_scanlines: bool,
+    pub tv_mask: bool,
+    pub tv_afterglow: bool,
+}
+
+impl SlotState {
+    pub fn snes_screen_now(&self, md: bool) -> SnesScreenNow {
+        if md {
+            SnesScreenNow {
+                tv_8x7: self.tv_8x7_md,
+                sharp_pixels: self.sharp_pixels_md,
+                tv_full: self.tv_full_md,
+                tv_filter: self.tv_filter_md,
+                tv_cable: self.tv_cable_md,
+                colors: self.md_colors,
+                tv_scanlines: self.tv_scanlines_md,
+                tv_mask: self.tv_mask_md,
+                tv_afterglow: self.tv_afterglow_md,
+            }
+        } else {
+            SnesScreenNow {
+                tv_8x7: self.tv_8x7_snes,
+                sharp_pixels: self.sharp_pixels_snes,
+                tv_full: self.tv_full_snes,
+                tv_filter: self.tv_filter_snes,
+                tv_cable: self.tv_cable_snes,
+                colors: self.snes_colors,
+                tv_scanlines: self.tv_scanlines_snes,
+                tv_mask: self.tv_mask_snes,
+                tv_afterglow: self.tv_afterglow_snes,
+            }
+        }
+    }
+
+    /// The SNES's screen settings, or with `md` the Mega Drive's.
+    pub fn snes_screen(&mut self, md: bool) -> SnesScreen<'_> {
+        if md {
+            SnesScreen {
+                tv_8x7: &mut self.tv_8x7_md,
+                sharp_pixels: &mut self.sharp_pixels_md,
+                tv_full: &mut self.tv_full_md,
+                tv_filter: &mut self.tv_filter_md,
+                tv_cable: &mut self.tv_cable_md,
+                colors: &mut self.md_colors,
+                tv_scanlines: &mut self.tv_scanlines_md,
+                tv_mask: &mut self.tv_mask_md,
+                tv_afterglow: &mut self.tv_afterglow_md,
+            }
+        } else {
+            SnesScreen {
+                tv_8x7: &mut self.tv_8x7_snes,
+                sharp_pixels: &mut self.sharp_pixels_snes,
+                tv_full: &mut self.tv_full_snes,
+                tv_filter: &mut self.tv_filter_snes,
+                tv_cable: &mut self.tv_cable_snes,
+                colors: &mut self.snes_colors,
+                tv_scanlines: &mut self.tv_scanlines_snes,
+                tv_mask: &mut self.tv_mask_snes,
+                tv_afterglow: &mut self.tv_afterglow_snes,
+            }
+        }
     }
 }

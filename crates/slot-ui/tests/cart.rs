@@ -170,16 +170,16 @@ fn the_label_is_the_filename_without_its_tags() {
     let cases = [
         (
             "Pokemon - Emerald Version (USA, Europe)",
-            "Pokemon Emerald Version",
+            "Pokemon: Emerald Version",
         ),
         (
             "Pokemon - LeafGreen Version (USA, Europe) (Rev 1)",
-            "Pokemon LeafGreen Version",
+            "Pokemon: LeafGreen Version",
         ),
         ("Shrek (USA) (Rev 6)", "Shrek"),
         ("Metroid Fusion", "Metroid Fusion"),
         ("Button Test", "Button Test"),
-        ("Pokemon - Corrupt", "Pokemon Corrupt"),
+        ("Pokemon - Corrupt", "Pokemon: Corrupt"),
         ("Some Game [!]", "Some Game"),
         ("Spaced   Out  (USA)", "Spaced Out"),
     ];
@@ -193,7 +193,7 @@ fn an_unspaced_hyphen_survives() {
     assert_eq!(clean_label("Spider-Man 2 (USA)"), "Spider-Man 2");
     assert_eq!(
         clean_label("Wario Land 4 - Time Attack"),
-        "Wario Land 4 Time Attack"
+        "Wario Land 4: Time Attack"
     );
 }
 
@@ -212,7 +212,7 @@ fn the_header_title_no_longer_reaches_the_label() {
         "POKEMON EMER",
     );
     let cart = &scan(d.path()).unwrap()[0];
-    assert_eq!(label_text(cart), "Pokemon Emerald Version");
+    assert_eq!(label_text(cart), "Pokemon: Emerald Version");
 }
 
 #[test]

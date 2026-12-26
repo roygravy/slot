@@ -117,7 +117,12 @@ fn open_named(
     link: Option<u8>,
     paths: &[PathBuf],
 ) -> Option<Box<dyn RetroCore>> {
-    let bios = root::bios_dir(root);
+    let mut bios = root::bios_dir(root);
+    if core == Core::GenesisPlusGx {
+        if let Some(dir) = LOCK_ON_DIR.lock().ok().and_then(|d| d.clone()) {
+            bios = dir;
+        }
+    }
     let saves = root::saves_dir(root);
     for path in paths {
         if !path.exists() {
@@ -135,7 +140,12 @@ fn open_named(
                 path,
                 &bios,
                 &saves,
-                &[("pcsx_rearmed_show_bios_bootlogo", "enabled")],
+                &[
+                    ("pcsx_rearmed_show_bios_bootlogo", "enabled"),
+                    // Slot hands the core no defaults of its own, so without this the core has no
+                    // memory card at all: the card data goes to the frontend (saved as .sav).
+                    ("pcsx_rearmed_memcard1", "libretro"),
+                ],
             )
         } else if core == Core::Gambatte {
             LibretroCore::open_with_options(
@@ -175,6 +185,64 @@ fn open_named(
     None
 }
 
+/// Folder the Mega Drive core takes as its system folder while a lock-on is set up.
+static LOCK_ON_DIR: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// The name a Sonic game locked on to Sonic & Knuckles is kept under (resume state, save states,
+/// battery save), so that a plain Sonic 3 and Sonic 3 & Knuckles never load each other's.
+pub fn lock_on_stem(sonic_stem: &str) -> String {
+    format!("{sonic_stem} & Knuckles")
+}
+
+/// Sonic & Knuckles' lock-on of two ROMs, given in either order: the Sonic & Knuckles game and a
+/// Sonic 1, 2 or 3. The core runs the Sonic ROM and reads the other as `sk.bin` (plus
+/// `sk2chip.bin` for Sonic 2) from the BIOS folder: `sk.bin` is made from it here
+/// in a temporary folder, `sk2chip.bin` has to be there already. Gives the core option to set and the Sonic ROM to run,
+/// or None when it cannot lock on (then the cart plays as it is).
+pub fn md_lock_on(root: &Path, a: &Path, b: &Path) -> Option<((&'static str, &'static str), PathBuf)> {
+    use slot_store::md;
+    let name = |p: &Path| md::title(p).map(|t| t.to_ascii_uppercase());
+    let (sk, sonic) = if name(a).as_deref() == Some("SONIC & KNUCKLES") { (a, b) } else { (b, a) };
+    if name(sk).as_deref() != Some("SONIC & KNUCKLES") {
+        return None;
+    }
+    let is_zip = sonic.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip"));
+    let title = name(sonic)?;
+    let which = title.strip_prefix("SONIC THE HEDGEHOG")?.trim();
+    // Sonic 3 does not lock on from a zip.
+    if !matches!(which, "" | "2" | "3") || (which == "3" && is_zip) {
+        return None;
+    }
+    if let Ok(mut d) = LOCK_ON_DIR.lock() {
+        *d = None;
+    }
+    let bios = root::bios_dir(root);
+    if !bios.join("sk2chip.bin").is_file() {
+        return None;
+    }
+    let bytes = md::plain_rom(std::fs::read(sk).ok()?);
+    // The core looks for sk.bin next to the BIOS files. It is made in a temporary folder that
+    // links to them, so that nothing extra shows up in the BIOS folder on the card.
+    let dir = std::env::temp_dir().join("slot-lock-on");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).ok()?;
+    for entry in std::fs::read_dir(&bios).ok()?.flatten() {
+        let from = entry.path();
+        if from.is_file() && entry.file_name() != "sk.bin" {
+            let to = dir.join(entry.file_name());
+            #[cfg(unix)]
+            let _ = std::os::unix::fs::symlink(&from, &to);
+            #[cfg(not(unix))]
+            let _ = std::fs::copy(&from, &to);
+        }
+    }
+    std::fs::write(dir.join("sk.bin"), &bytes).ok()?;
+    if let Ok(mut d) = LOCK_ON_DIR.lock() {
+        *d = Some(dir);
+    }
+    Some((("genesis_plus_gx_lock_on", "sonic & knuckles"), sonic.to_path_buf()))
+}
+
 pub fn palette_for(
     chosen: Option<GbPalette>,
     platform: Platform,
@@ -187,7 +255,7 @@ pub fn palette_for(
     let fits = match platform {
         Platform::Gb => true,
         Platform::Gbc => dmg_only(rom),
-        Platform::Gba | Platform::Nes | Platform::Snes | Platform::Psx => false,
+        Platform::Gba | Platform::Nes | Platform::Snes | Platform::Psx | Platform::Md => false,
     };
     chosen.filter(|_| link.is_none() && fits)
 }
@@ -236,7 +304,7 @@ pub fn colour_option(
             "gambatte_gbc_color_correction",
             if on { "GBC only" } else { "disabled" },
         )),
-        Core::Fceumm | Core::Snes9x | Core::PcsxRearmed => None,
+        Core::Fceumm | Core::Snes9x | Core::PcsxRearmed | Core::GenesisPlusGx => None,
     }
 }
 
@@ -284,7 +352,7 @@ pub fn lcd_ghosting_option(
                 (true, _) => "lcd_ghosting",
             },
         )),
-        Core::Fceumm | Core::Snes9x | Core::PcsxRearmed => None,
+        Core::Fceumm | Core::Snes9x | Core::PcsxRearmed | Core::GenesisPlusGx => None,
     }
 }
 
@@ -329,6 +397,16 @@ pub fn tv_options(
                 TvCable::Rf => "rf",
                 TvCable::Composite => "composite",
                 TvCable::SVideo => "s-video",
+                TvCable::Rgb => "rgb",
+            },
+        )],
+        // Genesis Plus GX has the same Blargg filter as Snes9x; it has no aerial, composite stands in.
+        Core::GenesisPlusGx => vec![(
+            "genesis_plus_gx_blargg_ntsc_filter",
+            match cable {
+                TvCable::Off => "disabled",
+                TvCable::Rf | TvCable::Composite => "composite",
+                TvCable::SVideo => "svideo",
                 TvCable::Rgb => "rgb",
             },
         )],
@@ -418,7 +496,7 @@ pub fn gb_palette_options(which: Core, palette: GbPalette) -> Vec<(&'static str,
                 gambatte_palette_name(palette),
             ),
         ],
-        Core::Gpsp | Core::Fceumm | Core::Snes9x | Core::PcsxRearmed => Vec::new(),
+        Core::Gpsp | Core::Fceumm | Core::Snes9x | Core::PcsxRearmed | Core::GenesisPlusGx => Vec::new(),
     }
 }
 
@@ -430,7 +508,7 @@ pub fn gb_grey_options(which: Core) -> Vec<(&'static str, String)> {
             ("mgba_gb_colors", "Grayscale".to_string()),
         ],
         Core::Gambatte => vec![("gambatte_gb_colorization", "disabled".to_string())],
-        Core::Gpsp | Core::Fceumm | Core::Snes9x | Core::PcsxRearmed => Vec::new(),
+        Core::Gpsp | Core::Fceumm | Core::Snes9x | Core::PcsxRearmed | Core::GenesisPlusGx => Vec::new(),
     }
 }
 
@@ -448,7 +526,7 @@ pub fn gb_palette_off_options(which: Core) -> Vec<(&'static str, String)> {
                 "GBC - Dark Green".to_string(),
             ),
         ],
-        Core::Gpsp | Core::Fceumm | Core::Snes9x | Core::PcsxRearmed => Vec::new(),
+        Core::Gpsp | Core::Fceumm | Core::Snes9x | Core::PcsxRearmed | Core::GenesisPlusGx => Vec::new(),
     }
 }
 

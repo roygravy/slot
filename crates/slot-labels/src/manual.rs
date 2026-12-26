@@ -33,7 +33,7 @@ fn folder(platform: Platform) -> Option<&'static str> {
         Platform::Gba => Some("gba"),
         Platform::Snes => Some("snes"),
         Platform::Psx => Some("ps1"),
-        Platform::Nes => None,
+        Platform::Nes | Platform::Md => None,
     }
 }
 
@@ -45,6 +45,7 @@ fn archive_item(platform: Platform) -> &'static str {
         Platform::Gba => "NintendoGameBoyAdvanceManuals",
         Platform::Snes => "SNESManuals",
         Platform::Nes => "NESManuals",
+        Platform::Md => "SEGAGenesisMegaDriveManuals",
         Platform::Psx => "",
     }
 }
@@ -143,14 +144,18 @@ fn find_in(names: &[&String], prefix: &str, stem: &str) -> Option<String> {
         return Some((*n).clone());
     }
     let want = source::title(stem);
-    names
-        .iter()
-        .filter(|n| {
-            let n = bare(n);
-            n.contains("USA") && !n.contains("(Beta") && !n.contains("(Proto")
-        })
-        .find(|n| source::title(&bare(n)) == want)
-        .map(|n| (*n).clone())
+    // The American manual; else the one sold the world over (Sonic 2 is "(World)"), which the
+    // American box held too.
+    ["USA", "World"].iter().find_map(|region| {
+        names
+            .iter()
+            .filter(|n| {
+                let n = bare(n);
+                n.contains(region) && !n.contains("(Beta") && !n.contains("(Proto")
+            })
+            .find(|n| source::title(&bare(n)) == want)
+            .map(|n| (*n).clone())
+    })
 }
 
 fn escape(name: &str, keep: &[char]) -> String {
@@ -606,14 +611,16 @@ impl<'a> Pdf<'a> {
 
     /// Whether a page is a spread, two pages side by side (from its box, else from its scan's
     /// shape: some manuals sit a whole open spread on an ordinary page box). No fetching.
-    pub(crate) fn page_wide(&mut self, page: &Obj) -> bool {
+    /// A page wider than `ratio` times its height: the Mega Drive's spreads of two upright
+    /// pages stand only a little wider than high.
+    pub(crate) fn page_wider(&mut self, page: &Obj, ratio: f64) -> bool {
         if let Some(Obj::Array(b)) = page.get("MediaBox").cloned().and_then(|b| self.resolve(&b).ok()) {
             let n: Vec<f64> = b.iter().filter_map(Obj::num).collect();
-            if n.len() == 4 && (n[3] - n[1]).abs() > 1.0 && (n[2] - n[0]).abs() / (n[3] - n[1]).abs() > 1.9 {
+            if n.len() == 4 && (n[3] - n[1]).abs() > 1.0 && (n[2] - n[0]).abs() / (n[3] - n[1]).abs() > ratio {
                 return true;
             }
         }
-        self.page_scan_shape(page).is_some_and(|(w, h)| h > 0.0 && w / h > 1.9)
+        self.page_scan_shape(page).is_some_and(|(w, h)| h > 0.0 && w / h > ratio)
     }
 
     /// Width and height of a page's largest picture.

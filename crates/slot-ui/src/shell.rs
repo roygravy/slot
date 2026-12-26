@@ -33,22 +33,21 @@ const fn shell(colour: [u8; 3], finish: Finish) -> Shell {
 }
 
 const EXACT: &[(&str, Shell)] = &[
-    ("AXV", shell([0xc2, 0x33, 0x2e], Finish::Translucent)),
+    ("AXV", shell([0xc0, 0x28, 0x2c], Finish::Translucent)),
     ("AXP", shell([0x2f, 0x5c, 0xc0], Finish::Translucent)),
-    ("BPE", shell([0x39, 0x9c, 0x3c], Finish::Translucent)),
+    ("BPE", shell([0x24, 0x9c, 0x60], Finish::Translucent)),
     ("BPR", shell([0xd8, 0x52, 0x24], Finish::Solid)),
     ("BPG", shell([0x63, 0xb0, 0x44], Finish::Solid)),
-    ("U3I", CLEAR),
-    ("U32", CLEAR),
-    ("U33", CLEAR),
+    ("U3I", GB_CLEAR_SHELL),
+    ("U32", GB_CLEAR_SHELL),
+    ("U33", GB_CLEAR_SHELL),
     ("V49", shell([0xa9, 0x51, 0x3b], Finish::Solid)),
     ("KYGE", YOSHI),
     ("KYGP", YOSHI),
-    ("RZW", shell([0x5f, 0x62, 0x64], Finish::Translucent)),
+    ("RZW", GB_CLEAR_SHELL),
     ("RZWJ", shell([0xec, 0xee, 0xe8], Finish::Solid)),
 ];
 
-const CLEAR: Shell = shell([0xd9, 0xdb, 0xd8], Finish::Translucent);
 const YOSHI: Shell = shell([0x2f, 0x8f, 0x4e], Finish::Solid);
 
 const FAMILY: &[(u8, Shell)] = &[(b'M', shell([0xc6, 0xc6, 0xc9], Finish::Solid))];
@@ -56,6 +55,8 @@ const FAMILY: &[(u8, Shell)] = &[(b'M', shell([0xc6, 0xc6, 0xc9], Finish::Solid)
 /// The NES's and the American SNES's mid grey.
 pub const TV_GREY_SHELL: Shell = shell([0x86, 0x86, 0x8a], Finish::Solid);
 /// The Super Famicom's and the European SNES's light grey.
+/// The Genesis / Mega Drive cart's black plastic (as the in-console preview, 0x2e2c2c).
+pub const MD_SHELL: Shell = shell([0x26, 0x26, 0x2a], Finish::Solid); // real black: the Zelda / black Game Boy cart's (Roy 19-dec)
 pub const SFC_SHELL: Shell = shell([0xc6, 0xc6, 0xc9], Finish::Solid);
 pub const DMG_SHELL: Shell = shell([0x9a, 0x97, 0x8f], Finish::Solid);
 
@@ -119,6 +120,8 @@ pub fn original_shell(cart: &Cart) -> Shell {
         Platform::Gb | Platform::Gbc => gb_original(cart),
         Platform::Nes if is_gold_zelda(&cart.stem) => GOLD_SHELL,
         Platform::Nes | Platform::Psx => TV_GREY_SHELL,
+        // Every Genesis / Mega Drive cart is black.
+        Platform::Md => MD_SHELL,
         Platform::Snes => match crate::cart::mould_of(cart) {
             crate::Mould::SnesPal => SFC_SHELL,
             _ => TV_GREY_SHELL,
@@ -247,10 +250,8 @@ pub fn shell_presets() -> Vec<(&'static str, Shell)> {
         ("Pokémon Emerald", "BPE"),
         ("Pokémon FireRed", "BPR"),
         ("Pokémon LeafGreen", "BPG"),
-        ("Boktai clear", "U3I"),
         ("Drill Dozer red", "V49"),
         ("Yoshi green", "KYGE"),
-        ("WarioWare smoke", "RZW"),
         ("Made in Wario white", "RZWJ"),
     ];
     const GB: &[(&str, &str)] = &[

@@ -17,6 +17,8 @@ pub struct Setup {
     pub user: String,
     pub token: String,
     pub root: PathBuf,
+    /// The system's folder name, for the file the GRAVY Manager reads.
+    pub dir: &'static str,
 }
 
 static SETUP: Mutex<Option<Setup>> = Mutex::new(None);
@@ -238,6 +240,8 @@ pub struct Runner {
     // The callback's `ud`: a pointer to the core, which outlives the runner.
     _core: Box<*const (dyn RetroCore + 'static)>,
     unlocked: u32,
+    /// Where the set's stand is kept for the GRAVY Manager.
+    earned: PathBuf,
     root: PathBuf,
     carry: f32,
     game_id: u32,
@@ -336,6 +340,8 @@ impl Runner {
         // A disc is far too big to read whole: rcheevos reads the few sectors it needs.
         let disc = setup.console == Console::PlayStation;
         let bytes = if disc { Vec::new() } else { std::fs::read(rom).ok()? };
+        // RetroAchievements knows the plain Mega Drive ROM, not an interleaved .smd.
+        let bytes = if setup.console == Console::MegaDrive { slot_store::md::plain_rom(bytes) } else { bytes };
         let version = std::fs::read_to_string(setup.root.join("System/version.txt")).unwrap_or_default();
         let version = version.trim().trim_start_matches('v');
         let mut session = Session::new(&setup.user, &setup.token, if version.is_empty() { "1.3" } else { version })?;
@@ -363,6 +369,11 @@ impl Runner {
             played: 0,
             this_run: 0,
             site_taken: false,
+            earned: setup
+                .root
+                .join(slot_store::ACHIEVEMENTS_DIR)
+                .join(setup.dir)
+                .join(rom.with_extension("tsv").file_name()?),
             root: setup.root,
             carry: 0.0,
             tick: Instant::now(),
@@ -395,6 +406,12 @@ impl Runner {
         let mut st = STATUS.lock().unwrap();
         if changed || st.list.is_empty() {
             st.list = self.session.client().achievements();
+            if !st.list.is_empty() {
+                if let Some(dir) = self.earned.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                let _ = slot_store::atomic_write(&self.earned, earned(&st.list).as_bytes());
+            }
         }
         st.toasts.extend(events.into_iter().filter(|e| matches!(e, Event::Unlocked { .. })));
         if self.game_id != info.game_id && info.game_id != 0 {
@@ -448,6 +465,25 @@ impl Runner {
         st.info = Some(info);
         st.paused = !run;
     }
+}
+
+/// The set as the GRAVY Manager reads it (see [`slot_store::ACHIEVEMENTS_DIR`]).
+fn earned(list: &[Achievement]) -> String {
+    let mut got: Vec<&Achievement> = list.iter().filter(|a| a.unlocked).collect();
+    got.sort_by_key(|a| std::cmp::Reverse(a.unlock_time));
+    let points = |l: &mut dyn Iterator<Item = u32>| l.sum::<u32>();
+    let mut out = format!(
+        "{}\t{}\t{}\t{}\n",
+        got.len(),
+        list.len(),
+        points(&mut got.iter().map(|a| a.points)),
+        points(&mut list.iter().map(|a| a.points)),
+    );
+    for a in got.iter().take(12) {
+        let title: String = a.title.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+        out.push_str(&format!("{}\t{}\t{}\t{title}\n", a.badge, a.unlock_time, a.points));
+    }
+    out
 }
 
 /// This game has achievements and they are counting.

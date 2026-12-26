@@ -15,6 +15,28 @@ pub fn cover_label(path: &Path, w: u32, h: u32) -> Option<Vec<u8>> {
     cover_rgba(&src, sw, sh, w, h)
 }
 
+/// As [`cover_label`] with the well `times` as large: the label's own proportions as at the
+/// shelf's size, whatever the size of the picture.
+pub fn cover_label_large(path: &Path, w: u32, h: u32, times: u32) -> Option<Vec<u8>> {
+    let (src, sw, sh) = decode(path)?;
+    let (tw, th) = (w * times, h * times);
+    if matches!((sw, sh), (221, 109) | (221, 99)) && (w, h) == (224, 102) {
+        return Some(stretch_rgba(&src, sw, sh, tw, th));
+    }
+    // A picture smaller than the well is drawn out smoothly, not in blocks.
+    if sw < tw || sh < th {
+        let k = (tw as f32 / sw as f32).max(th as f32 / sh as f32);
+        let (ox, oy) = ((sw as f32 - tw as f32 / k) / 2.0, (sh as f32 - th as f32 / k) / 2.0);
+        return Some(
+            (0..th)
+                .flat_map(|y| (0..tw).map(move |x| (x, y)))
+                .flat_map(|(x, y)| crate::cart::sample(&src, sw, sh, ox + (x as f32 + 0.5) / k, oy + (y as f32 + 0.5) / k))
+                .collect(),
+        );
+    }
+    cover_rgba(&src, sw, sh, tw, th)
+}
+
 /// A state's photo as the game's screen draws it: a frame the size of its canvas (the
 /// GBA's for the Game Boys, a TV console's own) is kept pixel for pixel; an older TV photo,
 /// kept at 256 columns, is drawn back out to the canvas; anything else covers `w`x`h`.

@@ -6,9 +6,9 @@ mod buttons_help;
 mod cheat_page;
 mod manual_page;
 pub use bitmaps::{
-    link_port, link_port_light, ps_atlas, ps_atlas_case, slot_ps, PS_SLOT_CASES, PS_GOLD, PS_ATLAS_W, PS_ATLAS_H, nes_lid, nes_lid_orig, power_knob, power_tab, slot_back, slot_back_gb, slot_back_light, slot_front, slot_front_gb, slot_front_light, slot_orig, slot_gb_case, slot_gbc_theme, slot_tv, slot_tv_grey, nes_lid_grey, nes_lid_gold, slot_fav_gold, slot_model, FAV_GOLD_KINDS, TV_SLOT_CASES, Mould, SlotCase, SlotFinish, GB_SLOT_CASES, GB_SLOT_MODELS, GBC_SLOT_FIRST, GBC_SLOT_MODELS, GBA_SLOT_FIRST, GBA_SLOT_MODELS,
-    SgbModel, sgb_band, sgb_zoom_face,
-    NES_LID_W, POWER_KNOB_H, POWER_KNOB_W, POWER_TAB_H, POWER_TAB_W, SGB_BAND_H, SLOT_H, SLOT_W,
+    link_port, link_port_light, sk_band, SK_BAND_H, SK_SCALE, SK_TOP, SK_LID_H, SK_LID_FRAMES, MD_SK_CART_W, MD_SK_CART_H, MD_CART_W, MD_CART_H, ps_atlas, ps_atlas_case, slot_ps, PS_SLOT_CASES, PS_GOLD, PS_LIGHT, PS_DARK, PS_ATLAS_W, PS_ATLAS_H, nes_lid, nes_lid_orig, power_knob, power_tab, power_stem_behind, power_tab_behind, slot_back, slot_back_gb, slot_back_light, slot_front, slot_front_gb, slot_front_light, slot_orig, slot_gb_case, slot_gbc_theme, slot_tv, slot_tv_grey, slot_md, nes_lid_grey, nes_lid_gold, slot_fav_gold, slot_model, FAV_GOLD_KINDS, TV_SLOT_CASES, MD_SLOT_CASES, slot_theme_case, Mould, SlotCase, SlotFinish, GB_SLOT_CASES, GB_SLOT_MODELS, GBC_SLOT_FIRST, GBC_SLOT_MODELS, GBA_SLOT_FIRST, GBA_SLOT_MODELS,
+    SgbModel, PinballModel, SkModel, sk_face, sgb_band, sgb_zoom_face,
+    NES_LID_W, POWER_KNOB_H, POWER_KNOB_W, POWER_STEM_H, POWER_STEM_W, POWER_TAB_BEHIND_H, POWER_TAB_BEHIND_W, POWER_TAB_H, POWER_TAB_W, SGB_BAND_H, MD_BAND_H, MD_RISE, SLOT_H, SLOT_W,
 };
 mod backdrop;
 mod barcode;
@@ -22,7 +22,7 @@ mod draw;
 mod disc;
 mod dust;
 mod wear;
-pub use wear::{wear_disc, wear_label, wear_plastic};
+pub use wear::{wear_disc, wear_label, wear_label_shaped, wear_plastic, wear_plastic_shaped};
 pub use dust::{dust_face, puff_dot_face};
 mod footer;
 mod hud;
@@ -52,7 +52,7 @@ mod toast;
 pub use about::{about_book_faces, about_face, about_sheet_faces, draw_about, ABOUT_ROWS, SHEET_LINES, SHEET_PAGES};
 pub use backdrop::{
     bezel_face, default_background, default_game_bezel_face, draw_backdrop, draw_ground,
-    game_bezel_face, light_background, wallpaper_face,
+    game_bezel_face, light_background, wallpaper_face, frost_face,
 };
 pub use barcode::{code39, CODE39_NARROW, CODE39_WIDE};
 pub use battery::{battery_face, draw_gauge, BOLT_PX, GAUGE_H, GAUGE_W, WALL};
@@ -68,9 +68,9 @@ pub use buttons_help::{
     LEGEND_Y as MENU_LEGEND_Y,
 };
 pub use cart::{
-    cart_backing, cart_box, cart_face, cart_face_aged, cart_face_with, cart_interior, cart_shadow, fav_edge_face, fav_glow_face, spot_edge_face, foot_span, SPOT_EDGE_MARGIN, FAV_EDGE_MARGIN, FAV_GLOW_MARGIN, perch_shadow_face, PERCH_MARGIN, clean_label,
+    cart_backing, cart_box, is_sk, cart_face, cart_face_aged, cart_face_rest, cart_face_with, cart_face_large, cart_interior, cart_shadow, fav_edge_face, fav_glow_face, spot_edge_face, foot_span, SPOT_EDGE_MARGIN, FAV_EDGE_MARGIN, FAV_GLOW_MARGIN, perch_shadow_face, PERCH_MARGIN, clean_label, clean_label_plain,
     gb_label_panel, gb_shell_of, gbc_folder_mould, mould_of, is_clear, label_colour, label_panel, label_size,
-    label_tags, label_text, neutral_shell, sgb_model_of, seated_box, shows_interior, CartFace, CART_H, CART_W,
+    label_tags, label_text, neutral_shell, sgb_model_of, sk_model_of, pinball_model_of, pinball_rom_model, is_pinball, seated_box, shows_interior, CartFace, CART_H, CART_W,
     GBC_LABEL_H, GBC_LABEL_W, GBC_LABEL_X, GBC_LABEL_Y, GB_CART_H, GB_CART_W, GB_LABEL_H,
     GB_LABEL_W, GB_LABEL_X, GB_LABEL_Y, LABEL_H, LABEL_W, LABEL_WELL, LABEL_X, LABEL_Y,
 };
@@ -97,7 +97,7 @@ pub use icon::{moon_face, sun_face, SUN_STEPS,
     Badge, Icon,
 };
 pub use keyboard::{
-    accents, draw_label_search, key_rows, Board, list_row_faces, search_heading_face, search_note_face, search_count_face, search_placeholder_face, search_row_faces,
+    accents, draw_label_search, key_rows, Board, list_row_faces, menu_row_faces, search_heading_face, search_note_face, search_count_face, search_placeholder_face, search_row_faces,
     Purpose, WifiLegend,
     qr_face, search_big_face, search_status_face, search_address_face, search_lead_face, search_sub_face, search_typed_face, search_caret_x, SEARCH_ICON_MID, draw_round_spinner, draw_round_check, Cap, Key, KeyboardFaces, SearchScreen, SearchTexts,
     SearchView, Shape, Up, Guide, guide_big_face, guide_small_face, guide_italic_face, guide_fine_face, guide_note_face,
@@ -136,7 +136,7 @@ pub use shelf::{
 pub use shell::{
     gb_plastics, gb_table_shells, gba_plastics, gba_shell_for,
     lookup_order_is_exact_then_family_then_default, original_shell, shell_for, shell_presets, table_keys, Finish,
-    Shell, DEFAULT_SHELL, DMG_SHELL, DUAL_MODE_SHELL, GBC_CLEAR_SHELL, GB_CLEAR_SHELL, SFC_SHELL, TV_GREY_SHELL,
+    Shell, DEFAULT_SHELL, DMG_SHELL, DUAL_MODE_SHELL, GBC_CLEAR_SHELL, GB_CLEAR_SHELL, MD_SHELL, SFC_SHELL, TV_GREY_SHELL,
 };
 pub use shell_picker::{
     draw_shell_picker, label_lines, shell_picker_hop, shell_picker_shapes, shell_picker_word, shell_picker_tab, LabelTab, SWATCH_COLS,
@@ -144,8 +144,8 @@ pub use shell_picker::{
 };
 pub use shot_page::{polaroid_faces, ShotFaces, ShotPage, SHOT_H, SHOT_W};
 pub use silhouette::{gb_silhouette, silhouette, GbShell};
-pub use slot_chrome::{
-    click_at, insert_seconds, set_light_ground, set_rest_pose, set_ps_band, set_ps_shadow, ps_shadow_face, set_sgb_band, sgb_band_rect, sgb_seated_rect,
+pub use slot_chrome::{pocket_slider_image, pocket_slider_pixels, POCKET_IMG_W, POCKET_IMG_H, set_sk_band, sk_band_on, SK_RISE, 
+    click_at, insert_seconds, set_light_ground, set_rest_pose, set_ps_band, set_slot_frost, set_ps_shadow, ps_shadow_face, set_sgb_band, set_md_band, sgb_band_rect, sgb_seated_rect,
     draw_power_switch, PowerSwitch, GB_SEAT_LIFT, GB_SINK, GB_SINK_SHALLOW,
     draw_empty_slot, draw_empty_slot_power, draw_ps_rest, draw_slot_part, draw_slot_name, draw_slot_title, ease, edge, housing, opening, recess,
     slot_name_y, set_shadow_ground, soft_shadow, ShadowGround, SlotChrome, ALERT_PX, LIP_H, MOUTH_H, MOUTH_W,

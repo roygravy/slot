@@ -96,6 +96,7 @@ pub enum Console {
     Nes = 7,
     Snes = 3,
     PlayStation = 12,
+    MegaDrive = 1,
 }
 
 fn text(s: &[c_char]) -> String {

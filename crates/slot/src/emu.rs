@@ -127,6 +127,10 @@ struct Shared {
     driven: AtomicBool,
     locked: AtomicBool,
     present_ns: AtomicU64,
+    /// The game's own frame rate in mHz, 0 while it is not known or a link cable sets the pace.
+    native_mhz: AtomicU32,
+    /// The screen's rate was changed: the sound follows the new one from the next frame on.
+    new_present: AtomicBool,
     requested: AtomicBool,
     clock: Mutex<Clock>,
     clocked: Condvar,
@@ -244,6 +248,8 @@ impl EmuHandle {
             driven: AtomicBool::new(false),
             locked: AtomicBool::new(false),
             present_ns: AtomicU64::new(PRESENT.as_nanos() as u64),
+            native_mhz: AtomicU32::new(0),
+            new_present: AtomicBool::new(false),
             requested: AtomicBool::new(false),
             clock: Mutex::new(Clock::default()),
             clocked: Condvar::new(),
@@ -353,6 +359,19 @@ impl EmuHandle {
         let mut clock = self.shared.clock.lock().unwrap_or_else(|e| e.into_inner());
         clock.tick += 1;
         self.shared.clocked.notify_all();
+    }
+
+    /// The rate the screen would have to run at for this game, in mHz; 0 when it does not matter.
+    pub fn native_mhz(&self) -> u32 {
+        self.shared.native_mhz.load(Ordering::Relaxed)
+    }
+
+    /// The screen now shows a frame every `present`.
+    pub fn set_present(&self, present: Duration) {
+        self.shared
+            .present_ns
+            .store(present.as_nanos() as u64, Ordering::Relaxed);
+        self.shared.new_present.store(true, Ordering::Release);
     }
 
     pub fn wait_frame(&self, timeout: Duration) -> bool {
@@ -666,6 +685,7 @@ impl Worker {
             fps if fps > 0.0 => av.sample_rate / (fps * PRESENT.as_secs_f64()),
             _ => av.sample_rate,
         };
+        let native_mhz = (av.fps.max(0.0) * 1000.0).round() as u32;
         let mut resampler = Resampler::new(core_hz, device_hz);
         ring.clear_faults();
         ring.set_playing(true);
@@ -771,6 +791,13 @@ impl Worker {
                 ring.set_muted(gate.0);
                 ring.set_idle(gate.1);
                 gated = gate;
+            }
+            self.shared
+                .native_mhz
+                .store(if transport.is_none() { native_mhz } else { 0 }, Ordering::Relaxed);
+            if self.shared.new_present.swap(false, Ordering::Acquire) {
+                scale = 0.0;
+                rate.restart(Instant::now(), self.current_tick());
             }
             let lock = self.shared.driven.load(Ordering::Relaxed)
                 && speed == Speed::Normal

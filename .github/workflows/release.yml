@@ -50,6 +50,7 @@ jobs:
           file "$out/System/fceumm_libretro.so" | grep -q aarch64
           file "$out/System/snes9x_libretro.so" | grep -q aarch64
           file "$out/System/pcsx_rearmed_libretro.so" | grep -q aarch64
+          file "$out/System/genesis_plus_gx_libretro.so" | grep -q aarch64
           test -x "$out/System/slot"
           gpsp_src_sha="$(cat vendor/gpsp-src.sha)"
           test -f "$out/System/licenses/gpsp-${gpsp_src_sha}.tar.gz"
@@ -81,9 +82,8 @@ jobs:
           zip -qry "$zip" "$out"
           echo "zip=$zip" >> "$GITHUB_OUTPUT"
 
-      # Tag builds (releases) keep the Actions artifact for the publish job below.
+      # Every build keeps the Actions artifact (7 days): tags for the publish job below, branches for download.
       - uses: actions/upload-artifact@v7
-        if: startsWith(github.ref, 'refs/tags/')
         with:
           name: ${{ steps.package.outputs.zip }}
           path: ${{ steps.package.outputs.zip }}
@@ -139,7 +139,7 @@ jobs:
           cat > notes.md <<NOTES
           Unzip and copy the contents of \`slot-x-gravy-${GITHUB_REF_NAME}/\` onto SD2.
 
-          Emulation by mGBA (MPL-2.0), gpSP (GPL-2.0), Gambatte (GPL-2.0), FCEUmm (GPL-2.0), PCSX ReARMed (GPL-2.0) and Snes9x (non-commercial licence). Their licences, patches and sources are in \`System/licenses/\`.
+          Emulation by mGBA (MPL-2.0), gpSP (GPL-2.0), Gambatte (GPL-2.0), FCEUmm (GPL-2.0), PCSX ReARMed (GPL-2.0), Snes9x (non-commercial licence) and Genesis Plus GX (non-commercial licence). Their licences, patches and sources are in \`System/licenses/\`.
           NOTES
           # GPL-3.0: the full source of this exact release goes along with the zip.
           SRC="slot-x-gravy-${GITHUB_REF_NAME}-source.tar.gz"

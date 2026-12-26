@@ -50,6 +50,7 @@ pub mod link_start;
 pub mod link_state;
 pub mod list_page;
 pub mod loading_mark;
+pub mod panel_rate;
 pub mod panel_turn;
 pub mod persist;
 #[cfg(feature = "retroachievements")]

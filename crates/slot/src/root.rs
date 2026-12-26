@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-pub const DIRS: [&str; 33] = [
+pub const DIRS: [&str; 37] = [
     "BIOS",
     "Config",
     "Games",
@@ -10,6 +10,7 @@ pub const DIRS: [&str; 33] = [
     "Games/NES",
     "Games/SNES",
     "Games/PSX",
+    "Games/MD",
     "Labels",
     "Labels/GBA",
     "Labels/GB",
@@ -17,6 +18,7 @@ pub const DIRS: [&str; 33] = [
     "Labels/NES",
     "Labels/SNES",
     "Labels/PSX",
+    "Labels/MD",
     "Logs",
     "Saves",
     "Saves/GBA",
@@ -25,6 +27,7 @@ pub const DIRS: [&str; 33] = [
     "Saves/NES",
     "Saves/SNES",
     "Saves/PSX",
+    "Saves/MD",
     "States",
     "States/GBA",
     "States/GB",
@@ -32,6 +35,7 @@ pub const DIRS: [&str; 33] = [
     "States/NES",
     "States/SNES",
     "States/PSX",
+    "States/MD",
     "System",
     "Wallpapers",
 ];
@@ -40,6 +44,13 @@ pub fn ensure(root: &Path) {
     // The PlayStation's folders were called PS for a short while: they move to PSX, games and all.
     for top in ["Games", "Labels", "Saves", "States"] {
         let (old, new) = (root.join(top).join("PS"), root.join(top).join("PSX"));
+        if old.is_dir() && !new.exists() {
+            let _ = std::fs::rename(&old, &new);
+        }
+    }
+    // The Mega Drive's folders were spelled out for a day: they move to MD like the others' abbreviations.
+    for top in ["Games", "Labels", "Saves", "States"] {
+        let (old, new) = (root.join(top).join("Mega Drive"), root.join(top).join("MD"));
         if old.is_dir() && !new.exists() {
             let _ = std::fs::rename(&old, &new);
         }

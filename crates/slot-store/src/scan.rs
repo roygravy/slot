@@ -43,6 +43,11 @@ impl Cart {
                     self.title = title;
                 }
             }
+            Platform::Md => {
+                if let Some(title) = crate::md::title(&self.rom) {
+                    self.title = title;
+                }
+            }
             // An iNES file names nothing; the file name is the title.
             Platform::Nes | Platform::Psx => {}
             Platform::Gb | Platform::Gbc => {
@@ -77,7 +82,7 @@ impl From<std::io::Error> for StoreError {
 
 /// Where the disc number of a PlayStation file name sits: the end of the "(Disc " part and the
 /// number. Accepts "(Disc 2)", "[Disc 2]", "(CD 2)", "Disc2", "CD2", the last one in the name.
-fn disc_marker(stem: &str) -> Option<(usize, u32)> {
+pub fn disc_marker(stem: &str) -> Option<(usize, u32)> {
     let low = stem.to_ascii_lowercase();
     let mut best = None;
     for word in ["disc", "cd"] {
@@ -148,6 +153,74 @@ pub fn sibling_discs(rom: &Path) -> Vec<PathBuf> {
     found.into_iter().map(|(_, p)| p).collect()
 }
 
+/// The files a cue sheet names (the .bin tracks), as written in it.
+pub fn cue_files(cue: &Path) -> Vec<String> {
+    let text = std::fs::read(cue).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+    text.lines()
+        .filter_map(|l| {
+            let l = l.trim();
+            let rest = l.get(..4).filter(|w| w.eq_ignore_ascii_case("file")).and(l.get(4..))?.trim_start();
+            let name = match rest.strip_prefix('"') {
+                Some(q) => q.split('"').next()?,
+                None => rest.split_whitespace().next()?,
+            };
+            Some(name.to_string())
+        })
+        .collect()
+}
+
+/// The files of one disc: the disc itself and the tracks its cue sheet names.
+pub fn disc_files(disc: &Path) -> Vec<PathBuf> {
+    let dir = disc.parent().map(Path::to_path_buf).unwrap_or_default();
+    let mut out = Vec::new();
+    if disc.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("cue")) {
+        for f in cue_files(disc) {
+            let path = dir.join(&f);
+            if !f.contains(['/', '\\']) && path.is_file() && !out.contains(&path) {
+                out.push(path);
+            }
+        }
+    }
+    out.push(disc.to_path_buf());
+    out
+}
+
+/// Every file of a PlayStation game: all its discs and the tracks their cue sheets name.
+pub fn game_files(rom: &Path) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    for disc in sibling_discs(rom) {
+        for f in disc_files(&disc) {
+            if !out.contains(&f) {
+                out.push(f);
+            }
+        }
+    }
+    out
+}
+
+/// The folders a platform's games are read from: its own, and for the Genesis / Mega Drive also
+/// the other names people give it (Roy: GEN, Genesis, MegaDrive), whatever their case.
+pub fn platform_dirs(root: &Path, platform: Platform) -> Vec<PathBuf> {
+    let games = root.join("Games");
+    let own = games.join(platform.dir_name());
+    if platform != Platform::Md {
+        return vec![own];
+    }
+    const NAMES: [&str; 5] = ["md", "gen", "genesis", "megadrive", "mega drive"];
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(&games)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_str().is_some_and(|n| NAMES.contains(&n.to_ascii_lowercase().as_str())))
+        .map(|e| e.path())
+        .collect();
+    dirs.sort();
+    if dirs.is_empty() {
+        dirs.push(own);
+    }
+    dirs
+}
+
 pub fn scan(root: &Path) -> Result<Vec<Cart>, StoreError> {
     let read = |file: &str| std::fs::read_to_string(root.join(file)).unwrap_or_default();
     let shells = crate::cart_shell::layered(
@@ -157,15 +230,15 @@ pub fn scan(root: &Path) -> Result<Vec<Cart>, StoreError> {
     let markers = crate::markers(&read(crate::CART_MARKER_FILE));
     let mut carts = Vec::new();
     for platform in Platform::ALL {
-        let dir = root.join("Games").join(platform.dir_name());
-        let entries = match std::fs::read_dir(&dir) {
-            Ok(d) => d,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+        let entries = platform_dirs(root, platform).into_iter().flat_map(|dir| match std::fs::read_dir(&dir) {
+            Ok(d) => Some(d),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => {
                 eprintln!("slot: scan: {}: {e}", dir.display());
-                continue;
+                None
             }
-        };
+        });
+        let entries = entries.flatten();
         let labels_dir = root.join("Labels").join(platform.dir_name());
         let labels = listing(&labels_dir);
         for entry in entries {
@@ -240,8 +313,24 @@ fn is_file(entry: &std::fs::DirEntry) -> bool {
     }
 }
 
+/// The name a title files under: a leading "The ", "A " or "An " (whole word, something after it) does not count.
+fn filed_as(stem: &str) -> &str {
+    let t = stem.trim_start();
+    for art in ["the", "an", "a"] {
+        if let Some(head) = t.get(..art.len()) {
+            let rest = &t[art.len()..];
+            if head.eq_ignore_ascii_case(art) && rest.starts_with(char::is_whitespace) && !rest.trim().is_empty() {
+                return rest.trim_start();
+            }
+        }
+    }
+    stem
+}
+
 pub fn sort_key(stem: &str) -> (u8, String) {
-    (group_of(stem), stem.to_uppercase())
+    let name = filed_as(stem);
+    // Two files that file alike keep a fixed order: the plain one first.
+    (group_of(name), format!("{}\0{}", name.to_uppercase(), stem.to_uppercase()))
 }
 
 fn group_of(stem: &str) -> u8 {
@@ -253,8 +342,9 @@ fn group_of(stem: &str) -> u8 {
 }
 
 pub fn initial(stem: &str) -> char {
-    match group_of(stem) {
-        1 => stem
+    let name = filed_as(stem);
+    match group_of(name) {
+        1 => name
             .chars()
             .find(|c| !c.is_whitespace())
             .and_then(|c| c.to_uppercase().next())

@@ -15,6 +15,7 @@ pub mod header_index;
 mod gb_palette;
 mod gba;
 pub mod ini;
+pub mod md;
 mod platform;
 pub mod rename;
 mod ring;
@@ -41,12 +42,16 @@ pub use core::{
 };
 pub use gb_palette::GbPalette;
 pub use gba::{header_clean, header_code, header_title, header_title_code, cached_code as gba_cached_code};
-pub use platform::{Platform, PSX_CANVAS, TV_CANVAS};
-pub use rename::{move_game, tidy_game_names};
+pub use platform::{set_america, Platform, MD_CANVAS, PSX_CANVAS, TV_CANVAS};
+/// What a game's achievements stood at when it was last played, for the GRAVY Manager:
+/// `<system>/<game>.tsv`, first `unlocked total points points_total`, then the newest unlocked
+/// ones as `badge unlock_time points title`.
+pub const ACHIEVEMENTS_DIR: &str = "Config/Achievements";
+pub use rename::{forget_game, move_game, tidy_game_names};
 pub use ring::{StateEntry, StateRing, RING_MAX};
-pub use scan::{initial, disc_number, is_hidden, listing, scan, sibling_discs, sort_key, Cart, StoreError, SGB_STEM};
+pub use scan::{initial, disc_number, disc_marker, cue_files, disc_files, game_files, platform_dirs, is_hidden, listing, scan, sibling_discs, sort_key, Cart, StoreError, SGB_STEM};
 pub use slot_state::{
-    read_slot_state, write_slot_state, Appearance, BezelPick, FavoriteMark, NesColors, Recent, Shader, SlotState, TvCable,
+    list_members, on_list, reload_lists, set_on_list, read_slot_state, write_slot_state, Appearance, SnesScreen, SnesScreenNow, BezelPick, FavoriteMark, NesColors, Recent, Shader, SlotState, TvCable,
     WallpaperPick, WallpaperTint, AUTO_SLEEP_DEFAULT_SECS, AUTO_SLEEP_OPTIONS_SECS, DEEP_SLEEP_DEFAULT_MINS, DEEP_SLEEP_OPTIONS_MINS, BLUE_LIGHT_MAX,
     BRIGHTNESS_MAX, DIM_MAX, FF_SPEEDS, FF_SPEED_DEFAULT, RECENTS_MAX, UTC_OFFSET_MAX,
     UTC_OFFSET_MIN, VOLUME_MAX,

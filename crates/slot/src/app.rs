@@ -338,6 +338,8 @@ enum Rack {
     Deck,
     Favorites,
     Of(Platform),
+    /// The Sonic carts that go into Sonic & Knuckles, while it is in.
+    LockOn,
 }
 
 impl Rack {
@@ -345,6 +347,7 @@ impl Rack {
         match self {
             Rack::Of(p) => Some(p),
             Rack::Recents | Rack::Deck | Rack::Favorites => None,
+            Rack::LockOn => Some(Platform::Md),
         }
     }
 
@@ -353,6 +356,7 @@ impl Rack {
             Rack::Recents => "recents".into(),
             Rack::Deck => "deck".into(),
             Rack::Favorites => "favorites".into(),
+            Rack::LockOn => "md".into(),
             Rack::Of(p) => p.dir_name().to_ascii_lowercase(),
         }
     }
@@ -362,13 +366,14 @@ impl Rack {
             Rack::Recents => "Recents",
             Rack::Deck => "Deck",
             Rack::Favorites => "Favorites",
+            Rack::LockOn => Platform::Md.name(),
             Rack::Of(p) => p.name(),
         }
     }
 }
 
 /// The shelves the Start Shelf row can fix the console on.
-const START_SHELVES: [(&str, QuickValue); 9] = [
+const START_SHELVES: [(&str, QuickValue); 10] = [
     ("recents", QuickValue::StartRecents),
     ("deck", QuickValue::StartDeck),
     ("favorites", QuickValue::StartFavorites),
@@ -377,6 +382,7 @@ const START_SHELVES: [(&str, QuickValue); 9] = [
     ("gba", QuickValue::StartGba),
     ("nes", QuickValue::StartNes),
     ("snes", QuickValue::StartSnes),
+    ("md", QuickValue::StartMd),
     ("psx", QuickValue::StartPsx),
 ];
 
@@ -542,6 +548,17 @@ pub struct App {
     sgb_zoom_faces: Option<[TexId; 4]>,
     /// The camera pulling back out of the Super Game Boy, from the Game Boy shelf it showed.
     sgb_unzoom: Option<(Millis, usize)>,
+    /// Sonic & Knuckles (Roy 20-dec, as the Super Game Boy): X puts it in, its top becomes the
+    /// band and a shelf of the Sonic carts comes down. `sk` while it is in; `sk_entering` while
+    /// it goes in; the camera's times as the SGB's.
+    sk: bool,
+    sk_entering: bool,
+    sk_zoom_at: Option<Millis>,
+    sk_unzoom: Option<(Millis, usize)>,
+    /// The band's art: the lid's steps behind the cart, and the front over it.
+    sk_sets: Option<Vec<(TexId, TexId)>>,
+    /// The lid: from where, to where (0 shut, 1 rolled back), since when.
+    sk_lid: std::cell::Cell<(f32, f32, Millis)>,
     named_core: bool,
     link: Option<LinkSession>,
     sfx: Option<Sfx>,
@@ -705,6 +722,8 @@ pub struct App {
     ground: Option<TexId>,
     ground_light: Option<TexId>,
     wallpaper: Option<TexId>,
+    /// The same, blurred, for behind a clear slot.
+    wallpaper_frost: Option<TexId>,
     /// Each wallpaper face's burnt tones, for the shadows over it (ui6).
     shadow_grounds: Vec<(TexId, std::rc::Rc<slot_ui::ShadowGround>)>,
     random_wallpaper: Option<Option<String>>,
@@ -722,9 +741,9 @@ pub struct App {
     slot_colours: Vec<[f32; 4]>,
     nes_lids: Option<[TexId; 5]>,
     /// The PlayStation band's atlases (body, lid) per case, uploaded when first shown.
-    ps_atlas: [Option<[TexId; 2]>; slot_ui::PS_GOLD + 1],
+    ps_atlas: [Option<[TexId; 2]>; slot_ui::PS_DARK + 1],
     /// The original Game Boy's power switch, knob and tab, in the dark and the light grey.
-    power_faces: Option<[(TexId, TexId); 2]>,
+    power_faces: Option<[(TexId, TexId, (TexId, TexId, TexId)); 2]>,
     shelf_platform: slot_ui::Printed,
     shelf_title: slot_ui::Printed,
     name_pending: bool,
@@ -825,6 +844,7 @@ mod display_state;
 mod link_core;
 mod labels;
 mod misc;
+mod sk;
 
 impl App {
     pub fn new(carts: Vec<Cart>) -> Self {
@@ -946,6 +966,12 @@ impl App {
             sgb_zoom_at: None,
             sgb_zoom_faces: None,
             sgb_unzoom: None,
+            sk: false,
+            sk_entering: false,
+            sk_zoom_at: None,
+            sk_unzoom: None,
+            sk_sets: None,
+            sk_lid: std::cell::Cell::new((0.0, 0.0, 0)),
             named_core: false,
             link: None,
             sfx: None,
@@ -1046,6 +1072,7 @@ impl App {
             ground: None,
             ground_light: None,
             wallpaper: None,
+            wallpaper_frost: None,
             shadow_grounds: Vec::new(),
             random_wallpaper: None,
             battery_percent: slot_ui::Printed::default(),
@@ -1059,7 +1086,7 @@ impl App {
             slot_sets: None,
             slot_colours: Vec::new(),
             nes_lids: None,
-            ps_atlas: [None; slot_ui::PS_GOLD + 1],
+            ps_atlas: [None; slot_ui::PS_DARK + 1],
             power_faces: None,
             shelf_platform: slot_ui::Printed::default(),
             shelf_title: slot_ui::Printed::default(),
@@ -1307,7 +1334,7 @@ impl App {
     fn switch_shelf(&mut self, by: i32) {
         // With the Super Game Boy in, the Game Boy shelf is the only one; B takes it out. Like
         // the real ones, the Super Game Boy 2 plays Game Boy games only (Roy).
-        let to = match self.sgb {
+        let to = match self.sgb || self.sk {
             true => return self.refuse(),
             false => match self.next_shelf(by) {
                 Some(to) => to,
@@ -1414,6 +1441,10 @@ impl App {
     }
 
     fn slot_name_alpha(&self) -> f32 {
+        // Sonic & Knuckles' top has no console name on it.
+        if self.sk_band() {
+            return 0.0;
+        }
         let Some(at) = self.shelf_named else {
             return 0.0;
         };
@@ -1447,7 +1478,7 @@ impl App {
         let n = self.shelves.len() as i32;
         (1..n)
             .map(|step| (self.shelf_at as i32 + by * step).rem_euclid(n) as usize)
-            .find(|at| !self.shelves[*at].1.carts.is_empty())
+            .find(|at| !self.shelves[*at].1.carts.is_empty() && self.shelves[*at].0 != Rack::LockOn)
     }
 
     fn remembered_seat(&self) -> Option<(usize, usize)> {
@@ -1643,7 +1674,7 @@ impl App {
             hidden.push(QuickRow::ScreenColour);
         }
         // Only a TV console's picture has colours a TV made up.
-        if !matches!(platform, Platform::Nes | Platform::Snes | Platform::Psx) {
+        if !matches!(platform, Platform::Nes | Platform::Snes | Platform::Psx | Platform::Md) {
             hidden.push(QuickRow::Colors);
         }
         if self.single_cart() {
@@ -1681,13 +1712,13 @@ impl App {
             (QuickRow::SharpPixels, Platform::Gbc) => QuickRow::GbcSharp,
             (QuickRow::SharpPixels, Platform::Gba) => QuickRow::GbaSharp,
             (QuickRow::SharpPixels, Platform::Nes) => QuickRow::NesSharp,
-            (QuickRow::SharpPixels, Platform::Snes) => QuickRow::SnesSharp,
+            (QuickRow::SharpPixels, Platform::Snes | Platform::Md) => QuickRow::SnesSharp,
             (QuickRow::SharpPixels, Platform::Psx) => QuickRow::PsxSharp,
             (QuickRow::ScreenShape, Platform::Gb) => QuickRow::GbSize,
             (QuickRow::ScreenShape, Platform::Gbc) => QuickRow::GbcSize,
             (QuickRow::ScreenShape, Platform::Gba) => QuickRow::GbaShape,
             (QuickRow::TvSize, Platform::Nes) => QuickRow::NesSize,
-            (QuickRow::TvSize, Platform::Snes) => QuickRow::SnesSize,
+            (QuickRow::TvSize, Platform::Snes | Platform::Md) => QuickRow::SnesSize,
             (QuickRow::TvSize, Platform::Psx) => QuickRow::PsxSize,
             (QuickRow::BlackBorder, Platform::Gb) => QuickRow::GbBlackBorder,
             (QuickRow::BlackBorder, Platform::Gbc) => QuickRow::GbcBlackBorder,
@@ -1695,19 +1726,19 @@ impl App {
             (QuickRow::ScreenLight, Platform::Gbc | Platform::Gb) => QuickRow::GbcLight,
             (QuickRow::ScreenColour, _) => QuickRow::GbcColour,
             (QuickRow::Cable, Platform::Nes) => QuickRow::NesCable,
-            (QuickRow::Cable, Platform::Snes) => QuickRow::SnesCable,
+            (QuickRow::Cable, Platform::Snes | Platform::Md) => QuickRow::SnesCable,
             (QuickRow::Cable, Platform::Psx) => QuickRow::PsxCable,
             (QuickRow::Colors, Platform::Nes) => QuickRow::NesColors,
-            (QuickRow::Colors, Platform::Snes) => QuickRow::SnesColors,
+            (QuickRow::Colors, Platform::Snes | Platform::Md) => QuickRow::SnesColors,
             (QuickRow::Colors, Platform::Psx) => QuickRow::PsxColors,
             (QuickRow::Scanlines, Platform::Nes) => QuickRow::NesScanlines,
-            (QuickRow::Scanlines, Platform::Snes) => QuickRow::SnesScanlines,
+            (QuickRow::Scanlines, Platform::Snes | Platform::Md) => QuickRow::SnesScanlines,
             (QuickRow::Scanlines, Platform::Psx) => QuickRow::PsxScanlines,
             (QuickRow::Mask, Platform::Nes) => QuickRow::NesMask,
-            (QuickRow::Mask, Platform::Snes) => QuickRow::SnesMask,
+            (QuickRow::Mask, Platform::Snes | Platform::Md) => QuickRow::SnesMask,
             (QuickRow::Mask, Platform::Psx) => QuickRow::PsxMask,
             (QuickRow::Afterglow, Platform::Nes) => QuickRow::NesAfterglow,
-            (QuickRow::Afterglow, Platform::Snes) => QuickRow::SnesAfterglow,
+            (QuickRow::Afterglow, Platform::Snes | Platform::Md) => QuickRow::SnesAfterglow,
             (QuickRow::Afterglow, Platform::Psx) => QuickRow::PsxAfterglow,
             (row, _) => row,
         }
@@ -1744,25 +1775,26 @@ impl App {
             }),
             QuickRow::NesCable => Some(cable_value(self.state.tv_cable_nes)),
             QuickRow::Disc => Some([QuickValue::Disc1, QuickValue::Disc2, QuickValue::Disc3, QuickValue::Disc4, QuickValue::Disc5][self.current_disc().min(4) as usize]),
-            QuickRow::SnesCable => Some(cable_value(self.state.tv_cable_snes)),
+            QuickRow::SnesCable => Some(cable_value(self.snes_screen_now().tv_cable)),
             QuickRow::PsxCable => Some(cable_value(self.state.tv_cable_psx)),
             QuickRow::NesColors => Some(colors_value(self.state.nes_colors)),
-            QuickRow::SnesColors => Some(colors_value(self.state.snes_colors)),
+            QuickRow::SnesColors => Some(colors_value(self.snes_screen_now().colors)),
             QuickRow::PsxColors => Some(colors_value(self.state.psx_colors)),
             QuickRow::NesScanlines => Some(QuickValue::flag(
                 self.state.tv_scanlines_nes || self.state.tv_mask_nes || self.state.tv_afterglow_nes,
             )),
-            QuickRow::SnesScanlines => Some(QuickValue::flag(
-                self.state.tv_scanlines_snes || self.state.tv_mask_snes || self.state.tv_afterglow_snes,
-            )),
+            QuickRow::SnesScanlines => {
+                let t = self.snes_screen_now();
+                Some(QuickValue::flag(t.tv_scanlines || t.tv_mask || t.tv_afterglow))
+            }
             QuickRow::NesMask => Some(QuickValue::flag(self.state.tv_mask_nes)),
-            QuickRow::SnesMask => Some(QuickValue::flag(self.state.tv_mask_snes)),
+            QuickRow::SnesMask => Some(QuickValue::flag(self.snes_screen_now().tv_mask)),
             QuickRow::PsxMask => Some(QuickValue::flag(self.state.tv_mask_psx)),
             QuickRow::PsxScanlines => Some(QuickValue::flag(
                 self.state.tv_scanlines_psx || self.state.tv_mask_psx || self.state.tv_afterglow_psx,
             )),
             QuickRow::NesAfterglow => Some(QuickValue::flag(self.state.tv_afterglow_nes)),
-            QuickRow::SnesAfterglow => Some(QuickValue::flag(self.state.tv_afterglow_snes)),
+            QuickRow::SnesAfterglow => Some(QuickValue::flag(self.snes_screen_now().tv_afterglow)),
             QuickRow::PsxAfterglow => Some(QuickValue::flag(self.state.tv_afterglow_psx)),
             QuickRow::ScreenNes | QuickRow::ScreenSnes | QuickRow::NightSchedule => None,
             QuickRow::FastForward => QuickValue::speed(self.state.ff_speed),
@@ -1777,7 +1809,7 @@ impl App {
             QuickRow::GbaSharp => Some(QuickValue::flag(self.state.sharp_pixels_gba)),
             QuickRow::ScreenColors => None,
             QuickRow::NesSharp => Some(QuickValue::flag(self.state.sharp_pixels_nes)),
-            QuickRow::SnesSharp => Some(QuickValue::flag(self.state.sharp_pixels_snes)),
+            QuickRow::SnesSharp => Some(QuickValue::flag(self.snes_screen_now().sharp_pixels)),
             QuickRow::PsxSharp => Some(QuickValue::flag(self.state.sharp_pixels_psx)),
             // The PlayStation: the TV's 4:3, or across a 3:2 panel; no 8:7 of its own.
             QuickRow::PsxSize => Some(tv_size_value(if self.state.tv_full_psx && slot_gfx::framed(self.panel) { TvSize::Full } else { TvSize::Tv })),
@@ -1975,7 +2007,7 @@ impl App {
     }
 
     /// The consoles Game Settings goes round, in the shelf's order.
-    const GS_CONSOLES: [Platform; 6] = [Platform::Gb, Platform::Gbc, Platform::Gba, Platform::Nes, Platform::Snes, Platform::Psx];
+    const GS_CONSOLES: [Platform; 7] = [Platform::Gb, Platform::Gbc, Platform::Gba, Platform::Nes, Platform::Snes, Platform::Md, Platform::Psx];
 
     /// Game Settings opens on the console last played, else the Game Boy.
     fn open_game_settings(&mut self) {
@@ -2180,7 +2212,7 @@ fn free_stamp(ring: &StateRing, now: i64) -> String {
 
 fn bezel_slot(platform: Platform) -> usize {
     match platform {
-        Platform::Gba | Platform::Nes | Platform::Snes | Platform::Psx => 0,
+        Platform::Gba | Platform::Nes | Platform::Snes | Platform::Psx | Platform::Md => 0,
         Platform::Gb => 1,
         Platform::Gbc => 2,
     }
@@ -2344,6 +2376,8 @@ pub struct SearchWords {
     pub upper: bool,
     /// The status is the page's subject (an address, a network) and shows larger.
     pub large_status: bool,
+    /// The rows in the menus' own size (26 px), as the label search lists them.
+    pub menu_rows: bool,
     pub wps: bool,
     /// In the empty field instead of the purpose's own words.
     pub placeholder: Option<String>,
@@ -2421,7 +2455,7 @@ fn orig_kind(platform: Platform) -> usize {
         Platform::Gb => 1,
         Platform::Gbc => 2,
         Platform::Nes => 3,
-        Platform::Snes | Platform::Psx => 4,
+        Platform::Snes | Platform::Psx | Platform::Md => 4,
     }
 }
 

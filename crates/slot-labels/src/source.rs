@@ -90,6 +90,7 @@ pub fn platforms(platform: Platform) -> &'static [&'static str] {
         Platform::Nes => &["Nintendo Entertainment System"],
         Platform::Snes => &["Super Nintendo Entertainment System"],
         Platform::Psx => &["Sony Playstation"],
+        Platform::Md => &["Sega Genesis"],
     }
 }
 

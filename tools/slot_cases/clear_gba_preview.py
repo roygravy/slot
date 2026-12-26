@@ -9,6 +9,7 @@ import os
 import numpy as np
 from PIL import Image,ImageDraw,ImageFont
 from scipy.ndimage import gaussian_filter
+from soft_board import soft_board
 from scipy.ndimage import distance_transform_edt as edt
 src=open('tools/slot_art.py').read().split('MOUTHS = ')[0].replace('ROOT = Path(__file__).resolve().parents[1]','ROOT=None')
 g={'__file__':'tools/slot_art.py'};exec(src,g)
@@ -190,16 +191,62 @@ def layer(front):
     rgb=rgb+(face*(6.5*catch*lit+1.6*haze))[...,None]
     return rgb,t,a
 RIM_W=8
+# the front's cut edge: the line's density and width, the round-over's, and how far in it runs
+EDGE_A,EDGE_W,EDGE_B,EDGE_IN=0.76,1.5,0.56,7.0
+EDGE_SHADE=0.30                      # the cut's shade on what lies just inside the mouth
 SEE_THROUGH=float(os.environ.get('SEE_THROUGH','0.45'))   # how much of the board shows, 1 = as before
 # the clear case: the SP's own clear (Roy's photo); the GBA's clear launch colours can follow
 CLEAR={'clear':(1.0,1.0,1.0)}   # Glacier (0.76,0.90,1.04) and Fuchsia (1.04,0.70,0.88) later
 OUT=os.environ.get('OUT','assets')
+def cut_edge(rgba):
+    """The front's cut edge round the mouth and its finger scoop, drawn as a shape: everything
+    comes from the outline's true distance, worked out at SUB x SUB points a pixel and averaged
+    once, so the edge is one pixel wide everywhere. Nothing is blurred or sharpened (Roy 23-dec:
+    the edge was soft; pixel perfect)."""
+    SUB=8;PADT=8;X0,X1=PX0-16,PX1+16;L,R,FLOOR,CR,TR=float(PX0),float(PX1),28.5,3.0,g['CORNER']
+    ys,xs=np.mgrid[0:(H+PADT)*SUB,0:(X1-X0)*SUB].astype(np.float32)
+    x=X0+(xs+0.5)/SUB;y=(ys+0.5)/SUB-PADT
+    # the mouth as in tools/slot_art.py gba_mouth
+    band=(x>=L)&(x<R)&(y<FLOOR)
+    cx=np.clip(x,L+CR,R-CR)
+    band&=~((y>FLOOR-CR)&(np.hypot(x-cx,y-(FLOOR-CR))>CR))
+    xa,yd=g['SCOOP'];half=360.0-xa;sag=yd-FLOOR;rad=(half*half+sag*sag)/(2*sag)
+    mouth_=band|((np.hypot(x-360.0,y-(yd-rad))<rad)&(y>=FLOOR-0.5))
+    shell=~mouth_&(y>=0)
+    core=edt(shell)>TR*SUB;shell=edt(~core)<=TR*SUB      # its outer corners rounded, as there
+    walls=shell|(~mouth_&(y<0)&(np.abs(x-360)>(R-L)/2+TR))
+    d=(edt(walls)-edt(~walls))/SUB                       # + in the plastic, - in the mouth
+    # how dense the plastic is by depth: a clear line along the cut, then the round-over
+    def ease(e0,e1,v):
+        t=np.clip((v-e0)/(e1-e0),0,1);return t*t*(3-2*t)
+    prof=EDGE_A-(EDGE_A-EDGE_B)*ease(EDGE_W-0.25,EDGE_W+0.75,d)
+    f=rgba.astype(np.float32);old=f[...,3]/255;ref=old[:,PX0-60:PX0-30].mean(1)
+    yi=np.clip(y,0,H-1);face=np.interp(yi.ravel(),np.arange(H),ref).reshape(yi.shape).astype(np.float32)
+    prof=face+np.maximum(prof-face,0)*(1-ease(EDGE_W,EDGE_IN,d))
+    box=lambda v: v[PADT*SUB:].reshape(H,SUB,X1-X0,SUB).mean((1,3))
+    cov=box(shell.astype(np.float32));dens=box(prof*shell)/np.maximum(cov,1e-6);dm=box(d)
+    # the shell's soft shade on what stands in the mouth
+    shade=box(np.where(shell,0,EDGE_SHADE*np.exp(np.minimum(d,0)/1.6)))*(np.arange(H)[:,None]>=RIM_W+3)
+    # deeper in, the face as it was
+    o=f[:,X0:X1];k=ease(EDGE_IN-2,EDGE_IN,dm)
+    dens=dens*(1-k)+old[:,X0:X1]*k
+    out=o.copy();out[...,:3]=np.array([236,240,237],np.float32)*(1-k[...,None])+o[...,:3]*k[...,None];out[...,3]=dens*255
+    none=cov<0.001;out[none,:3]=[236,240,237]
+    # how much of each pixel the plastic covers (R) and the shade in the rest of it (G): its own
+    # picture, so an edge pixel is the edge's full colour times its share
+    m=np.zeros((H,W,3),np.uint8);m[...,0]=255
+    m[:,X0:X1,0]=np.clip(cov*255,0,255).round();m[:,X0:X1,1]=np.clip(shade*255,0,255).round()
+    Image.fromarray(m,'RGB').save(f'{OUT}/slot_front_c_gba_m.png')
+    # at the sides, straight into the art beyond
+    xc=np.arange(X0,X1)+0.5;side=np.clip(np.minimum(xc-X0,X1-xc)/4,0,1)[None,:,None]
+    res=f.copy();res[:,X0:X1]=o*(1-side)+out*side
+    return np.clip(res.round(),0,255).astype(np.uint8)
 def save(name,tint):
     tint=np.array(tint,np.float32)
     smoke=np.array([150,156,154],np.float32)*tint
     rgb,t,a=layer(False)
     sw_=(np.clip((0.55-t)/0.15,0,1)*(1-RIMW))[...,None]
-    rgb=np.where(behind[...,None],rgb,rgb*(1-sw_)+smoke*sw_)
+    clear=rgb*(1-sw_)+smoke*sw_
     # in the mouth, below where the plastic back wall stops (METAL_TOP), the plate lies bare:
     # no plastic over it. The wall stops in a 1 mm step down (Roy 2026-11-06): its cut edge a
     # dense lit band, its shadow soft on the metal just under it
@@ -208,12 +255,14 @@ def save(name,tint):
     STEP=4.0
     e=np.clip(1-np.abs(yf-(MT-STEP/2))/(STEP/2),0,1)*inm*(yf<MT)
     rgb=rgb*(1-e[...,None]*0.6)+np.array([238,242,240],np.float32)*tint*e[...,None]*0.6
+    clear=clear*(1-e[...,None]*0.6)+np.array([238,242,240],np.float32)*tint*e[...,None]*0.6
     t=np.maximum(t,e*0.75)
     tb=1-(1-t)*SEE_THROUGH   # st7: a little less see-through (Roy 2026-11-12)
-    col=np.where(behind[...,None],rgb*tb[...,None]+(1-tb[...,None])*Ish,rgb)
+    col,al=soft_board(behind,Ish,rgb,clear,tb,t,a)
+    bare=inm&(yf>=MT)   # no plastic over the plate here: sharp
+    col=np.where(bare[...,None],(rgb*tb[...,None]+(1-tb[...,None])*Ish),col);al=np.where(bare,a,al)
     shade=np.clip(1-(yf-MT)/3.0,0,1)*inm*(yf>=MT)*0.35
     col=col*(1-shade[...,None])
-    al=np.where(behind,a,t)
     col=np.where(behind[...,None],col*tint,col*(0.55+0.45*tint))   # the plastic's colour over what it shows
     # the two slide ribs on the back wall (where tools/slot_art.py puts the GBA's), glossy clear,
     # down to the plate
@@ -226,9 +275,23 @@ def save(name,tint):
         col=col+(m*0.10)[...,None]*(np.array([214,220,218],np.float32)-col)
         sd=np.clip(1-np.abs(xf-cx-r-1.2)/1.6,0,1)*(yf>top-1)*(yf<MT-0.5)*(1-m);col=col*(1-0.18*sd)[...,None]
         al=np.maximum(al,np.maximum(m*0.55,sd*0.2))
+    # the mouth's side walls are the front's cut edge: behind it the back wall runs straight on
+    up=np.arange(H)<int(MT)
+    for x0,x1,frm in ((PX0-3,PX0+9,PX0+9),(PX1-9,PX1+3,PX1-10)):
+        col[up,x0:x1]=col[up,frm][:,None];al[up,x0:x1]=al[up,frm][:,None]
+    # and up to the cut the plate and the wall keep their own tone (the art behind the front's
+    # plastic is lighter, and ran softly out from under it)
+    xa,yd=g['SCOOP'];half=360.0-xa;sag=yd-28.5;rad=(half*half+sag*sag)/(2*sag)
+    flat=col.copy()
+    for x in range(PX0,PX1):
+        dx=x+0.5-360.0;cut=yd-rad+np.sqrt(rad*rad-dx*dx) if abs(dx)<half else 28.5
+        if cut<=28.5:
+            for yy in range(25,29): col[yy,x]=col[24,x];al[yy,x]=al[24,x]
+        for yy in range(int(MT),int(cut)+1):
+            frm=(min(yy,39),360+round((x-360)*0.25));col[yy,x]=flat[frm];al[yy,x]=al[frm]
     Image.fromarray(np.clip(np.dstack([col,al*255]),0,255).astype(np.uint8),'RGBA').save(f'{OUT}/slot_back_gba_{name}.png')
     rgb,t,a=layer(True)
     rgb=rgb*(0.45+0.55*tint)
-    Image.fromarray(np.clip(np.dstack([rgb,np.maximum(t,0.05*a)*255]),0,255).astype(np.uint8),'RGBA').save(f'{OUT}/slot_front_gba_{name}.png')
+    Image.fromarray(cut_edge(np.clip(np.dstack([rgb,np.maximum(t,0.05*a)*255]),0,255).astype(np.uint8)),'RGBA').save(f'{OUT}/slot_front_gba_{name}.png')
 
 for name,tint in CLEAR.items(): save(name,tint)

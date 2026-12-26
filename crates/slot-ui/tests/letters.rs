@@ -179,3 +179,20 @@ fn holding_a_letter_jump_never_empties_the_shelf() {
         );
     }
 }
+
+#[test]
+fn a_leading_the_a_or_an_does_not_count() {
+    let mut names = vec!["The Legend of Zelda", "Metroid", "A Boy and His Blob", "Anno 1602", "Theme Park", "An Untitled Story", "Zelda", "Legend of Zelda, The"];
+    names.sort_by_key(|n| sort_key(n));
+    assert_eq!(
+        names,
+        vec!["Anno 1602", "A Boy and His Blob", "The Legend of Zelda", "Legend of Zelda, The", "Metroid", "Theme Park", "An Untitled Story", "Zelda"]
+    );
+    assert_eq!(initial("The Legend of Zelda"), 'L');
+    assert_eq!(initial("A Boy and His Blob"), 'B');
+    assert_eq!(initial("An Untitled Story"), 'U');
+    assert_eq!(initial("Theme Park"), 'T');
+    assert_eq!(initial("Anno 1602"), 'A');
+    assert_eq!(initial("The"), 'T', "a lone article is a title");
+    assert_eq!(initial("A"), 'A');
+}

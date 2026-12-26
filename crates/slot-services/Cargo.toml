@@ -7,6 +7,9 @@ license.workspace = true
 
 [dependencies]
 slot-store = { path = "../slot-store" }
+slot-ui = { path = "../slot-ui" }
+slot-labels = { path = "../slot-labels" }
+png = { workspace = true }
 toml = "0.8"
 libc = "0.2"
 pbkdf2 = "0.12"

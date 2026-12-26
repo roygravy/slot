@@ -30,7 +30,7 @@ pub(crate) struct ManualFetch {
 pub fn fit(root: &std::path::Path, cart: &Cart) -> (u32, u32) {
     let (w, h) = (slot_ui::MANUAL_FIT_W, slot_ui::MANUAL_FIT_H);
     match cart.platform {
-        Platform::Snes => (w / 2, h),
+        Platform::Snes | Platform::Md => (w / 2, h),
         // The PlayStation's pages are square (Roy 28-nov).
         Platform::Psx => (w.min(h), h),
         // A handheld manual that is square (some Game Boy ones) gets the PlayStation's paper.

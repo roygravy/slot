@@ -39,6 +39,10 @@ const TABBED_DROP: f32 = 34.0;
 /// The studios' tabs, Cart and Slot, along the top; the cart moves down under them.
 const STUDIO_TAB_Y: f32 = 12.0;
 const STUDIO_DROP: f32 = 18.0;
+/// More room between the studios' tabs and a cart that stands alone (Sonic & Knuckles, Pokémon Pinball).
+const SGB_STUDIO_DROP: f32 = 26.0;
+/// Room kept under that cart for its model row, clear of the legend.
+const SGB_STUDIO_BOTTOM: f32 = 24.0;
 /// The slot's studio: its name and swatches higher up, the legend over the slot.
 const SLOT_ROWS_DY: f32 = -60.0;
 const SLOT_LEGEND_Y: f32 = 372.0;
@@ -193,6 +197,9 @@ pub struct ShellPickerView<'a> {
     pub wear: Option<WearView>,
     /// The Super Game Boy: no rows but its model's, and the cart drawn larger for it.
     pub sgb: bool,
+    /// The cart stands alone in the middle (Super Game Boy, Sonic & Knuckles, Pinball), also while
+    /// the slot's studio is open, so it flies up from there and drops back there.
+    pub alone: bool,
     /// The studios' tabs along the top, Cart and Slot, when the slot is offered: whether the
     /// slot's is open.
     pub studio: Option<bool>,
@@ -393,29 +400,29 @@ pub fn draw_shell_picker(canvas: Canvas, v: &ShellPickerView, out: &mut Vec<Draw
     });
 
     let (cw, ch) = (v.cart_box.0 as f32, v.cart_box.1 as f32);
-    let (max_w, max_h) = match v.sgb {
+    let (max_w, max_h) = match v.alone {
         true => (SGB_CART_MAX_W, SGB_CART_MAX_H),
         false => (CART_MAX_W, CART_MAX_H),
     };
     let mut scale = (max_w / cw).min(max_h / ch);
-    if v.sgb {
+    if v.alone {
         // Never larger than it stands on the shelf (Roy).
         scale = scale.min(v.from.w / cw);
     }
-    let studio_drop = if v.studio.is_some() { STUDIO_DROP } else { 0.0 };
+    let studio_drop = if v.studio.is_some() { STUDIO_DROP + if v.alone { SGB_STUDIO_DROP } else { 0.0 } } else { 0.0 };
     if v.studio.is_some() {
-        scale = scale.min((max_h - studio_drop) / ch);
+        scale = scale.min((max_h - studio_drop - if v.alone { SGB_STUDIO_BOTTOM } else { 0.0 }) / ch);
     }
     let slot_mode = v.studio == Some(true);
     // The cart's studio: the cart full size on the left, the rows in a column on the right.
-    let side = !v.sgb && !slot_mode;
+    let side = !v.alone && !slot_mode;
     let shift = canvas.centred(OUT_W_F);
     // The tabs along the top, under the studios' when there are those; cart and column under.
     let side_tabs_y = STUDIO_TAB_Y + if v.studio.is_some() { SIDE_TABS_DROP } else { 0.0 };
     let area_top = side_tabs_y + SIDE_TOP;
     // The cart keeps its place on the left in the slot studio too: it flies up from there and
     // comes back down there, not from the middle (Roy 2026-11-06).
-    let to = if !v.sgb {
+    let to = if !v.alone {
         // Room kept under the cart for New Cart, so it never changes size.
         let bottom = SIDE_BOTTOM - NEW_CART_ROOM;
         let s = (SIDE_CART_W / cw).min((bottom - area_top) / ch).min(1.0);
@@ -636,17 +643,25 @@ pub fn draw_shell_picker(canvas: Canvas, v: &ShellPickerView, out: &mut Vec<Draw
         false => TABBED_DROP,
     };
     // Where each row stands: under the cart, or down the column beside it.
-    let tab_y = if side { side_tabs_y } else { TAB_Y };
-    // In the column the cart's shape comes first, over the colours (Roy).
+    // In the column the rows stand centred on the cart, whatever their number (Roy 2026-12-21).
+    let grid_lines = v.swatches.len().div_ceil(SWATCH_COLS).max(1) as f32;
     let model_first = side && v.tab == 0 && v.model.is_some();
-    let model_y = area_top + SIDE_ROWS_TOP;
+    let steps = if model_first { 3.0 } else { 2.0 };
+    let col_h = if v.tab == 0 {
+        (steps + 1.0) * SIDE_STEP + SIDE_ROWS_TOP + GRID_PITCH * (grid_lines - 1.0) + SIDE_LINE
+    } else {
+        (steps + 1.0) * SIDE_STEP + SIDE_ROWS_TOP
+    };
+    let cdy = if side { (to.y + to.h / 2.0 - (side_tabs_y + col_h / 2.0)).max(0.0).round() } else { 0.0 };
+    let tab_y = if side { side_tabs_y + cdy } else { TAB_Y };
+    // In the column the cart's shape comes first, over the colours (Roy).
+    let model_y = area_top + SIDE_ROWS_TOP + cdy;
     let name_y = match side {
         true if model_first => model_y + SIDE_STEP,
         true => model_y,
         false => NAME_Y + drop,
     };
     let swatch_y = if side { name_y + SIDE_STEP } else { SWATCH_Y + drop };
-    let grid_lines = v.swatches.len().div_ceil(SWATCH_COLS).max(1) as f32;
     let finish_y = match side {
         true if v.tab == 0 => swatch_y + GRID_PITCH * (grid_lines - 1.0) + SIDE_STEP - HINT_H as f32 / 2.0,
         true => swatch_y + SIDE_STEP - HINT_H as f32 / 2.0,
@@ -850,7 +865,7 @@ pub fn draw_shell_picker(canvas: Canvas, v: &ShellPickerView, out: &mut Vec<Draw
         }
         legend.push(faces[0]);
         // L1 R1 only turn Cart and Slot: without them, no L1 R1 Tab (Roy, sg2 and ui8).
-        if !(v.sgb || v.studio.is_none()) {
+        if v.studio.is_some() {
             legend.push(faces[2]);
         }
         legend

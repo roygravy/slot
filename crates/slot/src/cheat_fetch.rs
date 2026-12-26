@@ -150,6 +150,7 @@ fn shelves(platform: Platform) -> &'static [Platform] {
         Platform::Nes => &[Platform::Nes],
         Platform::Snes => &[Platform::Snes],
         Platform::Psx => &[Platform::Psx],
+        Platform::Md => &[Platform::Md],
     }
 }
 

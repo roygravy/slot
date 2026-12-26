@@ -45,8 +45,8 @@ impl CoverFetch {
             if !online {
                 return;
             }
-            // SNES (Roy 21-nov): no cover of our own, the manual is the manual's scans only.
-            if cart.platform == Platform::Snes {
+            // SNES (Roy 21-nov), and the Mega Drive like it: no cover of our own, the manual's scans only.
+            if matches!(cart.platform, Platform::Snes | Platform::Md) {
                 if slot_labels::manual_count(&root, &cart).is_none() {
                     let mut d = slot_labels::Downloader::default();
                     let _ = d.manual_pages(&root, &cart, &[], crate::manual_fetch::fit(&root, &cart), |_, _, _| true);

@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 
 use slot::frontend::Frontend;
 use slot::input::DeviceInput;
+use slot::panel_rate::{PanelRate, PANEL_DIR};
 use slot::panel_turn::{panel_turn, PanelTurn};
 use slot_gfx::{Compositor, FbdevSurface, Surface};
 use slot_power::{trace_first_frame, DevicePlatform};
@@ -154,6 +155,7 @@ pub fn run() {
     let mut drawn = false;
     let mut cpu = CpuClock::new();
     let mut gpu = GpuClock::new();
+    let mut panel_rate = PanelRate::open(std::path::Path::new(PANEL_DIR));
     frontend.drive_emulator();
     // timing.on on the card: the log line also tells the texture upload and the wait for the GPU.
     let timing = std::path::Path::new(CARD).join("timing.on").exists();
@@ -203,11 +205,28 @@ pub fn run() {
         if frontend.dozing() {
             cpu.game(false);
             gpu.game(false);
+            if let Some(p) = &mut panel_rate {
+                p.want(0);
+            }
             std::thread::sleep(DOZE_POLL);
             continue;
         }
         cpu.game(frontend.game_open());
         gpu.game(frontend.game_open());
+        if let Some(p) = &mut panel_rate {
+            p.want(if frontend.game_open() { frontend.native_mhz() } else { 0 });
+            if let Some(period) = p.changed() {
+                pacer.period = period;
+                frontend.set_present(period);
+                // Screen frames counted at the old rate say nothing about the overlap.
+                if trial.take().is_some() {
+                    ahead = false;
+                }
+                late = 0;
+                win_n = 0;
+                win_since = Instant::now();
+            }
+        }
         let stepped = Instant::now();
         // The core a frame ahead once the screen keeps missing frames with the game open,
         // until the game closes: core and drawing then overlap instead of adding up.

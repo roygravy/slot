@@ -1,4 +1,5 @@
 use super::*;
+use super::sk::SK_TITLE_IN_MS;
 
 impl App {
     pub fn set_buttons_faces(&mut self, faces: slot_ui::ButtonsFaces) {
@@ -73,7 +74,7 @@ impl App {
 
     pub(super) fn bezel_pick(&mut self, platform: Platform) -> &mut BezelPick {
         match platform {
-            Platform::Gba | Platform::Nes | Platform::Snes | Platform::Psx => &mut self.state.bezel_gba,
+            Platform::Gba | Platform::Nes | Platform::Snes | Platform::Psx | Platform::Md => &mut self.state.bezel_gba,
             Platform::Gb => &mut self.state.bezel_gb,
             Platform::Gbc => &mut self.state.bezel_gbc,
         }
@@ -81,7 +82,7 @@ impl App {
 
     pub fn resolved_bezel(&self, platform: Platform) -> BezelPick {
         let pick = match platform {
-            Platform::Gba | Platform::Nes | Platform::Snes | Platform::Psx => &self.state.bezel_gba,
+            Platform::Gba | Platform::Nes | Platform::Snes | Platform::Psx | Platform::Md => &self.state.bezel_gba,
             Platform::Gb => &self.state.bezel_gb,
             Platform::Gbc => &self.state.bezel_gbc,
         };
@@ -325,6 +326,18 @@ impl App {
                 colour: [0.0, 0.0, 0.0, alpha],
             });
         }
+    }
+
+    /// How much of the wallpaper shows behind a clear slot, out of focus: all of it on the shelf,
+    /// none over a ground of its own. The built-in wallpapers are plain already.
+    pub(super) fn set_slot_frost(&self, shown: f32) {
+        slot_ui::set_slot_frost(
+            self.wallpaper_frost
+                .filter(|_| shown > 0.0)
+                .filter(|_| self.own_wallpaper_shown() && self.gb_case_clear() && !self.sgb_band())
+                .filter(|_| matches!(self.slot_platform(), Platform::Gb | Platform::Gbc | Platform::Gba))
+                .map(|tex| (tex, tint_alpha(self.state.wallpaper_tint), shown)),
+        );
     }
 
     pub(super) fn own_wallpaper_shown(&self) -> bool {
@@ -627,6 +640,10 @@ impl App {
         self.ground_light = Some(face);
     }
 
+    pub fn set_wallpaper_frost(&mut self, face: TexId) {
+        self.wallpaper_frost = Some(face);
+    }
+
     pub fn set_wallpaper(&mut self, face: TexId) {
         self.wallpaper = Some(face);
         // The shelves learn it is your own wallpaper now it is there (the Deck's beam).
@@ -681,7 +698,7 @@ impl App {
         self.hud_bolt = Some(bolt);
     }
 
-    pub fn set_power_faces(&mut self, faces: [(TexId, TexId); 2]) {
+    pub fn set_power_faces(&mut self, faces: [(TexId, TexId, (TexId, TexId, TexId)); 2]) {
         self.power_faces = Some(faces);
     }
 
@@ -697,10 +714,11 @@ impl App {
         let clear = self.gb_case_clear();
         // In Originals the switch is dark grey on every case; on the clear one knob, tab and
         // slider are one dark grey part (Roy).
-        let (knob, tab) = faces[usize::from(light && !self.originals())];
+        let (knob, tab, behind) = faces[usize::from(light && !self.originals())];
         Some(slot_ui::PowerSwitch {
             knob,
             tab,
+            behind,
             on: self.power_on(),
             light: light || clear,
             clear,
@@ -776,7 +794,14 @@ impl App {
         if self.fav_gold().is_some() {
             return slot_ui::PS_GOLD;
         }
-        if self.originals() { self.tv_slot_case() } else { 0 }
+        // Dark and Light follow the other consoles' bands: Net Yaroze black, and the light plastic
+        if self.originals() {
+            self.tv_slot_case()
+        } else if self.light() {
+            slot_ui::PS_LIGHT
+        } else {
+            slot_ui::PS_DARK
+        }
     }
 
     /// The PlayStation case the frontend has to upload before it can be drawn.
@@ -805,7 +830,8 @@ impl App {
     }
 
     pub fn title_text(&self) -> Option<String> {
-        if !self.state.show_titles {
+        // On Sonic & Knuckles' shelf the title always shows: it names the empty place (Roy).
+        if !self.state.show_titles && !self.sk_band() {
             return None;
         }
         let shelf = self.shelf();
@@ -821,6 +847,11 @@ impl App {
     }
 
     pub(super) fn title_alpha(&self) -> f32 {
+        // There it fades in softly once a cart is picked, and stays.
+        if self.sk_band() {
+            let t = self.title_picked.map_or(0, |(_, _, at)| self.now().saturating_sub(at));
+            return ease((t as f32 / SK_TITLE_IN_MS).min(1.0));
+        }
         if !self.state.show_titles || (self.name_pending && self.slot_text().is_some()) {
             return 0.0;
         }
@@ -844,7 +875,10 @@ impl App {
             });
         }
         self.next_shelf(1)?;
-        Some(self.shelves[self.shelf_at].0.name())
+        Some(match self.shelves[self.shelf_at].0 {
+            Rack::Of(Platform::Nes) => "Nintendo Entertainment System",
+            rack => rack.name(),
+        })
     }
 
     pub fn set_battery_percent_face(&mut self, face: TexId, w: u32) {
@@ -905,6 +939,7 @@ impl App {
                 shelf.carts[index].label = Some(label.clone());
                 faces.extend(shelf.take_face(index));
                 self.orphaned.extend(shelf.take_interior(index));
+                self.orphaned.extend(shelf.take_rest(index));
             }
         }
         self.orphaned.extend(faces.iter().copied());
@@ -962,6 +997,10 @@ impl App {
         self.shelves.get_mut(shelf)?.1.set_interior(index, tex)
     }
 
+    pub fn set_cart_rest(&mut self, shelf: usize, index: usize, tex: TexId) -> Option<TexId> {
+        self.shelves.get_mut(shelf)?.1.set_rest(index, tex)
+    }
+
     pub fn shed_faces(&mut self) -> Vec<TexId> {
         let neighbours = self.neighbour_shelves();
         let mut shed = std::mem::take(&mut self.orphaned);
@@ -977,6 +1016,7 @@ impl App {
                 if !keep.contains(&i) {
                     shed.extend(shelf.take_face(i));
                     shed.extend(shelf.take_interior(i));
+                    shed.extend(shelf.take_rest(i));
                 }
             }
         }
@@ -1002,7 +1042,15 @@ impl App {
                 .position(|(r, _)| *r == Rack::Of(Platform::Snes))
         });
         let leaving = self.sgb_unzoom().map(|(_, shelf)| shelf);
-        for at in [sgb_shelf.flatten(), leaving].into_iter().flatten() {
+        // The same for Sonic & Knuckles: the Genesis shelf (S&K itself) while it is in, the
+        // Sonic shelf it leaves while it comes out (Roy: S&K went missing in the zoom).
+        let sk_shelf = self.sk.then(|| {
+            self.shelves
+                .iter()
+                .position(|(r, _)| *r == Rack::Of(Platform::Md))
+        });
+        let sk_leaving = self.sk_unzoom().map(|(_, shelf)| shelf);
+        for at in [sgb_shelf.flatten(), leaving, sk_shelf.flatten(), sk_leaving].into_iter().flatten() {
             if at != self.shelf_at && !out.contains(&at) {
                 out.push(at);
             }
@@ -1055,7 +1103,10 @@ impl App {
     /// 3:2 panel) across the whole screen.
     pub(super) fn tv_size(&self, snes: bool) -> TvSize {
         let (full, narrow) = match snes {
-            true => (self.state.tv_full_snes, self.state.tv_8x7_snes),
+            true => {
+                let t = self.snes_screen_now();
+                (t.tv_full, t.tv_8x7)
+            }
             false => (self.state.tv_full_nes, self.state.tv_8x7_nes),
         };
         match (full && slot_gfx::framed(self.panel), narrow) {
@@ -1069,7 +1120,7 @@ impl App {
     pub fn tv_native(&self) -> bool {
         match self.playing_platform() {
             Platform::Nes => self.tv_size(false) == TvSize::Native,
-            Platform::Snes => self.tv_size(true) == TvSize::Native,
+            Platform::Snes | Platform::Md => self.tv_size(true) == TvSize::Native,
             _ => false,
         }
     }

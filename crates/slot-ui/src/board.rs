@@ -2,7 +2,7 @@ use slot_gfx::Canvas;
 use slot_store::{Cart, Core};
 
 use crate::bitmaps;
-use crate::cart::{clean_label, CartFace, CART_H, CART_W};
+use crate::cart::{clean_label_plain as clean_label, CartFace, CART_H, CART_W};
 use crate::shelf::foot_y;
 use crate::slot_chrome::ease;
 use crate::text;

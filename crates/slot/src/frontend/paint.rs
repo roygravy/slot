@@ -196,7 +196,7 @@ impl Frontend {
                 let platform = self.session.app().platform();
                 let mut shown = self.last_frame.clone();
                 // A TV console's canvas is wider than its pixels: two canvas pixels to one.
-                let sx = if platform.tv() && platform != slot_store::Platform::Psx { 2 } else { 1 };
+                let sx = if platform.tv() && !matches!(platform, slot_store::Platform::Psx | slot_store::Platform::Md) { 2 } else { 1 };
                 // The struck trophy sits in the game picture, the menu over it (Roy 6-dec, 8-dec).
                 if self.session.app().cheat_icon_shown() {
                     let m = slot_ui::ConsoleMarks { look: menu.look, unlock: None, ra_off: true, note: None, fps: None, ff: 0, rewind: None };
@@ -242,7 +242,7 @@ impl Frontend {
     /// The game's frame with the console's own marks painted in at its pixels (Roy 28-nov).
     pub(super) fn upload_with_marks(&mut self, compositor: &mut Compositor, frame: &[u8], marks: (slot_ui::ConsoleLook, Option<(String, f32)>, bool, Option<(String, f32)>)) {
         let platform = self.session.app().platform();
-        let sx = if platform.tv() && platform != slot_store::Platform::Psx { 2 } else { 1 };
+        let sx = if platform.tv() && !matches!(platform, slot_store::Platform::Psx | slot_store::Platform::Md) { 2 } else { 1 };
         let mut shown = frame.to_vec();
         let (look, unlock, ra_off, note) = marks;
         let fps = self.session.app().show_fps().then(|| {
@@ -380,9 +380,9 @@ impl Frontend {
         compositor.set_afterglow(if afterglow { TV_AFTERGLOW } else { 0 });
         let lines = tv_look.map_or((false, false), |l| (l.scanlines, l.mask));
         compositor.set_tv_lines(lines.0, lines.1);
-        // The NES's colours come from its core's palette; the SNES's RGB takes the decoder here.
+        // The NES's colours come from its core's palette; the SNES's RGB (and the Mega Drive's) takes the decoder here.
         compositor.set_tv_colors(
-            platform == Console::Snes
+            matches!(platform, Console::Snes | Console::Md)
                 && tv_look.is_some_and(|l| l.colors == slot_store::NesColors::Sony),
         );
         compositor.set_pixel_transparency(self.session.app().pixel_transparency() && !tv);
@@ -443,6 +443,9 @@ impl Frontend {
         self.search_labels();
         sync_label_search(self.session.app_mut(), compositor, &mut self.search_tex);
         self.cart_faces.sync(self.session.app_mut(), compositor);
+        // Sonic & Knuckles: a Sonic cart going into it starts locked on.
+        let partner = self.session.app().sk_partner();
+        self.session.set_lock_on(partner);
         sync_clock(self.session.app_mut(), compositor, &mut self.clocks);
         sync_about(self.session.app_mut(), compositor, &mut self.about);
         sync_cheats(self.session.app_mut(), compositor, &mut self.cheats);
@@ -526,6 +529,14 @@ impl Frontend {
 
     pub fn step_emulator(&self, present: Duration, timeout: Duration, ahead: bool) -> bool {
         self.session.step_emulator(present, timeout, ahead)
+    }
+
+    pub fn native_mhz(&self) -> u32 {
+        self.session.native_mhz()
+    }
+
+    pub fn set_present(&self, present: Duration) {
+        self.session.set_present(present);
     }
 
     /// A label the background worker fetched: the cart takes it and its face is drawn again.

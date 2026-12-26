@@ -1421,10 +1421,11 @@ pub enum QuickValue {
     StartNes,
     StartSnes,
     StartPsx,
+    StartMd,
 }
 
 impl QuickValue {
-    pub const ALL: [QuickValue; 87] = [
+    pub const ALL: [QuickValue; 88] = [
         QuickValue::Speed1_5,
         QuickValue::Speed2,
         QuickValue::Speed3,
@@ -1512,6 +1513,7 @@ impl QuickValue {
         QuickValue::StartNes,
         QuickValue::StartSnes,
         QuickValue::StartPsx,
+        QuickValue::StartMd,
     ];
 
     pub fn index(self) -> usize {
@@ -1584,6 +1586,7 @@ impl QuickValue {
             QuickValue::StartNes => "NES",
             QuickValue::StartSnes => "SNES",
             QuickValue::StartPsx => "PSX",
+            QuickValue::StartMd => "MD",
             QuickValue::BorderAuto => "Auto",
             QuickValue::BorderGravy => "GRAVY",
             QuickValue::Disc1 => "Disc 1",
@@ -1668,7 +1671,7 @@ pub const QUICK_EDGE: f32 = 32.0;
 pub const QUICK_LABEL_X: f32 = QUICK_EDGE;
 
 /// The 1.6 menu look: a smaller face than the power menu, so a label and its value never run into each other.
-const QUICK_PX: f32 = 26.0;
+pub const QUICK_PX: f32 = 26.0;
 const POINTER_SCALE: usize = 4;
 const POINTER: [&str; 11] = [
     "X.......", "XX......", "XoX.....", "XooX....", "XoooX...", "XooooX..", "XoooX...", "XooX....",

@@ -1,5 +1,23 @@
 # Changelog
 
+## slot. x GRAVY v1.5.0 "Genesis"
+
+### New
+
+- Sega Mega Drive / Genesis: its own shelf, slot and carts. 6-button controller supported. The name follows your time zone: Genesis in North America, Mega Drive elsewhere.
+- Sonic & Knuckles lock-on: start Sonic & Knuckles, then choose a Sonic cart to place on top. Needs `sk2chip.bin` in `BIOS/`.
+- Special carts: Pokémon Pinball and Sonic & Knuckles, next to Super Game Boy.
+- GRAVY Manager, new design: each game has a page with Cart Studio, Saves, Rename and Delete. The BIOS page lists the files per console and shows which are missing. Your own zip can be installed from the Update page.
+- Standardized game titles: "Legend of Zelda, The" shows as "The Legend of Zelda". Sorting ignores a leading The, A or An.
+
+### Improved
+
+- Wear is redrawn: labels curl and tear, the plastic yellows and the corners round off, in four stages. Wear has been a secret easter egg since v1.3.
+- Slot Studio and Cart Studio for Mega Drive, Pokémon Pinball and Sonic & Knuckles.
+- On BaseOS 1.6 and newer the screen runs at the game's own rate: 50 Hz for PAL games, 59.73 Hz for GBA.
+- PlayStation games with several discs show as one game in the Manager.
+- Various bug fixes.
+
 ## slot. x GRAVY v1.4.1
 
 Small update after Immersion: labels, discs and the Manager.

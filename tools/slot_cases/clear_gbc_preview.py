@@ -1,6 +1,7 @@
 import numpy as np
 from PIL import Image,ImageDraw,ImageFilter
 from scipy.ndimage import gaussian_filter
+from soft_board import soft_board
 import os
 # The clear Game Boy Colors (Roy 2026-11-06: all the original colours): Atomic Purple's look,
 # every colour in it scaled by the case's tint over Atomic Purple's own.
@@ -229,15 +230,15 @@ RIM_W=8
 SEE_THROUGH=float(os.environ.get('SEE_THROUGH','0.45'))   # how much of the board shows, 1 = as before
 SIDE_W=2
 smoke=C([118,96,170])       # Atomic Purple against nothing
+if NAME=='neutral': smoke=np.array([150,156,154],np.float32)   # as the other models: no purple left in it (Roy 22-dec)
 rgb,t,a=layer(False)
 # the mouth's edges keep the same round glint as the housing's (Roy 2026-11-05)
 # smoke fades in smoothly below t 0.5: a hard threshold flipped pixels along the glint (Roy: gaps)
 sw_=(np.clip((0.55-t)/0.15,0,1)*(1-RIMW))[...,None]
-rgb=np.where(behind[...,None],rgb,rgb*(1-sw_)+smoke*sw_)
+clear=rgb*(1-sw_)+smoke*sw_
 PURPLE=np.clip(np.array([0.88,0.80,1.0],np.float32)*F,0,1.1)   # what the purple plastic lets through
 tb=1-(1-t)*SEE_THROUGH   # st7: a little less see-through (Roy 2026-11-12)
-col=np.where(behind[...,None],(rgb*tb[...,None]+(1-tb[...,None])*Ish)*PURPLE,rgb)
-al=np.where(behind,a,t)
+col,al=soft_board(behind,Ish,rgb,clear,tb,t,a,PURPLE)
 # the two vertical slide ribs on the back wall (where tools/slot_art.py puts them), in smooth
 # glossy clear like the embossed letters on the clear carts (Roy 2026-11-05)
 yf,xf=np.mgrid[0:H,0:W].astype(np.float32)+0.5

@@ -1,4 +1,4 @@
-use slot_gfx::{Canvas, Draw, TexId, OUT_H};
+use slot_gfx::{Canvas, Draw, TexId, OUT_H, OUT_W};
 use slot_store::Cart;
 
 use crate::bitmaps::{Mould, NES_LID_W};
@@ -126,6 +126,9 @@ pub struct SlotChrome<'a> {
 pub struct PowerSwitch {
     pub knob: TexId,
     pub tab: TexId,
+    /// The tab and the knob's stem behind the clear slot's plastic (bitmaps::power_tab_behind,
+    /// power_stem_behind).
+    pub behind: (TexId, TexId, TexId),
     pub on: f32,
     pub light: bool,
     /// The clear slot: the tab's hole is shallow, with the mechanism's dark grey plastic just
@@ -149,8 +152,6 @@ const POWER_TRAVEL: f32 = crate::bitmaps::POWER_TAB_W as f32;
 const POWER_TAB_DY: f32 = 6.0;
 /// How much of the lock tab shows through the clear slot's wall.
 const CLEAR_WALL_SEEN: f32 = 0.8;
-/// How much further right the clear slot's tab reaches than the knob.
-const CLEAR_TAB_EXTRA: f32 = 10.0;
 const POWER_TAB_ROWS: f32 = 6.0;
 /// The knob stands a little right of the tab's left edge (Roy).
 const POWER_KNOB_DX: f32 = 2.0;
@@ -254,34 +255,39 @@ fn draw_power_tab_in(canvas: Canvas, power: PowerSwitch, alpha: f32, out: &mut V
     if !power.lock {
         return;
     }
-    let on = slid(power);
-    if power.clear && on < 1.0 {
-        // On the clear slot the rest of the tab shows through the wall it hides in (Roy).
-        let w = POWER_TRAVEL * (1.0 - on);
+    if power.clear {
+        // up to the plastic's edge it lies open, as sharp as in the hole
         out.push(Draw::Part {
             x: power_wall(canvas, power) + 1.0,
             y: BAND_Y + GB_SINK + POWER_TAB_DY,
-            w,
+            w: 1.0,
             h: crate::bitmaps::POWER_TAB_H as f32,
             tex: power.tab,
             alpha: alpha * CLEAR_WALL_SEEN,
-            uv: [on, 0.0, 1.0 - on, 1.0],
-        });
-    }
-    if power.clear {
-        // The real tab is wider than the knob and reaches further right; that extra length
-        // always stays inside the wall, so it only shows on the clear slot (Roy).
-        out.push(Draw::Part {
-            x: power_wall(canvas, power) + 1.0 + POWER_TRAVEL * (1.0 - on),
-            y: BAND_Y + GB_SINK + POWER_TAB_DY,
-            w: CLEAR_TAB_EXTRA,
-            h: crate::bitmaps::POWER_TAB_H as f32,
-            tex: power.tab,
-            alpha: alpha * CLEAR_WALL_SEEN,
-            uv: [0.7, 0.0, 0.3, 1.0],
+            uv: [0.5, 0.0, 1.0 / POWER_TRAVEL, 1.0],
         });
     }
     draw_power_tab_out(canvas, power, alpha, out);
+}
+
+/// The tab inside the clear slot's wall: drawn before the slot's front, so the same plastic lies
+/// over it as over the board (Roy 23-dec).
+fn draw_power_tab_behind(canvas: Canvas, power: PowerSwitch, alpha: f32, out: &mut Vec<Draw>) {
+    if !power.lock || !power.clear {
+        return;
+    }
+    let (tw, th) = (crate::bitmaps::POWER_TAB_BEHIND_W as f32, crate::bitmaps::POWER_TAB_BEHIND_H as f32);
+    // the wall's edge, just past the tab's last open column
+    let gone = POWER_TRAVEL * slid(power) + 1.0;
+    out.push(Draw::Part {
+        x: power_wall(canvas, power) + 2.0,
+        y: BAND_Y + GB_SINK + POWER_TAB_DY - crate::bitmaps::POWER_TAB_PAD as f32,
+        w: tw - gone,
+        h: th,
+        tex: power.behind.0,
+        alpha,
+        uv: [gone / tw, 0.0, 1.0 - gone / tw, 1.0],
+    });
 }
 
 /// The part of the tab that has come out of the wall, over the pak's notch.
@@ -317,8 +323,10 @@ const POCKET_SLIDER_DARK: f32 = SLIDER_DARK;
 const POCKET_SLIDER_TOP: f32 = 7.0;
 const POCKET_SLIDER_BOTTOM: f32 = 17.0;
 const POCKET_STEM_BOTTOM: f32 = POCKET_SLIDER_BOTTOM;
+/// How much the back wall's plastic veils the bar behind it.
+const POCKET_WALL: f32 = 0.55;
 
-fn draw_power_slider(canvas: Canvas, power: PowerSwitch, alpha: f32, out: &mut Vec<Draw>) {
+fn draw_power_slider(canvas: Canvas, slot: Option<(TexId, TexId)>, power: PowerSwitch, alpha: f32, out: &mut Vec<Draw>) {
     if !power.clear {
         return;
     }
@@ -336,9 +344,26 @@ fn draw_power_slider(canvas: Canvas, power: PowerSwitch, alpha: f32, out: &mut V
     let x0 = cx - w / 2.0;
     let rows = (bottom - top) as usize;
     let a = alpha * CLEAR_WALL_SEEN;
+    if pocket {
+        draw_pocket_slider(canvas, slot, alpha, a, cx, x0, w, top, bottom, dark, power.behind.2, out);
+        return;
+    }
     // the knob runs on down through the shell into the bar: its square stem
     let sw = 14.0_f32;
-    for row in 0..(top - BAND_Y) as usize + 1 {
+    if !pocket {
+        // behind the slot's plastic all the way, a little out of focus like the board (Roy 23-dec)
+        let pad = crate::bitmaps::POWER_TAB_PAD as f32;
+        out.push(Draw::Tex {
+            x: cx - sw / 2.0 - pad,
+            y: BAND_Y,
+            w: crate::bitmaps::POWER_STEM_W as f32,
+            h: crate::bitmaps::POWER_STEM_H as f32,
+            tex: power.behind.1,
+            alpha,
+        });
+    }
+    let stem_rows = if pocket { (top - BAND_Y) as usize + 1 } else { 0 };
+    for row in 0..stem_rows {
         let v = (176.0 - 2.0 * row as f32) * dark;
         // seen through the shell's clear top rim: only what its plastic lets through (Roy)
         let a = a * (1.0 - RIM_ALPHA.get(row).copied().unwrap_or(0.0));
@@ -352,8 +377,18 @@ fn draw_power_slider(canvas: Canvas, power: PowerSwitch, alpha: f32, out: &mut V
             });
         }
     }
+    // The bar's outline runs out over a pixel on either side: it is as much out of focus as the
+    // board it stands on (Roy 22-dec).
+    const EDGE: f32 = 0.6;
+    const OUTER: f32 = 0.25;
+    for (y, v) in [(top - 1.0, 176.0), (bottom, 112.0)] {
+        let v = v * dark;
+        let colour = [v / 255.0, (v - 2.0) / 255.0, (v - 5.0) / 255.0, a * OUTER];
+        out.push(Draw::Rect { x: x0 + 1.0, y, w: w - 2.0, h: 1.0, colour });
+    }
     for row in 0..rows {
         let u = row as f32 / (rows - 1) as f32;
+        let a = if row == 0 || row == rows - 1 { a * (1.0 - OUTER) } else { a };
         // lit top edge, a soft fall to the shaded foot, as the moulded part in the photo
         let v = dark
             * match row {
@@ -365,20 +400,22 @@ fn draw_power_slider(canvas: Canvas, power: PowerSwitch, alpha: f32, out: &mut V
         let notch = (0.34..0.6).contains(&u);
         let (x, ww) = if notch { (x0 + 3.0, w - 6.0) } else { (x0, w) };
         out.push(Draw::Rect {
-            x,
+            x: x + 1.0,
             y: top + row as f32,
-            w: ww,
+            w: ww - 2.0,
             h: 1.0,
             colour: [v / 255.0, (v - 2.0) / 255.0, (v - 5.0) / 255.0, a],
         });
         // the ends' edges catch less light
-        for (ex, shade) in [(x, 0.86), (x + ww - 1.0, 0.7)] {
+        for (ex, shade, part) in
+            [(x, 0.86, EDGE), (x - 1.0, 0.86, OUTER), (x + ww - 1.0, 0.7, EDGE), (x + ww, 0.7, OUTER)]
+        {
             out.push(Draw::Rect {
                 x: ex,
                 y: top + row as f32,
                 w: 1.0,
                 h: 1.0,
-                colour: [v * shade / 255.0, (v - 2.0) * shade / 255.0, (v - 5.0) * shade / 255.0, a],
+                colour: [v * shade / 255.0, (v - 2.0) * shade / 255.0, (v - 5.0) * shade / 255.0, a * part],
             });
         }
     }
@@ -396,6 +433,186 @@ fn draw_power_slider(canvas: Canvas, power: PowerSwitch, alpha: f32, out: &mut V
                     colour: [v * k / 255.0, v * k / 255.0, (v + 2.0) * k / 255.0, a],
                 });
             }
+        }
+        // It runs behind the mouth's back wall, as the board does: that wall's clear plastic, with
+        // its rib, over it once more (Roy 22-dec).
+        if let Some((back, _)) = slot {
+            let uv = canvas.window(crate::bitmaps::SLOT_W as f32);
+            let (x, y, w, h) = (x0 - 1.0, top - 1.0, w + 2.0, bottom - top + 2.0);
+            out.push(Draw::Part {
+                x,
+                y,
+                w,
+                h,
+                tex: back,
+                alpha: alpha * POCKET_WALL,
+                uv: [uv[0] + x / canvas.w * uv[2], (y - BAND_Y) / MOUTH_H, w / canvas.w * uv[2], h / MOUTH_H],
+            });
+        }
+    }
+}
+
+/// How much of a part's colour shows at a pixel `d` pixels inside its edge (negative outside):
+/// the edge runs out over about `soft` pixels, as a part seen through plastic is out of focus.
+fn soft_edge(d: f32, soft: f32) -> f32 {
+    (0.5 + d / soft).clamp(0.0, 1.0)
+}
+
+const POCKET_SOFT: f32 = 5.0;
+/// The soft slider as one image (pocket_slider_image): its size, and where the knob's centre lies in it.
+pub const POCKET_IMG_W: u32 = 61;
+pub const POCKET_IMG_H: u32 = 20;
+const POCKET_IMG_CX: f32 = 30.5;
+
+/// The Pocket's and Light's soft slider laid down once, as the pixels draw_pocket_slider puts
+/// down one by one (same shapes, same strength), for a slider standing on whole pixels.
+pub fn pocket_slider_image() -> Vec<u8> {
+    let (w, h) = (POCKET_IMG_W as usize, POCKET_IMG_H as usize);
+    // premultiplied, in float: each pixel laid over the last, as the draws are
+    let mut acc = vec![[0.0f32; 4]; w * h];
+    let cx = POCKET_IMG_CX;
+    let a = CLEAR_WALL_SEEN;
+    let top = POCKET_SLIDER_TOP;
+    let bottom = POCKET_SLIDER_BOTTOM;
+    pocket_slider_px(0.0, a, cx, cx - SLIDER_W / 2.0, SLIDER_W, top, bottom, POCKET_SLIDER_DARK, &mut |x, y, c| {
+        let (xi, yi) = (x as i32, y as i32);
+        if xi < 0 || yi < 0 || xi as usize >= w || yi as usize >= h {
+            panic!("pocket slider pixel outside its image: {x} {y}");
+        }
+        let d = &mut acc[yi as usize * w + xi as usize];
+        for k in 0..3 {
+            d[k] = c[k] * c[3] + d[k] * (1.0 - c[3]);
+        }
+        d[3] = c[3] + d[3] * (1.0 - c[3]);
+    });
+    let mut rgba = vec![0u8; w * h * 4];
+    for (px, d) in rgba.chunks_exact_mut(4).zip(&acc) {
+        if d[3] > 0.0 {
+            for k in 0..3 {
+                px[k] = (d[k] / d[3] * 255.0).round().clamp(0.0, 255.0) as u8;
+            }
+            px[3] = (d[3] * 255.0).round() as u8;
+        }
+    }
+    rgba
+}
+
+/// The soft slider's pixels, one by one, to `put` (x, y, colour): the shapes of draw_pocket_slider.
+#[allow(clippy::too_many_arguments)]
+fn pocket_slider_px(band_y: f32, a: f32, cx: f32, x0: f32, w: f32, top: f32, bottom: f32, dark: f32, put: &mut impl FnMut(f32, f32, [f32; 4])) {
+    const SOFT: f32 = POCKET_SOFT;
+    let tone = |v: f32, k: f32, a: f32| [v * k / 255.0, (v - 2.0) * k / 255.0, (v - 5.0) * k / 255.0, a];
+    let mut px = |x: f32, y: f32, colour: [f32; 4]| {
+        if colour[3] > 0.004 {
+            put(x, y, colour);
+        }
+    };
+    // the block under the knob, through the shell's top rim
+    let sw = 14.0_f32;
+    let (l, r) = (cx - sw / 2.0, cx + sw / 2.0);
+    for row in 0..(top - band_y) as usize + 1 {
+        // the same grey as the bar it runs into: one part
+        let v = 170.0 * dark;
+        let ra = a * (1.0 - RIM_ALPHA.get(row).copied().unwrap_or(0.0));
+        let mut c = (l - 3.0).floor();
+        while c < r + 3.0 {
+            let d = (c + 0.5 - l).min(r - (c + 0.5));
+            let k = if (c + 0.5) < cx { 0.93 } else { 0.85 };
+            px(c, band_y + row as f32, tone(v, k, ra * soft_edge(d, SOFT)));
+            c += 1.0;
+        }
+    }
+    // the bar: soft on all four sides, its rail notches kept
+    let (bl, br) = (l, r);
+    let rows = (bottom - top) as i32;
+    for row in -3..rows + 3 {
+        let rr = row.clamp(0, rows - 1);
+        let u = rr as f32 / (rows - 1) as f32;
+        let dy = (row as f32 + 0.5).min(rows as f32 - (row as f32 + 0.5));
+        let dy_top = row as f32 + 0.5;
+        let ay_bottom = soft_edge(rows as f32 - (row as f32 + 0.5), SOFT);
+        let _ = dy;
+        let v = dark
+            * match rr {
+                0 => 196.0,
+                _ if rr == rows - 1 => 104.0,
+                _ => 170.0 - 38.0 * u,
+            };
+        let (xl, xr) = if (0.34..0.6).contains(&u) { (x0 + 3.0, x0 + w - 3.0) } else { (x0, x0 + w) };
+        let mut c = (xl - 3.0).floor();
+        while c < xr + 3.0 {
+            let d = (c + 0.5 - xl).min(xr - (c + 0.5));
+            let k = if d < 1.5 { if (c + 0.5) < cx { 0.86 } else { 0.7 } } else { 1.0 };
+            // under the block the bar goes on into it: its top edge is not out of focus there
+            let into_block = soft_edge((c + 0.5 - bl).min(br - (c + 0.5)), SOFT);
+            let ay = ay_bottom * (soft_edge(dy_top, SOFT) * (1.0 - into_block) + into_block);
+            px(c, top + row as f32, tone(v, k, a * soft_edge(d, SOFT) * ay));
+            c += 1.0;
+        }
+    }
+    // the stem from the bar's foot down to the switch on the board
+    let sw = 6.0_f32;
+    let v = 150.0 * dark;
+    for row in bottom as usize..(band_y + POCKET_STEM_BOTTOM) as usize {
+        let (l, r) = (cx - sw / 2.0, cx + sw / 2.0);
+        let mut c = (l - 3.0).floor();
+        while c < r + 3.0 {
+            let d = (c + 0.5 - l).min(r - (c + 0.5));
+            let k = if (c + 0.5) < cx { 1.1 } else { 0.85 };
+            px(c, row as f32, [v * k / 255.0, v * k / 255.0, (v + 2.0) * k / 255.0, a * soft_edge(d, 3.5)]);
+            c += 1.0;
+        }
+    }
+}
+
+/// The Pocket's and Light's slider seen through the shell: the block under the knob, the bar and
+/// the stem to the board, all with out-of-focus edges (Roy 23-dec). Same shapes, colours and
+/// strength as the sharp ones; only the edges run out.
+#[allow(clippy::too_many_arguments)]
+fn draw_pocket_slider(
+    canvas: Canvas,
+    slot: Option<(TexId, TexId)>,
+    alpha: f32,
+    a: f32,
+    cx: f32,
+    x0: f32,
+    w: f32,
+    top: f32,
+    bottom: f32,
+    dark: f32,
+    pocket: TexId,
+    out: &mut Vec<Draw>,
+) {
+    // One image of it, drawn at the fade's strength, whenever the slider stands on whole pixels
+    // (the knob moves in whole steps): one draw instead of a thousand. At full strength it is
+    // the same picture; while fading only the few pixels where bar and block overlap differ
+    // by a level at most.
+    if let Some(tex) = Some(pocket).filter(|_| ((cx - cx.floor()) - 0.5).abs() < 1e-4) {
+        out.push(Draw::Tex { x: cx - POCKET_IMG_CX, y: BAND_Y, w: POCKET_IMG_W as f32, h: POCKET_IMG_H as f32, tex, alpha });
+    } else {
+        pocket_slider_px(BAND_Y, a, cx, x0, w, top, bottom, dark, &mut |x, y, colour| {
+            out.push(Draw::Rect { x, y, w: 1.0, h: 1.0, colour });
+        });
+    }
+    // It runs behind the mouth's back wall, as the board does: that wall's clear plastic, with
+    // its rib, over it once more (Roy 22-dec).
+    if let Some((back, _)) = slot {
+        let uv = canvas.window(crate::bitmaps::SLOT_W as f32);
+        // the bar, and the block under the knob above it: both lie under the same layer as the
+        // board, so the block has no darker line of its own
+        for (x, y, w, h) in [
+            (x0 - 1.0, top - 1.0, w + 2.0, bottom - top + 2.0),
+            (cx - 11.0, BAND_Y, 22.0, top - BAND_Y),
+        ] {
+            out.push(Draw::Part {
+                x,
+                y,
+                w,
+                h,
+                tex: back,
+                alpha: alpha * POCKET_WALL,
+                uv: [uv[0] + x / canvas.w * uv[2], (y - BAND_Y) / MOUTH_H, w / canvas.w * uv[2], h / MOUTH_H],
+            });
         }
     }
 }
@@ -417,7 +634,7 @@ fn draw_power_knob(canvas: Canvas, power: PowerSwitch, alpha: f32, out: &mut Vec
 /// The switch on an empty Game Boy slot: the guide hole and the knob, off.
 pub fn draw_power_switch(canvas: Canvas, power: PowerSwitch, out: &mut Vec<Draw>) {
     draw_power_hole(canvas, power, 1.0, out);
-    draw_power_slider(canvas, power, 1.0, out);
+    draw_power_slider(canvas, None, power, 1.0, out);
     draw_power_tab(canvas, power, 1.0, out);
     draw_power_knob(canvas, power, 1.0, out);
 }
@@ -486,7 +703,8 @@ impl SlotChrome<'_> {
         // the pak's notch are drawn over the pak (Roy).
         let clear = self.power.filter(|p| p.clear);
         if let Some(power) = clear {
-            draw_power_slider(canvas, power, front_alpha, out);
+            draw_power_slider(canvas, self.slot, power, front_alpha, out);
+            draw_power_tab_behind(canvas, power, front_alpha, out);
             draw_slot_front(canvas, self.slot, front_alpha, out);
             // the hole is cut in the clear plastic: opaque, over it (Roy)
             draw_power_hole(canvas, power, front_alpha, out);
@@ -526,7 +744,15 @@ impl SlotChrome<'_> {
                         let top = BAND_Y - rise() + SGB_TOP;
                         (top, top + sh)
                     }
-                    false => (LIP_Y, SEATED_Y + sh - self.lift),
+                    // The Pinball cart goes in as far as a normal pak does (its lower part is the size
+                    // of one); the battery part and its label stand out above the console (Roy).
+                    false => {
+                        let in_h = match mould {
+                            Mould::Pinball => seated_box(Mould::Rounded).1 as f32,
+                            _ => sh,
+                        };
+                        (LIP_Y, SEATED_Y + in_h - self.lift)
+                    }
                 };
                 let catch = catch_at(lip, foot0, seated_foot);
                 let push = (PUSH_PX / (seated_foot - foot0)).min(1.0 - catch - CREEP);
@@ -546,6 +772,8 @@ impl SlotChrome<'_> {
             }
         };
         let cart_alpha = if seat >= 1.0 && !held { chrome } else { 1.0 };
+        // Sonic & Knuckles' empty place: nothing goes in, its lid stays shut.
+        let cart_alpha = if sk_band_on() && crate::cart::is_sk(self.cart) { 0.0 } else { cart_alpha };
         // A shallow slot (Pocket, Light, Game Boy Color): the pak lies on the mouth, over its
         // rims (Roy 2026-11-05), so the slot's front, the switch and the pak's soft drop shadow
         // go down first and the pak over them.
@@ -554,7 +782,7 @@ impl SlotChrome<'_> {
             match self.power {
                 Some(power) if power.clear => draw_power_tab_out(canvas, power, front_alpha, out),
                 Some(power) => {
-                    draw_power_slider(canvas, power, front_alpha, out);
+                    draw_power_slider(canvas, self.slot, power, front_alpha, out);
                     draw_power_tab(canvas, power, front_alpha, out);
                 }
                 None => {}
@@ -586,7 +814,7 @@ impl SlotChrome<'_> {
         }
         let tv = matches!(
             mould,
-            Mould::Nes | Mould::SnesNtsc | Mould::SnesPal | Mould::SgbNtsc | Mould::SgbPal | Mould::Disc
+            Mould::Nes | Mould::SnesNtsc | Mould::SnesPal | Mould::SgbNtsc | Mould::SgbPal | Mould::Disc | Mould::Md | Mould::MdJp | Mould::MdSk
         );
         if let (Some(tex), true) = (self.drop, tv) {
             // Gone as the cart's foot goes down into the mouth.
@@ -669,7 +897,7 @@ impl SlotChrome<'_> {
         match self.power.filter(|_| !perched) {
             Some(power) if power.clear => draw_power_tab_out(canvas, power, front_alpha, out),
             Some(power) => {
-                draw_power_slider(canvas, power, front_alpha, out);
+                draw_power_slider(canvas, self.slot, power, front_alpha, out);
                 draw_power_tab(canvas, power, front_alpha, out);
             }
             None => {}
@@ -826,6 +1054,31 @@ pub fn ps_shadow_face() -> (u32, u32, Vec<u8>) {
     (w as u32, h as u32, rgba)
 }
 
+thread_local! {
+    static FROST: std::cell::Cell<Option<(TexId, f32, f32)>> = const { std::cell::Cell::new(None) };
+}
+
+/// Your own wallpaper's `frost_face` to lay behind a clear slot's plastic and how far the
+/// wallpaper is dimmed and how much of it shows (0..1), or none (Roy 22-dec).
+pub fn set_slot_frost(frost: Option<(TexId, f32, f32)>) {
+    FROST.with(|f| f.set(frost));
+}
+
+/// Under a clear slot the wallpaper shows a little out of focus.
+fn draw_frost(canvas: Canvas, alpha: f32, out: &mut Vec<Draw>) {
+    let Some((tex, dim, shown)) = FROST.with(|f| f.get()) else {
+        return;
+    };
+    let alpha = alpha * shown;
+    let g = canvas.cover(OUT_W as f32, OUT_H as f32);
+    let (y, h) = (BAND_Y - rise(), MOUTH_H + rise());
+    let uv = [g[0], g[1] + y / OUT_H as f32 * g[3], g[2], h / OUT_H as f32 * g[3]];
+    out.push(Draw::Part { x: 0.0, y, w: canvas.w, h, tex, alpha, uv });
+    if dim > 0.0 {
+        out.push(Draw::Rect { x: 0.0, y, w: canvas.w, h, colour: [0.0, 0.0, 0.0, dim * alpha] });
+    }
+}
+
 static PS_BAND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Whether the band being drawn is the PlayStation's: its notch gets no shadow from the band's top edge.
@@ -833,11 +1086,46 @@ pub fn set_ps_band(on: bool) {
     PS_BAND.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
-pub(crate) fn rise() -> f32 {
-    match SGB_TALL.load(std::sync::atomic::Ordering::Relaxed) {
-        true => SGB_RISE,
-        false => 0.0,
+/// How much higher the shelf stands for the band showing: only the Super Game Boy's top lifts it;
+/// the Genesis' low bump leaves the shelf and its name where they are on every other console (Roy 19-dec).
+pub(crate) fn shelf_rise() -> f32 {
+    if SGB_TALL.load(std::sync::atomic::Ordering::Relaxed) {
+        SGB_RISE
+    } else if sk_band_on() {
+        SK_RISE
+    } else {
+        0.0
     }
+}
+
+/// How far the Sonic & Knuckles band stands above the console's own band.
+pub const SK_RISE: f32 = crate::bitmaps::SK_BAND_H as f32 - MOUTH_H;
+
+static SK_TALL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The band is Sonic & Knuckles' top: the Sonic carts go into it at their full size.
+pub fn set_sk_band(on: bool) {
+    SK_TALL.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn sk_band_on() -> bool {
+    SK_TALL.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(crate) fn rise() -> f32 {
+    match (SGB_TALL.load(std::sync::atomic::Ordering::Relaxed), MD_TALL.load(std::sync::atomic::Ordering::Relaxed)) {
+        (true, _) => SGB_RISE,
+        _ if sk_band_on() => SK_RISE,
+        (false, true) => crate::bitmaps::MD_RISE as f32,
+        (false, false) => 0.0,
+    }
+}
+
+static MD_TALL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The band is the Genesis's: its round bump with the slot stands `MD_RISE` above the body.
+pub fn set_md_band(on: bool) {
+    MD_TALL.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
 fn strip(canvas: Canvas, tex: TexId, alpha: f32) -> Draw {
@@ -1010,8 +1298,9 @@ fn draw_slot_back(canvas: Canvas, slot: Option<(TexId, TexId)>, alpha: f32, out:
             // (Roy 2026-11-12, sh7).
             false => draw_sgb_shadow(canvas, back, alpha, out),
         }
+        draw_frost(canvas, alpha, out);
         out.push(strip(canvas, back, alpha));
-        if rise() > 0.0 {
+        if SGB_TALL.load(std::sync::atomic::Ordering::Relaxed) {
             draw_sgb_mouth(canvas, alpha, out);
         }
         return;
@@ -1076,7 +1365,7 @@ fn for_each_scoop_span(canvas: Canvas, mut span: impl FnMut(f32, f32, f32)) {
 const SLOT_NAME_GAP: f32 = 13.0;
 
 pub fn slot_name_y() -> f32 {
-    OUT_H as f32 - MOUTH_H - rise() - HINT_H as f32 - SLOT_NAME_GAP
+    OUT_H as f32 - MOUTH_H - shelf_rise() - HINT_H as f32 - SLOT_NAME_GAP
 }
 
 pub fn draw_slot_name(
@@ -1356,7 +1645,8 @@ pub fn draw_empty_slot_power(
     let off = power.map(|p| PowerSwitch { on: 0.0, ..p });
     draw_slot_back(canvas, slot, 1.0, out);
     if let Some(p) = off.filter(|p| p.clear) {
-        draw_power_slider(canvas, p, 1.0, out);
+        draw_power_slider(canvas, slot, p, 1.0, out);
+        draw_power_tab_behind(canvas, p, 1.0, out);
     }
     draw_slot_front(canvas, slot, 1.0, out);
     if let Some(p) = off.filter(|p| p.clear) {
@@ -1416,7 +1706,7 @@ pub fn insert_seconds(mould: Mould) -> Option<f32> {
     match mould {
         Mould::Nes => Some(NES_T),
         Mould::Disc => Some(DISC_T),
-        Mould::SnesNtsc | Mould::SnesPal | Mould::SgbNtsc | Mould::SgbPal => Some(SNES_T),
+        Mould::SnesNtsc | Mould::SnesPal | Mould::SgbNtsc | Mould::SgbPal | Mould::Md | Mould::MdJp | Mould::MdSk => Some(SNES_T),
         _ => None,
     }
 }
@@ -1426,7 +1716,7 @@ pub fn click_at(mould: Mould) -> f32 {
     match mould {
         Mould::Nes => NES_CLICK / NES_STORY,
         Mould::Disc => DISC_CLICK / DISC_STORY,
-        Mould::SnesNtsc | Mould::SnesPal | Mould::SgbNtsc | Mould::SgbPal => SNES_CLICK / SNES_STORY,
+        Mould::SnesNtsc | Mould::SnesPal | Mould::SgbNtsc | Mould::SgbPal | Mould::Md | Mould::MdJp | Mould::MdSk => SNES_CLICK / SNES_STORY,
         _ => GB_CLICK,
     }
 }
@@ -1441,6 +1731,8 @@ const SNES_STORY: f32 = 1.15;
 /// The European SNES game cart's seated height, for the Super Game Boys that go in as deep.
 const SNES_PAL_SEATED_H: f32 = 152.0;
 const SNES_CLICK: f32 = 1.08;
+/// How far above the body's top the Genesis slot's lip stands in the middle.
+const MD_LIP: f32 = 5.8;
 
 /// Where an NES or SNES cart is, `seat` into its insert: its seated-size box once it has left
 /// the shelf (`leave` runs 0 to 1 on the way), and the NES lid's opening in degrees.
@@ -1499,10 +1791,10 @@ fn tv_pose(
             };
             Some(TvPose { x, y, leave, lid: Some(lid), dy: 0.0 })
         }
-        Mould::SnesNtsc | Mould::SnesPal | Mould::SgbNtsc | Mould::SgbPal => {
+        Mould::SnesNtsc | Mould::SnesPal | Mould::SgbNtsc | Mould::SgbPal | Mould::Md | Mould::MdJp | Mould::MdSk => {
             let t = seat * SNES_STORY;
             let pal = matches!(mould, Mould::SnesPal | Mould::SgbPal);
-            let wait = BAND_Y - sh - 8.0;
+            let wait = BAND_Y - sh - 8.0 - if matches!(mould, Mould::Md | Mould::MdJp | Mould::MdSk) { MD_LIP } else { 0.0 };
             // NTSC: the slot's edge meets the third line on the cart's side grips. A PAL cart goes
             // in as deep and so stands a little prouder. A Super Game Boy goes in as deep as the
             // game cart it is shaped like, and its taller body stands out above.
@@ -1514,7 +1806,30 @@ fn tv_pose(
                 Mould::SgbPal => SNES_PAL_SEATED_H * (1.0 - out),
                 _ => sh * (1.0 - out),
             };
-            let home = BAND_Y - (sh - depth) - if pal { 5.0 } else { 0.0 };
+            // Into Sonic & Knuckles: over its open lid, then down into the connector, the
+            // foot 6 px into the logo block.
+            if sk_band_on() && matches!(mould, Mould::Md | Mould::MdJp) {
+                let k = crate::bitmaps::SK_SCALE;
+                let top = OUT_H as f32 - crate::bitmaps::SK_BAND_H as f32 + crate::bitmaps::SK_TOP;
+                let wait = top - sh - 10.0 * k;
+                let home = top + crate::bitmaps::SK_LID_H + 6.0 * k - sh;
+                let slid = home - 14.0 * k;
+                let (leave, y) = match t {
+                    t if t < 0.40 => (smooth(t / 0.40), wait),
+                    t if t < 0.45 => (1.0, wait),
+                    t if t < 0.85 => (1.0, lerp(wait, slid, resist((t - 0.45) / 0.40))),
+                    t if t < 0.88 => (1.0, slid),
+                    t => (1.0, lerp(slid, home, seat_push((t - 0.88) / 0.25))),
+                };
+                return Some(TvPose { x, y, leave, lid: None, dy: 0.0 });
+            }
+            let home = match mould {
+                // The Genesis cart sits 44 px deeper than first drawn: the bump hides its label's SEGA arch
+                // (Roy 20-dec). Was: foot 28 px under the slot's lip, whose bottom edge is 14 px
+                // above the body's top in the middle (Roy's approved preview, md_band.py).
+                Mould::Md | Mould::MdJp | Mould::MdSk => BAND_Y + MD_LIP + 44.0 - sh,
+                _ => BAND_Y - (sh - depth) - if pal { 5.0 } else { 0.0 },
+            };
             let slid = home - 14.0;
             let (leave, y) = match t {
                 t if t < 0.40 => (smooth(t / 0.40), wait),
@@ -1739,4 +2054,13 @@ fn draw_lid(canvas: Canvas, tex: TexId, theta: f32, light: bool, alpha: f32, out
     out.push(band(tx, top - th + 1.0, tw, th + 1.0, shade(0.7, 0.0), alpha));
     out.push(band(tx + 1.0, top - th + 1.0, tw - 2.0, th, shade(1.18, 14.0), alpha));
     out.push(band(tx + 3.0, top - th + 1.0, tw - 6.0, 1.0, shade(1.18, 39.0), alpha));
+}
+
+/// The soft slider's pixels as draw_pocket_slider puts them down (x, y in the image, colour), for tests.
+#[doc(hidden)]
+pub fn pocket_slider_pixels() -> Vec<(f32, f32, [f32; 4])> {
+    let mut v = Vec::new();
+    let cx = POCKET_IMG_CX;
+    pocket_slider_px(0.0, CLEAR_WALL_SEEN, cx, cx - SLIDER_W / 2.0, SLIDER_W, POCKET_SLIDER_TOP, POCKET_SLIDER_BOTTOM, POCKET_SLIDER_DARK, &mut |x, y, c| v.push((x, y, c)));
+    v
 }

@@ -14,16 +14,18 @@ pub enum Core {
     Fceumm,
     Snes9x,
     PcsxRearmed,
+    GenesisPlusGx,
 }
 
 impl Core {
-    pub const ALL: [Core; 6] = [
+    pub const ALL: [Core; 7] = [
         Core::Mgba,
         Core::Gpsp,
         Core::Gambatte,
         Core::Fceumm,
         Core::Snes9x,
         Core::PcsxRearmed,
+        Core::GenesisPlusGx,
     ];
 
     pub fn as_str(&self) -> &'static str {
@@ -34,6 +36,7 @@ impl Core {
             Core::Fceumm => "fceumm",
             Core::Snes9x => "snes9x",
             Core::PcsxRearmed => "pcsx_rearmed",
+            Core::GenesisPlusGx => "genesis_plus_gx",
         }
     }
 
@@ -49,6 +52,7 @@ impl Core {
             Core::Fceumm => "FCEUmm",
             Core::Snes9x => "Snes9x",
             Core::PcsxRearmed => "PCSX ReARMed",
+            Core::GenesisPlusGx => "Genesis Plus GX",
         }
     }
 
@@ -60,6 +64,7 @@ impl Core {
             "fceumm" => Some(Core::Fceumm),
             "snes9x" => Some(Core::Snes9x),
             "pcsx_rearmed" => Some(Core::PcsxRearmed),
+            "genesis_plus_gx" => Some(Core::GenesisPlusGx),
             _ => None,
         }
     }
@@ -72,6 +77,7 @@ impl Core {
             Core::Fceumm => platform == Platform::Nes,
             Core::Snes9x => platform == Platform::Snes,
             Core::PcsxRearmed => platform == Platform::Psx,
+            Core::GenesisPlusGx => platform == Platform::Md,
         }
     }
 
@@ -82,6 +88,7 @@ impl Core {
             Platform::Nes => Core::Fceumm,
             Platform::Snes => Core::Snes9x,
             Platform::Psx => Core::PcsxRearmed,
+            Platform::Md => Core::GenesisPlusGx,
         }
     }
 }
@@ -101,7 +108,7 @@ pub fn core_for(root: &Path, stem: &str) -> Core {
 }
 
 pub fn core_for_platform(root: &Path, stem: &str, platform: Platform) -> Core {
-    if matches!(platform, Platform::Gb | Platform::Gbc | Platform::Nes | Platform::Snes | Platform::Psx) {
+    if matches!(platform, Platform::Gb | Platform::Gbc | Platform::Nes | Platform::Snes | Platform::Psx | Platform::Md) {
         return Core::default_for(platform);
     }
     crate::ini::value(root, SELECTED_CORE_FILE, stem)

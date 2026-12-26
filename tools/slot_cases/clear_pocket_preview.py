@@ -10,6 +10,7 @@ import os,sys
 import numpy as np
 from PIL import Image,ImageDraw,ImageFont
 from scipy.ndimage import gaussian_filter,distance_transform_edt as edt
+from soft_board import soft_board
 src=open('tools/slot_art.py').read().split('MOUTHS = ')[0].replace('ROOT = Path(__file__).resolve().parents[1]','ROOT=None')
 # the flat Pocket/Light slot (as tools/slot_cases/flat_gb.py), with the Game Boy Color's lit rib tops
 for _a,_b in (("WALL = 2.2","WALL = 0.7"),("INNER = 5.5","INNER = 1.4"),
@@ -284,10 +285,9 @@ for name in (sys.argv[1:] or CASES):
     smoke=np.array(c['smoke'],np.float32);THROUGH=np.array(c['through'],np.float32)
     rgb,t,a=layer(False)
     sw_=(np.clip((0.55-t)/0.15,0,1)*(1-RIMW))[...,None]
-    rgb=np.where(behind[...,None],rgb,rgb*(1-sw_)+smoke*sw_)
+    clear=rgb*(1-sw_)+smoke*sw_
     tb=1-(1-t)*SEE_THROUGH   # st7: a little less see-through (Roy 2026-11-12)
-    col=np.where(behind[...,None],(rgb*tb[...,None]+(1-tb[...,None])*Ish)*THROUGH,rgb)
-    al=np.where(behind,a,t)
+    col,al=soft_board(behind,Ish,rgb,clear,tb,t,a,THROUGH)
     # the two slide ribs on the back wall in smooth glossy clear (as the clear DMG and GBC)
     yf,xf=np.mgrid[0:H,0:W].astype(np.float32)+0.5
     for cx in (PX0+(PX1-PX0)*0.24,PX0+(PX1-PX0)*0.76):

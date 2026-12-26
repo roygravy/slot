@@ -6,8 +6,10 @@ use slot_gfx::{Compositor, Draw, ScreenEffect, TexId, OUT_H, OUT_W};
 /// Labels cached quicker than this are done before the banner would show them.
 /// The studio's Model row words: the SNES's, the Game Boy's, the Super Game Boy's, the Game Boy
 /// slot's, then the Advance slot's.
-const MODEL_WORDS: [&str; 10] =
-    ["PAL", "NTSC", "GB", "GBC", "Europe", "USA", "SGB 2", "DMG", "Pocket/Light", "SP"];
+const MODEL_WORDS: [&str; 15] = [
+    "PAL", "NTSC", "GB", "GBC", "Europe", "USA", "SGB 2", "DMG", "Pocket/Light", "SP", "USA/Europe",
+    "Japan", "Europe", "USA", "Japan",
+];
 const REBUILD_BANNER_AFTER: Duration = Duration::from_millis(600);
 const PAPER: &[u8] = include_bytes!("../assets/paper.png");
 const GBA_LCD_OVERLAY: &[u8] = include_bytes!("../assets/gba_lcd_overlay.png");
@@ -185,6 +187,7 @@ struct BezelSync {
 #[derive(Default)]
 struct WallpaperSync {
     tex: Option<TexId>,
+    frost: Option<TexId>,
     image: Option<String>,
     label: String,
     dim: Option<TexId>,
@@ -574,6 +577,7 @@ impl UiFaces {
                         .chain(slot_ui::GB_SLOT_CASES.map(|c| c.name))
                         .chain(slot_ui::TV_SLOT_CASES.map(|c| c.name))
                         .chain(slot_ui::PS_SLOT_CASES.map(|c| c.name))
+                        .chain(slot_ui::MD_SLOT_CASES.map(|c| c.name))
                         .chain(WEAR_WORDS)
                         .map(slot_ui::shell_picker_word),
                 )
@@ -801,6 +805,16 @@ fn sync_wallpaper(app: &mut App, compositor: &mut Compositor, state: &mut Wallpa
                     }
                 };
                 app.set_wallpaper(id);
+                let (w, h, soft) = slot_ui::frost_face(&rgba);
+                let frost = match state.frost {
+                    Some(id) => {
+                        compositor.update_texture(id, w, h, &soft);
+                        id
+                    }
+                    None => compositor.create_texture(w, h, &soft),
+                };
+                state.frost = Some(frost);
+                app.set_wallpaper_frost(frost);
                 app.set_shadow_ground(id, &rgba);
             }
         }
@@ -1565,7 +1579,7 @@ fn sync_label_search(app: &mut App, compositor: &mut Compositor, state: &mut Sea
         .iter()
         .zip(state.rows.iter_mut())
         .map(|((name, platform), (a, b))| {
-            let (n, p) = slot_ui::list_row_faces(name, platform, words.upper);
+            let (n, p) = if words.menu_rows { slot_ui::menu_row_faces(name, platform) } else { slot_ui::list_row_faces(name, platform, words.upper) };
             (up(a, n), up(b, p))
         })
         .collect();

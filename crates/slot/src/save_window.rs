@@ -100,7 +100,7 @@ impl Look {
                 Look { fill: lightest, frame: darkest, ink: darkest, dim, double: true, deep: darkest }
             }
             // The same boxes as the in-game Screen settings: light paper, the console's ink.
-            Platform::Gbc | Platform::Nes | Platform::Psx => Look::light([248, 248, 248], [24, 24, 24]),
+            Platform::Gbc | Platform::Nes | Platform::Psx | Platform::Md => Look::light([248, 248, 248], [24, 24, 24]),
             Platform::Gba => Look::light([240, 240, 248], [32, 32, 64]),
             Platform::Snes => Look::light([240, 244, 255], [32, 48, 128]),
         }

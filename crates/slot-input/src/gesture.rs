@@ -1,6 +1,9 @@
 use crate::{Btn, Millis, RawEvent};
 
 pub const SELECT_CHORD_MS: Millis = 600;
+/// SELECT + a display, state or palette key still counts this long after SELECT went down:
+/// SELECT is already with the game, so a slower second key is no loss to it.
+pub const SELECT_KEYS_MS: Millis = 1500;
 
 pub const SELECT_TAP_MS: Millis = 50;
 pub const MENU_TAP_MS: Millis = 250;
@@ -88,6 +91,7 @@ pub struct Gestures {
     select: Select,
     menu_dpad_display: bool,
     triggers_to_game: bool,
+    r2_to_game: bool,
     chord_held: u16,
     menu_down_at: Option<Millis>,
     menu_last_tap: Option<Millis>,
@@ -146,6 +150,11 @@ impl Gestures {
         self.triggers_to_game = enabled;
     }
 
+    /// R2 alone is the game's own button (the Mega Drive's Mode); L2 stays rewind.
+    pub fn set_r2_to_game(&mut self, enabled: bool) {
+        self.r2_to_game = enabled;
+    }
+
     pub fn ff_latched(&self) -> bool {
         self.ff_latched
     }
@@ -172,10 +181,13 @@ impl Gestures {
                     });
                     // SELECT's release is no tap for the game, and a START that went down
                     // first is let go before the reset.
-                    self.mark_chorded();
                     if b == Btn::Select {
+                        if let Select::Held { sent, .. } = &mut self.select {
+                            *sent = None;
+                        }
                         out.push(Action::GbaUp(Btn::Start));
                     }
+                    out.extend(self.mark_chorded());
                     out.push(Action::ResetGame);
                 }
                 out
@@ -257,8 +269,8 @@ impl Gestures {
             self.display_repeat = Some((bit, action, now, None));
             return vec![action];
         }
-        if let (true, Some((bit, action))) = (self.chording(now), chord(b)) {
-            self.mark_chorded();
+        if let (true, Some((bit, action))) = (self.chording_for(now, SELECT_KEYS_MS), chord(b)) {
+            let mut out = self.mark_chorded();
             self.chord_held |= bit;
             if bit <= 8 {
                 self.display_repeat = Some((bit, action, now, None));
@@ -267,9 +279,10 @@ impl Gestures {
                 if !self.reset_formed {
                     self.state_pending = Some((bit, action));
                 }
-                return Vec::new();
+                return out;
             }
-            return vec![action];
+            out.push(action);
+            return out;
         }
         match b {
             Btn::Select => self.select_down(now),
@@ -292,7 +305,7 @@ impl Gestures {
             Btn::Lid => vec![Action::LidClose],
             Btn::VolUp | Btn::VolDown => self.volume_press(b, now),
             Btn::L2 if !self.triggers_to_game => self.rewind_start(),
-            Btn::R2 if !self.triggers_to_game => self.ff_down(now),
+            Btn::R2 if !self.triggers_to_game && !self.r2_to_game => self.ff_down(now),
             _ => {
                 let mut out = self.hand_over_select(now);
                 out.push(Action::GbaDown(b));
@@ -324,23 +337,33 @@ impl Gestures {
             Btn::Lid => vec![Action::LidOpen],
             Btn::VolUp | Btn::VolDown => self.volume_release(b),
             Btn::L2 if !self.triggers_to_game => self.rewind_stop(),
-            Btn::R2 if !self.triggers_to_game => self.ff_up(now),
+            Btn::R2 if !self.triggers_to_game && !self.r2_to_game => self.ff_up(now),
             _ => vec![Action::GbaUp(b)],
         }
     }
 
     fn chording(&self, now: Millis) -> bool {
+        self.chording_for(now, SELECT_CHORD_MS)
+    }
+
+    fn chording_for(&self, now: Millis, window: Millis) -> bool {
         match self.select {
-            Select::Held { since, chorded, .. } => {
-                chorded || now.saturating_sub(since) < SELECT_CHORD_MS
-            }
+            Select::Held { since, chorded, .. } => chorded || now.saturating_sub(since) < window,
             _ => false,
         }
     }
 
-    fn mark_chorded(&mut self) {
-        if let Select::Held { chorded, .. } = &mut self.select {
-            *chorded = true;
+    /// A combination formed: SELECT was already handed to the game, so let it go again.
+    fn mark_chorded(&mut self) -> Vec<Action> {
+        match &mut self.select {
+            Select::Held { chorded, sent, .. } if !*chorded => {
+                *chorded = true;
+                if sent.take().is_some() {
+                    return vec![Action::GbaUp(Btn::Select)];
+                }
+                Vec::new()
+            }
+            _ => Vec::new(),
         }
     }
 
@@ -350,11 +373,13 @@ impl Gestures {
             out.push(Action::GbaUp(Btn::Select));
         }
         if !matches!(self.select, Select::Held { .. }) {
+            // Straight to the game; a combination taking it back costs a short blip.
             self.select = Select::Held {
                 since: now,
                 chorded: false,
-                sent: None,
+                sent: Some(now),
             };
+            out.push(Action::GbaDown(Btn::Select));
         }
         out
     }
@@ -396,10 +421,11 @@ impl Gestures {
     fn menu_down(&mut self, now: Millis) -> Vec<Action> {
         self.menu_display_chorded = false;
         if self.chording(now) {
-            self.mark_chorded();
+            let mut out = self.mark_chorded();
             self.menu_down_at = None;
             self.menu_last_tap = None;
-            return vec![Action::GameMenu];
+            out.push(Action::GameMenu);
+            return out;
         }
         if let Some(tap) = self.menu_last_tap {
             if now.saturating_sub(tap) <= MENU_DOUBLE_TAP_MS {

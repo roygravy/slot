@@ -1029,6 +1029,12 @@ fn a_driven_worker_runs_one_frame_per_tick() {
 }
 
 #[test]
+fn a_running_game_tells_its_own_frame_rate() {
+    let emu = spawn();
+    assert!(wait_for(|| emu.native_mhz() == 59_728), "{} mHz", emu.native_mhz());
+}
+
+#[test]
 fn a_locked_worker_answers_a_state_request_without_waiting_for_the_tick() {
     let emu = spawn();
     emu.set_driven(true);

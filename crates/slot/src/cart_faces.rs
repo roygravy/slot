@@ -17,7 +17,7 @@ type Key = (usize, usize);
 
 /// A cart's face and, for a clear GBA cart, the game-coloured inside it is drawn over, with
 /// the cart as it was drawn: one restyled or labelled since is drawn again.
-type Built = (Key, CartFace, Option<CartFace>, Cart);
+type Built = (Key, CartFace, Option<CartFace>, Option<CartFace>, Cart);
 
 #[derive(Default)]
 struct Queue {
@@ -131,7 +131,7 @@ impl CartFaces {
     }
 
     fn place(&mut self, app: &mut App, compositor: &mut Compositor, built: Built) -> bool {
-        let (key, face, interior, drawn) = built;
+        let (key, face, interior, rest, drawn) = built;
         self.pending.remove(&key);
         let now = app.face_cart(key.0, key.1);
         if now.is_some_and(|c| {
@@ -147,6 +147,10 @@ impl CartFaces {
         if let Some(interior) = interior {
             let tex = self.texture(compositor, &interior);
             self.free.extend(app.set_cart_interior(key.0, key.1, tex));
+        }
+        if let Some(rest) = rest {
+            let tex = self.texture(compositor, &rest);
+            self.free.extend(app.set_cart_rest(key.0, key.1, tex));
         }
         true
     }
@@ -178,7 +182,8 @@ fn work(queue: &Shared, outbox: &Sender<Built>, root: &Path) {
         slot_store::header_index::verify(&cart.rom);
         let face = crate::aging::face(root, &cart, label_art(root, &cart));
         let interior = shows_interior(&cart).then(|| cart_interior(&cart));
-        if outbox.send((key, face, interior, cart)).is_err() {
+        let rest = crate::aging::rest_face(root, &cart);
+        if outbox.send((key, face, interior, rest, cart)).is_err() {
             return;
         }
     }

@@ -549,6 +549,7 @@ pub struct LibretroCore {
     av: AvInfo,
     loaded: bool,
     state_size: Option<(usize, usize)>,
+    pad: c_uint,
     _lib: Library,
 }
 
@@ -699,6 +700,8 @@ impl LibretroCore {
             },
             loaded: false,
             state_size: None,
+            // The Genesis core's plain pad has three buttons; X, Y and Z need its six button pad.
+            pad: if dylib.to_string_lossy().contains("genesis_plus_gx") { PAD_MD_6B } else { DEVICE_JOYPAD },
             _lib: lib,
         })
     }
@@ -823,7 +826,8 @@ impl RetroCore for LibretroCore {
             fps: av.timing.fps,
             sample_rate: av.timing.sample_rate,
         };
-        unsafe { (self.api.set_controller_port_device)(0, DEVICE_JOYPAD) };
+        unsafe { (self.api.set_controller_port_device)(0, self.pad) };
+        eprintln!("slot-retro: controller port 0 set to device {:#x}", self.pad);
         Ok(())
     }
 

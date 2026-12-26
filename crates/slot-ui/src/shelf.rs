@@ -22,7 +22,10 @@ pub fn rest_y(h: f32) -> f32 {
     let y = if h > TALL_H {
         // Above a Super Game Boy the whole shelf stands as much higher as its top does, the
         // shelf's name still just above it (Roy).
-        (OUT_H as f32 - MOUTH_H - h) / 2.0 - crate::slot_chrome::rise()
+        (OUT_H as f32 - MOUTH_H - h) / 2.0 - crate::slot_chrome::shelf_rise()
+    } else if crate::slot_chrome::sk_band_on() {
+        // Over Sonic & Knuckles' top the Sonic carts stand higher, room for the title (Roy).
+        (OUT_H + CART_H) as f32 / 2.0 - h - crate::slot_chrome::SK_RISE
     } else {
         (OUT_H + CART_H) as f32 / 2.0 - h
     };
@@ -148,6 +151,8 @@ pub struct Shelf {
     pub scroll: f32,
     faces: Vec<Option<TexId>>,
     interiors: Vec<Option<TexId>>,
+    /// A second face for the Pinball cart, drawn at the size it rests at in the middle.
+    rests: Vec<Option<TexId>>,
     /// Per mould, in `Mould::ALL` order: the cart's shadow, and the board behind a clear one.
     shadows: [Option<TexId>; MOULDS],
     backings: [Option<TexId>; MOULDS],
@@ -198,6 +203,8 @@ pub struct Shelf {
     spot_oval: Option<TexId>,
     spot_edges: [Option<TexId>; MOULDS],
     lit: f32,
+    /// A cart that stands here as an empty place: drawn as nothing (Sonic & Knuckles' shelf).
+    blank: Option<String>,
 }
 
 impl Shelf {
@@ -210,6 +217,7 @@ impl Shelf {
             photo_tried: vec![false; carts.len()],
             recents_look: false,
             interiors: vec![None; carts.len()],
+            rests: vec![None; carts.len()],
             starred: vec![false; carts.len()],
             glows: [None; MOULDS],
             star: None,
@@ -243,6 +251,30 @@ impl Shelf {
             spot_oval: None,
             spot_edges: [None; MOULDS],
             lit: 0.0,
+            blank: None,
+        }
+    }
+
+    /// A shelf of other `carts` with this one's shadows, glows and grounds; `blank` stands as
+    /// an empty place.
+    pub fn restocked(&self, carts: Vec<Cart>, blank: Option<String>) -> Shelf {
+        Shelf {
+            shadows: self.shadows,
+            backings: self.backings,
+            glows: self.glows,
+            star: self.star,
+            mark: self.mark,
+            drops: self.drops,
+            light_ground: self.light_ground,
+            own_ground: self.own_ground,
+            puff_dot: self.puff_dot,
+            rims: self.rims,
+            sparkle: self.sparkle,
+            spot_edges: self.spot_edges,
+            spot_under: self.spot_under,
+            spot_oval: self.spot_oval,
+            blank,
+            ..Shelf::new(carts)
         }
     }
 
@@ -265,6 +297,7 @@ impl Shelf {
             .faces
             .drain(..)
             .chain(self.interiors.drain(..))
+            .chain(self.rests.drain(..))
             .chain(self.photos.drain(..).map(|p| p.map(|(t, _)| t)))
             .flatten()
             .collect();
@@ -274,6 +307,7 @@ impl Shelf {
         self.clears = carts.iter().map(|_| OnceLock::new()).collect();
         self.faces = vec![None; carts.len()];
         self.interiors = vec![None; carts.len()];
+        self.rests = vec![None; carts.len()];
         self.starred = vec![false; carts.len()];
         self.carts = carts;
         self.held = None;
@@ -415,6 +449,14 @@ impl Shelf {
 
     pub fn set_interior(&mut self, i: usize, tex: TexId) -> Option<TexId> {
         self.interiors.get_mut(i).and_then(|f| f.replace(tex))
+    }
+
+    pub fn set_rest(&mut self, i: usize, tex: TexId) -> Option<TexId> {
+        self.rests.get_mut(i).and_then(|f| f.replace(tex))
+    }
+
+    pub fn take_rest(&mut self, i: usize) -> Option<TexId> {
+        self.rests.get_mut(i).and_then(Option::take)
     }
 
     pub fn take_interior(&mut self, i: usize) -> Option<TexId> {
@@ -972,6 +1014,7 @@ impl Shelf {
         // The lights go behind every cart: gathered on the way, laid down before the first.
         let behind = out.len();
         let mut lights = Vec::new();
+        let mut spot_feet: Vec<(f32, f32)> = Vec::new();
         // Recents photos lie over every cart, the middle one on top.
         let mut photos: Vec<(f32, Draw)> = Vec::new();
         let spot = (self.spotlight && !self.carts.is_empty())
@@ -984,7 +1027,8 @@ impl Shelf {
                 continue;
             };
             let cart = &self.carts[i];
-            if hidden == Some(cart.stem.as_str()) {
+            // Sonic & Knuckles' empty place is drawn as nothing: only its title shows (Roy).
+            if hidden == Some(cart.stem.as_str()) || self.blank.as_deref() == Some(cart.stem.as_str()) {
                 continue;
             }
             let offset = target + slot as f32 - self.scroll;
@@ -1013,6 +1057,24 @@ impl Shelf {
             // A shelf change carries the cart and its shadow off together.
             let ground = ground - swap_lift;
             let y = ground - lift - play;
+            // The Pinball cart in the middle is drawn from its own picture at exactly the size it
+            // has there, so its slanted sides are not shrunk by the GPU; standing still it also
+            // sits on whole pixels.
+            let rest_tex = self.rests.get(i).copied().flatten().filter(|_| {
+                mould == Mould::Pinball && offset.abs() < 0.002 && swap_lift == 0.0 && swap_turn == 0.0 && recede == 0.0
+            });
+            let (x, y, w, h) = match rest_tex {
+                Some(_) => {
+                    let (rw, rh) = (crate::bitmaps::PINBALL_REST_W as f32, crate::bitmaps::PINBALL_REST_H as f32);
+                    let (nx, ny) = (x + (w - rw) / 2.0, y + h - rh);
+                    let still = play.abs() < 0.01 && turn == 0.0 && shake == 0.0;
+                    match still {
+                        true => (nx.round(), ny.round(), rw, rh),
+                        false => (nx, ny, rw, rh),
+                    }
+                }
+                None => (x, y, w, h),
+            };
             let first = out.len();
             // Only a see-through side cart gets the dark backing; a cart fading out as the
             // studio opens or closes must not, or it darkens into a grey ghost (Roy 14-nov).
@@ -1118,7 +1180,7 @@ impl Shelf {
                     });
                 }
             }
-            out.push(match self.face(i) {
+            out.push(match rest_tex.filter(|_| self.face(i).is_some()).or(self.face(i)) {
                 Some(tex) => Draw::Tex {
                     x,
                     y,
@@ -1152,8 +1214,10 @@ impl Shelf {
                 let peek_for = |ph: f32| rest + ((y - 32.0).clamp(rest, ph * 0.7) - rest) * rise;
                 let mut pw = w * 0.84;
                 // Never longer than the cart hides: its foot stays behind the cart (SNES, GBA).
+                // Sonic & Knuckles is open beside its body under the logo block: only that block hides it.
+                let hidden = if mould == Mould::MdSk { 0.4 } else { 0.9 };
                 for _ in 0..2 {
-                    pw = pw.min((h * 0.9 + peek_for(pw * aspect)) / aspect);
+                    pw = pw.min((h * hidden + peek_for(pw * aspect)) / aspect);
                 }
                 let ph = pw * aspect;
                 let peek = peek_for(ph).min(ph - 0.1 * h) + 6.0 * self.pop * middle * scale;
@@ -1191,45 +1255,8 @@ impl Shelf {
             // they pass under it. The beam is drawn for a foot at SPOT_FOOT and stretched down
             // to this cart's, so a tall pak and a wide cart each get it to their own ground.
             let under = 1.0 - offset.abs().min(1.0);
-            if let (Some((beam, a)), true) = (spot, under > 0.0) {
-                let k = foot_y(ch as f32) / crate::icon::SPOT_FOOT;
-                let at = Placed {
-                    x: (canvas.w - 640.0) / 2.0,
-                    y: 0.0,
-                    w: 640.0,
-                    h: 480.0 * k,
-                };
-                self.spot_draw(&mut lights, at, beam, a * under * SPOT_BEAM);
-                if let Some([grid, soft, _]) = self.spot_pool {
-                    // The map from Roy's picture on his own wallpaper; the smooth oval elsewhere.
-                    let pool = if self.own_ground && !self.light_ground { grid } else { soft };
-                    // The floor lit: light added over it, so the grid shows through brighter.
-                    if self.light_ground {
-                        self.spot_draw(&mut lights, at, pool, a * under * SPOT_BEAM);
-                    } else {
-                        // Baked for a GBA cart's foot; other carts move it to their own.
-                        let gba = foot_y(cart_box(Mould::Gba).1 as f32);
-                        lights.push(Draw::Light {
-                            x: at.x,
-                            y: foot_y(ch as f32) - gba,
-                            w: at.w,
-                            h: 480.0,
-                            tex: pool,
-                            alpha: a * under * SPOT_POOL,
-                        });
-                    }
-                }
-                // Rays move in it (Roy 2026-11-14, as a stage spotlight): three layers of thin
-                // rays fading in and out and swaying a little, each on its own time.
-                for (j, tex) in self.spot_rays.iter().enumerate() {
-                    let Some(tex) = *tex else { continue };
-                    let tau = std::f32::consts::TAU;
-                    let t = self.clock / SPOT_RAY_S[j];
-                    let come = 0.5 + 0.5 * (tau * t + j as f32 * 2.1).sin();
-                    let sway = SPOT_SWAY_PX * (tau * t * 0.6 + j as f32 * 1.7).sin();
-                    let ray_at = Placed { x: at.x + sway, ..at };
-                    self.spot_draw(&mut lights, ray_at, tex, a * under * (0.25 + 0.75 * come));
-                }
+            if let (Some((_, a)), true) = (spot, under > 0.0) {
+                spot_feet.push((under, foot_y(ch as f32)));
                 if let Some(tex) = self.spot_edges[mould.index()] {
                     let m = crate::cart::SPOT_EDGE_MARGIN as f32 * w / cw as f32;
                     let (ex, ey, ew, eh) = (x - m, y - m, w + 2.0 * m, h + 2.0 * m);
@@ -1319,6 +1346,54 @@ impl Shelf {
                         };
                     }
                 }
+            }
+        }
+        // The beam, floor light and rays are one set for the whole shelf, drawn once: two carts
+        // under the light share it, its foot and strength weighted by how far each is under it.
+        // (Drawn per cart it doubled the full-screen layers while the carts went by.)
+        if let Some((beam, a)) = spot {
+            let under: f32 = spot_feet.iter().map(|f| f.0).sum();
+            if under > 0.0 {
+                let foot = spot_feet.iter().map(|f| f.0 * f.1).sum::<f32>() / under;
+                let under = under.min(1.0);
+                    let k = foot / crate::icon::SPOT_FOOT;
+                    let at = Placed {
+                        x: (canvas.w - 640.0) / 2.0,
+                        y: 0.0,
+                        w: 640.0,
+                        h: 480.0 * k,
+                    };
+                    self.spot_draw(&mut lights, at, beam, a * under * SPOT_BEAM);
+                    if let Some([grid, soft, _]) = self.spot_pool {
+                        // The map from Roy's picture on his own wallpaper; the smooth oval elsewhere.
+                        let pool = if self.own_ground && !self.light_ground { grid } else { soft };
+                        // The floor lit: light added over it, so the grid shows through brighter.
+                        if self.light_ground {
+                            self.spot_draw(&mut lights, at, pool, a * under * SPOT_BEAM);
+                        } else {
+                            // Baked for a GBA cart's foot; other carts move it to their own.
+                            let gba = foot_y(cart_box(Mould::Gba).1 as f32);
+                            lights.push(Draw::Light {
+                                x: at.x,
+                                y: foot - gba,
+                                w: at.w,
+                                h: 480.0,
+                                tex: pool,
+                                alpha: a * under * SPOT_POOL,
+                            });
+                        }
+                    }
+                    // Rays move in it (Roy 2026-11-14, as a stage spotlight): three layers of thin
+                    // rays fading in and out and swaying a little, each on its own time.
+                    for (j, tex) in self.spot_rays.iter().enumerate() {
+                        let Some(tex) = *tex else { continue };
+                        let tau = std::f32::consts::TAU;
+                        let t = self.clock / SPOT_RAY_S[j];
+                        let come = 0.5 + 0.5 * (tau * t + j as f32 * 2.1).sin();
+                        let sway = SPOT_SWAY_PX * (tau * t * 0.6 + j as f32 * 1.7).sin();
+                        let ray_at = Placed { x: at.x + sway, ..at };
+                        self.spot_draw(&mut lights, ray_at, tex, a * under * (0.25 + 0.75 * come));
+                    }
             }
         }
         // The room goes dark round the spotlight, as when the house lights go out (Roy

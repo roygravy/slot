@@ -135,6 +135,7 @@ impl App {
                     qr: w.qr,
                     upper: w.upper,
                     large_status: w.large_status,
+                    menu_rows: false,
                     wps: w.wps,
                     placeholder: w.placeholder,
                     guide: w.guide,
@@ -163,7 +164,7 @@ impl App {
             search.rev(),
             SearchWords {
                 heading: format!("Search for a label · {}", search.platform.name()),
-                typed: Some(search.text().to_owned()).filter(|t| !t.is_empty()),
+                typed: Some(search.text().to_uppercase()).filter(|t| !t.is_empty()),
                 status,
                 rows: games
                     .iter()
@@ -174,6 +175,7 @@ impl App {
                 qr: None,
                 upper: true,
                 large_status: search.found_none(),
+                menu_rows: true,
                 wps: false,
                 placeholder: None,
                 guide: None,
@@ -353,10 +355,24 @@ impl App {
                 (c.rom.clone(), c.label.clone(), rewritten)
             })
             .collect();
+        // A cart whose colour, finish, model or marker was picked on the Manager's page.
+        let looks: std::collections::HashMap<_, _> =
+            carts.iter().map(|c| (c.rom.clone(), (c.shell, c.marker))).collect();
         for (at, (_, carts)) in shelves_of(carts).into_iter().enumerate() {
             if self.shelves[at].0.platform().is_some() {
                 self.restock(at, carts.carts);
             }
+        }
+        let mut restyled: Vec<PathBuf> = Vec::new();
+        for cart in self.shelves.iter().flat_map(|(_, s)| &s.carts) {
+            let changed = looks.get(&cart.rom).is_some_and(|look| *look != (cart.shell, cart.marker));
+            if changed && !restyled.contains(&cart.rom) {
+                restyled.push(cart.rom.clone());
+            }
+        }
+        for rom in restyled {
+            let (shell, marker) = looks[&rom];
+            self.restyle(&rom, shell, marker);
         }
         for (rom, label, rewritten) in labels {
             for (_, shelf) in &mut self.shelves {
@@ -382,7 +398,7 @@ impl App {
         self.games_rev
     }
 
-    /// The GRAVY Manager journals each rename as "PLATFORM\told\tnew"; recents,
+    /// The GRAVY Manager journals each rename as "PLATFORM\told\tnew" (a deleted game: "PLATFORM\told\t"); recents,
     /// favorites and the cart in the slot follow the game to its new name.
     pub(super) fn follow_renames(&mut self, root: &Path) {
         let journal = root.join("Config/.renamed");
@@ -399,6 +415,21 @@ impl App {
                 continue;
             };
             let state = &mut self.state;
+            // A deleted game (no new name): it leaves recents, favorites, the deck and the slot.
+            if new.is_empty() {
+                state.recents.retain(|r| !(r.platform == platform && r.stem == old));
+                state.favorites.retain(|r| !(r.platform == platform && r.stem == old));
+                state.deck.retain(|r| !(r.platform == platform && r.stem == old));
+                if state.shelf_cart.as_ref().is_some_and(|r| r.platform == platform && r.stem == old) {
+                    state.shelf_cart = None;
+                }
+                if state.cart_platform == Some(platform) && state.cart.as_deref() == Some(old) {
+                    state.cart = None;
+                    state.cart_platform = None;
+                }
+                self.wear.forget(&slot_store::wear::key(platform, old));
+                continue;
+            }
             for r in state
                 .recents
                 .iter_mut()
@@ -413,6 +444,7 @@ impl App {
             if state.cart_platform == Some(platform) && state.cart.as_deref() == Some(old) {
                 state.cart = Some(new.to_string());
             }
+            self.wear.rename(&slot_store::wear::key(platform, old), &slot_store::wear::key(platform, new));
         }
         self.persist();
         let _ = std::fs::remove_file(&journal);
@@ -470,8 +502,16 @@ impl App {
         let words: Vec<&str> = text.lines().map(str::trim).filter(|w| !w.is_empty()).collect();
         self.manager_changed |= !words.is_empty();
         // Games or labels changed: the shelves refill now, not when the Manager page closes.
-        if words.iter().any(|w| matches!(*w, "game" | "label" | "deleted" | "renamed")) {
+        if words.iter().any(|w| matches!(*w, "game" | "label" | "deleted" | "renamed" | "cart")) {
             self.manager_rescan = true;
+        }
+        // The Deck or the favourites were changed on the page: read them again.
+        if words.contains(&"lists") {
+            if let Some(root) = self.root.clone() {
+                slot_store::reload_lists(&root, &mut self.state);
+                self.restock_favorites();
+                self.restock_deck();
+            }
         }
         let games = words.iter().filter(|w| **w == "game").count();
         // A failure outranks the rest; several games in one go read as one toast.

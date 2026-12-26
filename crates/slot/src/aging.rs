@@ -5,7 +5,7 @@ use std::path::Path;
 
 use slot_store::wear::{key, WearBook};
 use slot_store::Cart;
-use slot_ui::{cart_face_aged, CartFace};
+use slot_ui::{cart_face_aged, cart_face_rest, CartFace};
 
 /// A fixed seed per cart, so a cart's dust never changes between builds.
 pub fn seed_of(stem: &str) -> u64 {
@@ -25,7 +25,15 @@ pub fn levels(root: &Path, cart: &Cart) -> (u8, u8) {
         return forced;
     }
     let book = WearBook::read(root);
-    (0, book.wear_level(&key(cart.platform, &cart.stem)))
+    let k = key(cart.platform, &cart.stem);
+    // Sonic & Knuckles wears with its own play time and that of every game locked on to it.
+    (0, if slot_ui::is_sk(cart) { book.sk_wear_level(&k) } else { book.wear_level(&k) })
+}
+
+/// The Pinball cart's second face, at its resting size on the shelf, worn like the first.
+pub fn rest_face(root: &Path, cart: &Cart) -> Option<CartFace> {
+    let (_, wear) = levels(root, cart);
+    cart_face_rest(cart, wear, seed_of(&cart.stem))
 }
 
 /// The cart's face with its dust and wear baked in.

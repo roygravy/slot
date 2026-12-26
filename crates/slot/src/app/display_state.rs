@@ -311,7 +311,10 @@ impl App {
         }
         if sgb_in {
             self.phase = Phase::Shelf;
-            self.seat_sgb();
+            match self.sk_entering {
+                true => self.seat_sk(),
+                false => self.seat_sgb(),
+            }
         } else if let Some(phase) = next {
             self.phase = phase;
             self.refused_from = None;
@@ -373,6 +376,7 @@ impl App {
                 // The TV's 4:3 picture, unless chosen across the whole screen.
                 Platform::Nes => self.state.tv_full_nes,
                 Platform::Snes => self.state.tv_full_snes,
+                Platform::Md => self.state.tv_full_md,
                 Platform::Psx => false,
             }
     }
@@ -469,7 +473,8 @@ impl App {
                 let whole = self.play_unsaved_ms / 1000;
                 if whole > 0 {
                     self.play_unsaved_ms -= whole * 1000;
-                    self.wear.add_play(&key, whole);
+                    let utc = self.utc_secs().max(0) as u64;
+                    self.wear.add_play(&key, whole, utc);
                     self.wear_dirty = true;
                 }
                 if self.wear.get(&key).play_secs / 60 != before / 60 {
@@ -673,12 +678,7 @@ impl App {
             (slot_store::sort_key(&a.stem), a.platform as u8)
                 .cmp(&(slot_store::sort_key(&b.stem), b.platform as u8))
         });
-        let index = self.shelves[FAVORITES_AT].1.index;
         self.restock(FAVORITES_AT, carts);
-        let shelf = &mut self.shelves[FAVORITES_AT].1;
-        if self.shelf_at == FAVORITES_AT && !shelf.carts.is_empty() {
-            shelf.select(index.min(shelf.carts.len() - 1));
-        }
         self.mark_stars();
     }
 
@@ -697,12 +697,7 @@ impl App {
                 .collect(),
             false => Vec::new(),
         };
-        let index = self.shelves[DECK_AT].1.index;
         self.restock(DECK_AT, carts);
-        let shelf = &mut self.shelves[DECK_AT].1;
-        if self.shelf_at == DECK_AT && !shelf.carts.is_empty() {
-            shelf.select(index.min(shelf.carts.len() - 1));
-        }
         self.mark_stars();
     }
 
@@ -735,8 +730,21 @@ impl App {
         {
             return;
         }
+        // The shelf stays on the cart it stood at (or the same place when that one is gone).
+        let was = {
+            let shelf = &self.shelves[at].1;
+            shelf.carts.get(shelf.index).map(|c| (c.platform, c.stem.clone())).map(|k| (k, shelf.index))
+        };
         let old = self.shelves[at].1.restock(carts);
         self.orphaned.extend(old);
+        if let Some(((platform, stem), index)) = was {
+            let shelf = &mut self.shelves[at].1;
+            let found = shelf.carts.iter().position(|c| c.platform == platform && c.stem == stem);
+            match found.or(shelf.carts.len().checked_sub(1).map(|last| index.min(last))) {
+                Some(i) => shelf.select(i),
+                None => {}
+            }
+        }
         let empty = self.shelves[at].1.carts.is_empty();
         if self.shelf_at == at && empty {
             self.shelf_at = self.next_shelf(1).unwrap_or(0);

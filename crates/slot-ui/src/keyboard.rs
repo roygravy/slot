@@ -145,6 +145,9 @@ const LIST_PITCH: f32 = 58.0;
 const BOOK_LEGEND_Y: f32 = 428.0;
 const LIST_SHOWN: usize = 6;
 const LIST_X: f32 = 32.0;
+/// The label search's list in the menus' rows (QUICK_PX text, 52 px rows).
+const MENU_LIST_Y: f32 = 52.0;
+const MENU_ROW: f32 = 52.0;
 
 fn unit() -> f32 {
     KEYS_W / UNITS
@@ -470,12 +473,12 @@ impl KeyboardFaces<UndoFace> {
                 .map(|&c| (c, plain(&c.to_string(), KEY_PX, 0.0, false)))
                 .collect(),
             words: ["space", if pw { "join" } else { "search" }, "123", "ABC", "#+="]
-                .map(|w| plain(w, WORD_PX, 0.0, false)),
+                .map(|w| plain(w, WORD_PX, 0.0, true)),
             shapes: shapes().into_iter().map(|s| (s, rounded(s))).collect(),
             icons: icons(),
             disc: disc_face(),
-            placeholder: plain(if pw { "Password" } else { "Game title" }, FIELD_PX, 0.0, false),
-            searching: crate::quick_menu::manual_line(if pw { "Searching for networks..." } else { "Searching..." }, 17.0, true),
+            placeholder: plain(if pw { "Password" } else { "Game title" }, FIELD_PX, 0.0, true),
+            searching: crate::quick_menu::manual_line(if pw { "SEARCHING FOR NETWORKS..." } else { "SEARCHING..." }, 17.0, true),
             try_again: plain(
                 if pw {
                     "Move closer to the router"
@@ -881,7 +884,15 @@ pub fn search_row_faces(name: &str, platform: &str) -> (UndoFace, UndoFace) {
 
 /// A row of a list on this screen; `upper` false keeps a network's name as it is written.
 pub fn list_row_faces(name: &str, platform: &str, upper: bool) -> (UndoFace, UndoFace) {
-    let (px, tracking) = (19.0, 3.0);
+    row_faces(name, platform, upper, 19.0, 3.0)
+}
+
+/// A game found, in the menus' row size: the label search's list.
+pub fn menu_row_faces(name: &str, platform: &str) -> (UndoFace, UndoFace) {
+    row_faces(name, platform, true, crate::quick_menu::QUICK_PX, 2.0)
+}
+
+fn row_faces(name: &str, platform: &str, upper: bool, px: f32, tracking: f32) -> (UndoFace, UndoFace) {
     let fits = |s: &str| {
         text::label_font().is_none_or(|font| {
             let s = if upper { s.to_uppercase() } else { s.to_owned() };
@@ -1378,6 +1389,8 @@ pub fn draw_label_search(canvas: Canvas, v: &SearchView, out: &mut Vec<Draw>) {
     };
     if popup {
         out.push(Draw::Rect { x: 0.0, y: 0.0, w: canvas.w, h: OUT_H as f32, colour: [0.0, 0.0, 0.0, VEIL * a] });
+        // The studio's own legend behind it is wiped, so no ghost letters run into ours.
+        out.push(Draw::Rect { x: 0.0, y: crate::quick_menu::LEGEND_Y - 6.0, w: canvas.w, h: HINT_H as f32 + 12.0, colour: [0.0, 0.0, 0.0, 0.9 * a] });
     } else {
         crate::quick_menu::book_veil(out, canvas, a);
         crate::quick_menu::book_paper(out, canvas, book, 0.0, true, a);
@@ -1397,7 +1410,12 @@ pub fn draw_label_search(canvas: Canvas, v: &SearchView, out: &mut Vec<Draw>) {
     let (m, r) = (ox + BookPage::M, ox + BookPage::R);
     // Header and footer as on every manual page: chapter number, title, rule; rule, page number.
     let header = |f: Up, out: &mut Vec<Draw>| {
-        crate::quick_menu::manual_header(out, canvas, Some((f.0, f.1, f.2)), faded(book.text, a), a);
+        if popup {
+            // The studio's pop-ups wear the menus' look: a grey heading, no red, no rule.
+            out.push(tint(f.0, canvas.centred(f.1 as f32), HEADING_Y, f.1 as f32, f.2 as f32, faded(v.ink.dim, a)));
+        } else {
+            crate::quick_menu::manual_header(out, canvas, Some((f.0, f.1, f.2)), faded(book.text, a), a);
+        }
     };
     // The Manager page's caution box stands where the foot rule would be (Roy 17-nov).
     let manager = (v.texts.big.is_some() || v.texts.icon.is_some()) && v.texts.guide.is_some();
@@ -1521,7 +1539,8 @@ pub fn draw_label_search(canvas: Canvas, v: &SearchView, out: &mut Vec<Draw>) {
                             if chosen {
                                 strip = accent.map(|at| (r, *cap, ch, at));
                             }
-                            let ch = if shift { ch.to_ascii_uppercase() } else { ch };
+                            // All caps as the rest of the firmware; only a password or network name has lower case (Roy 19-dec).
+                            let ch = if shift || v.faces.extra.is_empty() { ch.to_ascii_uppercase() } else { ch };
                             v.faces
                                 .glyphs
                                 .iter()
@@ -1681,13 +1700,17 @@ pub fn draw_label_search(canvas: Canvas, v: &SearchView, out: &mut Vec<Draw>) {
             legend(v.legend.unwrap_or(&v.faces.legend_back), LEGEND_GAP, out);
         }
         SearchScreen::Results { at: chosen } => {
-            // A list without a heading of its own is named by its status ("Time Zone").
-            match (v.texts.heading.1 > 8, v.texts.count) {
-                (false, Some(c)) => header(c, out),
-                (true, Some(_)) => header(v.texts.heading, out),
-                _ => header(v.texts.heading, out),
+            // The menus' own list (Roy 19-dec): grey heading, rows of 52 px in the menu's size,
+            // the chosen one a solid bar of the theme's ink.
+            let head = match (v.texts.heading.1 > 8, v.texts.count) {
+                (false, Some(c)) => c,
+                _ => v.texts.heading,
+            };
+            header(head, out);
+            let pairs: Vec<(TexId, u32)> = v.faces.legend_results.iter().map(|f| (f.0, f.1)).collect();
+            for (tex, w, x) in centred_hints(canvas, &pairs, LEGEND_GAP) {
+                crate::plate::shaded_hint(out, tex, x.round(), crate::quick_menu::LEGEND_Y.round(), w as f32, HINT_H as f32, faded(v.ink.text, a), v.ink.wash);
             }
-            footer(out);
             let n = v.texts.rows.len();
             let first = chosen
                 .saturating_sub(LIST_SHOWN - 1)
@@ -1695,19 +1718,15 @@ pub fn draw_label_search(canvas: Canvas, v: &SearchView, out: &mut Vec<Draw>) {
             for (i, (name, platform)) in
                 v.texts.rows.iter().enumerate().skip(first).take(LIST_SHOWN)
             {
-                let y = LIST_Y + (i - first) as f32 * LIST_PITCH;
-                // As the manual's lists: the name in bold, its line under it; the chosen one
-                // red with a red bar at its left.
+                let y = MENU_LIST_Y + (i - first) as f32 * MENU_ROW;
                 let on = i == chosen;
-                let x = m - BookPage::M + crate::quick_menu::MANUAL_LEFT + 8.0;
                 if on {
-                    out.push(Draw::Rect { x: x - 8.0, y: y + 6.0, w: 3.0, h: 36.0, colour: faded(crate::quick_menu::MANUAL_RED, a) });
+                    out.push(Draw::Rect { x: 0.0, y, w: canvas.w, h: MENU_ROW - 4.0, colour: faded(v.ink.bar, a) });
                 }
-                let big = if on { faded(crate::quick_menu::MANUAL_RED, a) } else { faded(book.text, a) };
-                crate::quick_menu::manual_put(out, *name, x, y + 20.0, big);
-                crate::quick_menu::manual_put(out, *platform, x + 24.0, y + 38.0, faded(book.text, a));
+                let big = if on { faded(v.ink.on_bar, a) } else { faded(v.ink.dim, a) };
+                let _ = platform;
+                out.push(tint(name.0, ox + LIST_X, y + 3.0, name.1 as f32, name.2 as f32, big));
             }
-            legend(v.legend.unwrap_or(&v.faces.legend_results), LEGEND_GAP, out);
         }
     }
     if v.chapter.is_some() && !matches!(v.screen, SearchScreen::Keyboard { .. }) {
@@ -1884,7 +1903,8 @@ pub fn draw_label_search_classic(canvas: Canvas, v: &SearchView, out: &mut Vec<D
                             if chosen {
                                 strip = accent.map(|at| (r, *cap, ch, at));
                             }
-                            let ch = if shift { ch.to_ascii_uppercase() } else { ch };
+                            // All caps as the rest of the firmware; only a password or network name has lower case (Roy 19-dec).
+                            let ch = if shift || v.faces.extra.is_empty() { ch.to_ascii_uppercase() } else { ch };
                             v.faces
                                 .glyphs
                                 .iter()

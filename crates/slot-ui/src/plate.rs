@@ -11,7 +11,7 @@ pub const CAP_GAP: u32 = 5;
 const EDGE: u32 = 2;
 pub const HINT_EDGE: u32 = EDGE;
 const LABEL_MAX_W: f32 = 140.0;
-const WORD_MAX_W: f32 = 320.0;
+const WORD_MAX_W: f32 = 360.0;
 
 pub const TITLE_W: u32 = 360;
 pub const TITLE_H: u32 = 24;

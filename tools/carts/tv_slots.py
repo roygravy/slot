@@ -147,12 +147,12 @@ def pal_deck(band, mono=False):
     cx = np.clip(x, x0 + DECK_R, x1 - DECK_R)
     # how far outside the deck and its lip: the seam is the grooves' line all round
     d = np.where(y > cy, np.hypot(x - cx, y - cy) - DECK_R, np.maximum(x0 - x, x - x1))
-    # 2px dark, 1px lit: one pixel finer than before (Roy 2026-11-14), a touch softer (2026-11-15)
+    # 3px dark, 1px lit: as thick as the NES and PlayStation lines (Roy 2026-12-19), soft tones (2026-11-15)
     # cut as a real groove (Roy 2026-11-12): the wall nearest the deck in shadow, the floor
     # lighter away from it, then the far wall's lit edge
-    dark = (np.where(d <= 1, 0.5, 0.68) * ((d > 0) & (d <= 2))).astype(np.float32)
-    dark1 = ((d > 0) & (d <= 2)).astype(np.float32)
-    lit = ((d > 2) & (d <= 3)).astype(np.float32)
+    dark = (np.where(d <= 1, 0.5, np.where(d <= 2, 0.59, 0.68)) * ((d > 0) & (d <= 3))).astype(np.float32)
+    dark1 = ((d > 0) & (d <= 3)).astype(np.float32)
+    lit = ((d > 3) & (d <= 4)).astype(np.float32)
 
     def down(a):
         return a.reshape(H, SS, W, SS).mean((1, 3))
@@ -196,20 +196,20 @@ def grooves(band, top=0, xs=None):
     """A groove cut down the band each side, just outside the 240 wide seated cart (2px play),
     shaded from the plastic beside it. Originals starts it below the PAL deck (`top`)."""
     a = np.asarray(band, np.float32)
-    # 2px dark and 1px lit: one pixel finer than before (Roy 2026-11-14), the inner edges stay
+    # 3px dark and 1px lit, as thick as the NES and PlayStation lines (Roy 2026-12-19)
     gx = C - 120 - 2 - 4
-    for i, x in enumerate(xs or (gx + 1, W - gx - 4)):
+    for i, x in enumerate(xs or (gx, W - gx - 4)):
         # the deck's side lines are shaded from the housing outside them, on both sides
-        beside = a[top:, x + 5 if xs and i else x - 3, :3]
+        beside = a[top:, x + 6 if xs and i else x - 3, :3]
         light = beside.sum(1, keepdims=True) > 300
         # a real groove (Roy 2026-11-12): its shadowed wall, then its floor lightening
         # towards the lit far wall
         k = np.where(light, 1.0, 0.82)
-        for i, f in enumerate((0.5, 0.68)):
+        for i, f in enumerate((0.5, 0.59, 0.68)):
             a[top:, x + i, :3] = beside * (f * k)
-        a[top:, x + 2, :3] = np.minimum(255, beside * 1.08 + 6)
+        a[top:, x + 3, :3] = np.minimum(255, beside * 1.08 + 6)
         if top == 0:
-            a[0, x:x + 3, :3] = a[0, x:x + 3, :3] * 0.9
+            a[0, x:x + 4, :3] = a[0, x:x + 4, :3] * 0.9
     return Image.fromarray(a.astype(np.uint8), 'RGBA')
 
 
@@ -273,7 +273,7 @@ for theme, nes_from, snes_from in [('dark', 'dark', 'dark'), ('light', 'light', 
     # off the deck twice as far as the grooves stand in from these lines (Roy 2026-11-12)
     gx = C - 120 - 2 - 4
     off = 2 * (gx - (DECK_X[0] - 4))
-    band = grooves(band, 0, (gx - off + 1, W - gx - 4 + off))
+    band = grooves(band, 0, (gx - off, W - gx - 4 + off))
     band.save(f'{A}slot_front_snes_{theme}.png', optimize=True)
     band.save(f'{A}slot_back_snes_{theme}.png', optimize=True)
 

@@ -378,12 +378,12 @@ impl App {
     /// its own); SNES pages stand two to a spread.
     pub fn man_spreads(&self) -> usize {
         // SNES (Roy 21-nov): the first scan is the cover, the last the back, both on their own
-        if self.manual_platform() == Platform::Snes { self.man_count.saturating_sub(2).div_ceil(2) } else { self.man_count.saturating_sub(2) }
+        if self.manual_flat() { self.man_count.saturating_sub(2).div_ceil(2) } else { self.man_count.saturating_sub(2) }
     }
 
     /// The manual's pages (counted from the cover as 0) a spread shows.
     pub(super) fn man_pages_of(&self, spread: usize) -> Vec<usize> {
-        if self.manual_platform() == Platform::Snes {
+        if self.manual_flat() {
             [1 + 2 * spread, 2 + 2 * spread].into_iter().filter(|p| *p + 1 < self.man_count).collect()
         } else {
             // (the first page is the cover's inside, Roy 22-nov: the manual opens on page 2)
@@ -396,7 +396,7 @@ impl App {
         let Some(r) = self.reader else { return Vec::new() };
         let s = r.saturating_sub(1);
         let missing = |p: &usize| !self.man_failed.contains(p) && !self.man_pages.iter().any(|m| m.0 == *p);
-        let snes = self.manual_platform() == Platform::Snes;
+        let snes = self.manual_flat();
         let back = self.man_back_page();
         let mut out = Vec::new();
         // The page open first (Roy 21-nov: pages stayed away while the back came), then the
@@ -453,7 +453,7 @@ impl App {
     pub fn man_keep(&self) -> Vec<usize> {
         let Some(s) = self.reader.map(|r| r.saturating_sub(1)) else { return Vec::new() };
         let mut out: Vec<usize> = self.man_back_page().into_iter().collect();
-        if self.manual_platform() == Platform::Snes {
+        if self.manual_flat() {
             out.push(0);
         } else if s <= 1 {
             out.push(1);
@@ -461,7 +461,7 @@ impl App {
         for spread in [s.saturating_sub(1), s, s + 1, s + 2] {
             out.extend(self.man_pages_of(spread));
         }
-        if self.manual_platform() != Platform::Snes {
+        if !self.manual_flat() {
             for spread in [s.saturating_sub(1), s, s + 1, s + 2] {
                 if spread < self.man_spreads() {
                     out.extend(self.man_pages_of(spread).into_iter().map(|p| self.man_leaf_back(p)));
@@ -544,7 +544,7 @@ impl App {
     /// console menu left behind it, blurred, read as a light glow beside the spine (Roy 28-nov).
     /// It fades out as the manual opens.
     pub(super) fn snes_reader_open(&self) -> bool {
-        self.reader.is_some() && self.manual_platform() == Platform::Snes
+        self.reader.is_some() && self.manual_flat()
     }
 
     pub fn reader_open(&self) -> bool {
@@ -555,7 +555,7 @@ impl App {
     /// The cover and the manual's spreads. The last scan of a handheld's manual is the manual's
     /// back: it is no page, but the back of the last leaf (Roy 21-nov).
     pub(super) fn reader_pages(&self) -> usize {
-        if self.manual_platform() == Platform::Snes { 1 + self.man_spreads() + usize::from(self.man_back_page().is_some()) } else { self.man_spreads().max(1) }
+        if self.manual_flat() { 1 + self.man_spreads() + usize::from(self.man_back_page().is_some()) } else { self.man_spreads().max(1) }
     }
 
     /// The pdf page that is the manual's back, where there is one.
@@ -565,14 +565,14 @@ impl App {
     pub(super) fn man_leaf_back(&self, p: usize) -> usize {
         // (not the cover nor the back page: they are no leaf's back, Roy 7-dec)
         let n = self.man_spreads() - usize::from(self.man_back_page().is_some() && self.man_spreads() > 0);
-        if self.manual_platform() == Platform::Snes || p < 2 || n < 4 || p - 2 >= n {
+        if self.manual_flat() || p < 2 || n < 4 || p - 2 >= n {
             return p;
         }
         2 + (p - 2 + 3) % n
     }
 
     pub(crate) fn man_back_page(&self) -> Option<usize> {
-        let least = if self.manual_platform() == Platform::Snes { 3 } else { 2 };
+        let least = if self.manual_flat() { 3 } else { 2 };
         (self.man_count > least).then(|| self.man_count - 1)
     }
 
@@ -599,7 +599,7 @@ impl App {
         let last = self.reader_pages() - 1;
         match action {
             // The last page turns over to the cover: its back is the manual's back.
-            Action::GbaDown(Btn::Right | Btn::Down | Btn::R1) if page == last && (self.man_back_page().is_some() || self.manual_platform() == Platform::Snes) => {
+            Action::GbaDown(Btn::Right | Btn::Down | Btn::R1) if page == last && (self.man_back_page().is_some() || self.manual_flat()) => {
                 self.reader_wrap_at = self.now();
                 self.reader_wrap_rev = false;
                 slot_ui::book_force_forward();
@@ -610,7 +610,7 @@ impl App {
             // Back from the cover goes round to the back: the same turn as the one from the back
             // to the cover, run the other way (Roy 22-nov). B and the arrows alike.
             Action::GbaDown(Btn::Left | Btn::Up | Btn::L1) => {
-                if self.man_back_page().is_some() || self.manual_platform() == Platform::Snes {
+                if self.man_back_page().is_some() || self.manual_flat() {
                     self.reader_wrap_at = self.now();
                     self.reader_wrap_rev = true;
                 }
@@ -701,7 +701,7 @@ impl App {
 
     pub(super) fn draw_reader(&self, page: usize, out: &mut Vec<Draw>) {
         slot_ui::set_manual_spreads(self.man_spreads());
-        slot_ui::set_reader_flat(self.manual_platform() == Platform::Snes, self.reader_wrap_at > 0 && self.now() < self.reader_wrap_at + 800);
+        slot_ui::set_reader_flat(self.manual_flat(), self.reader_wrap_at > 0 && self.now() < self.reader_wrap_at + 800);
         slot_ui::set_reader_wrap_rev(self.reader_wrap_rev);
         // The leaf that turned from the last page shows the manual's back.
         let back = self.man_back_page().filter(|_| self.now() < self.reader_wrap_at + 800 && self.reader_wrap_at > 0);
@@ -712,14 +712,14 @@ impl App {
         self.reader_turn.set((page, hi));
         // (Roy 21-nov, later: the leaf's back carries the leaf's own page, the same as its front)
         // (and the cover's inside carries the first page, Roy 22-nov: not a white inside)
-        let next = (hi >= 1 && self.manual_platform() != Platform::Snes).then(|| self.man_leaf_back(hi));
+        let next = (hi >= 1 && !self.manual_flat()).then(|| self.man_leaf_back(hi));
         slot_ui::set_leaf_back(back.or(next).and_then(|b| self.man_pages.iter().find(|m| m.0 == b)).map(|m| m.1 .0));
         slot_ui::set_reader(true);
         // The PlayStation's manual is square: the Game Boy's manual, less wide (Roy 28-nov).
         let square = self.manual_platform() == Platform::Psx
             || self.seated_cart().zip(self.root.as_deref()).is_some_and(|(c, r)| slot_labels::manual_square(r, c));
         slot_ui::set_book_inset(if square { slot_ui::SQUARE_INSET } else { 0.0 });
-        let snes = self.manual_platform() == Platform::Snes;
+        let snes = self.manual_flat();
         // Two staples on the SNES and the PlayStation manuals (Roy 28-nov).
         slot_ui::set_staples(if snes || self.manual_platform() == Platform::Psx { 2 } else { 1 });
         // The staples show on the cover and the middle page only, and on the SNES back (Roy 5-dec).
@@ -782,7 +782,7 @@ impl App {
                 })
                 .collect();
             // What shows through from the other side of each leaf (Roy 21-nov: subtle).
-            let two = self.manual_platform() == Platform::Snes;
+            let two = self.manual_flat();
             let through: Vec<Option<(slot_ui::TexId, u32, u32)>> = self
                 .man_pages_of(spread)
                 .into_iter()
@@ -975,6 +975,7 @@ impl App {
                 Platform::Nes => slot_ui::ConsoleLook::Nes,
                 Platform::Snes => slot_ui::ConsoleLook::Snes,
             Platform::Psx => slot_ui::ConsoleLook::Psx,
+            Platform::Md => slot_ui::ConsoleLook::Md,
             };
             return Some(slot_ui::ConsoleMenu { look, rows, sel, tab: slot_ui::TAB_CHEATS, head: "", centred: true, now: self.now() as u64, dim: self.menu_dim(), big: None, ach: None });
         }
@@ -1029,6 +1030,7 @@ impl App {
             Platform::Nes => slot_ui::ConsoleLook::Nes,
             Platform::Snes => slot_ui::ConsoleLook::Snes,
             Platform::Psx => slot_ui::ConsoleLook::Psx,
+            Platform::Md => slot_ui::ConsoleLook::Md,
         };
         let tab = if row.page() == QuickRow::PLAY.as_slice() {
             slot_ui::TAB_RESUME
@@ -1047,6 +1049,8 @@ impl App {
                     Platform::Nes => "L1 < NES > R1",
                     Platform::Snes => "L1 < SUPER NINTENDO > R1",
                     Platform::Psx => "L1 < PLAYSTATION > R1",
+                    Platform::Md if console.name() == "Genesis" => "L1 < GENESIS > R1",
+                    Platform::Md => "L1 < MEGA DRIVE > R1",
                 },
                 if row.page() == QuickRow::PLAY.as_slice() { "A SELECT   B CLOSE" } else { tab },
             ),
@@ -1065,6 +1069,7 @@ impl App {
             Platform::Nes => slot_ui::ConsoleLook::Nes,
             Platform::Snes => slot_ui::ConsoleLook::Snes,
             Platform::Psx => slot_ui::ConsoleLook::Psx,
+            Platform::Md => slot_ui::ConsoleLook::Md,
         }
     }
 
@@ -1573,6 +1578,7 @@ impl App {
         let gb_now = [self.picture_mode(false), self.picture_mode(true)];
         let tv_now = [self.tv_size(false), self.tv_size(true)];
         let framed = slot_gfx::framed(self.panel);
+        let md = self.md_screen();
         let s = &mut self.state;
         match row {
             QuickRow::FastForward => {
@@ -1802,7 +1808,10 @@ impl App {
                 }
             }
             QuickRow::NesSharp => s.sharp_pixels_nes = !s.sharp_pixels_nes,
-            QuickRow::SnesSharp => s.sharp_pixels_snes = !s.sharp_pixels_snes,
+            QuickRow::SnesSharp => {
+                let t = s.snes_screen(md);
+                *t.sharp_pixels = !*t.sharp_pixels;
+            }
             QuickRow::PsxSharp => s.sharp_pixels_psx = !s.sharp_pixels_psx,
             // 4:3, or on a 3:2 panel the whole screen too.
             QuickRow::PsxSize => s.tv_full_psx = framed && !s.tv_full_psx,
@@ -1819,8 +1828,9 @@ impl App {
                 let to = order[if right { (at + 1) % n } else { (at + n - 1) % n }];
                 let (full, narrow) = (to == TvSize::Full, to == TvSize::Native);
                 if snes {
-                    s.tv_full_snes = full;
-                    s.tv_8x7_snes = narrow;
+                    let t = s.snes_screen(md);
+                    *t.tv_full = full;
+                    *t.tv_8x7 = narrow;
                 } else {
                     s.tv_full_nes = full;
                     s.tv_8x7_nes = narrow;
@@ -1925,9 +1935,10 @@ impl App {
             // chosen, on brings the standard TV look.
             let s = &mut self.state;
             let nes = platform == Platform::Nes;
+            let md = platform == Platform::Md;
             let on = match nes {
                 true => &mut s.tv_filter_nes,
-                false => &mut s.tv_filter_snes,
+                false => s.snes_screen(md).tv_filter,
             };
             *on = !*on;
             let on = *on;
@@ -1940,11 +1951,12 @@ impl App {
                         || s.tv_afterglow_nes
                 }
                 false => {
-                    s.tv_cable_snes != TvCable::Off
-                        || s.snes_colors != NesColors::Authentic
-                        || s.tv_scanlines_snes
-                        || s.tv_mask_snes
-                        || s.tv_afterglow_snes
+                    let t = s.snes_screen_now(md);
+                    t.tv_cable != TvCable::Off
+                        || t.colors != NesColors::Authentic
+                        || t.tv_scanlines
+                        || t.tv_mask
+                        || t.tv_afterglow
                 }
             };
             let on = if !on && !chosen {
@@ -1960,12 +1972,13 @@ impl App {
                         s.tv_afterglow_nes = d.tv_afterglow_nes;
                     }
                     false => {
-                        s.tv_filter_snes = true;
-                        s.tv_cable_snes = d.tv_cable_snes;
-                        s.snes_colors = d.snes_colors;
-                        s.tv_scanlines_snes = d.tv_scanlines_snes;
-                        s.tv_mask_snes = d.tv_mask_snes;
-                        s.tv_afterglow_snes = d.tv_afterglow_snes;
+                        let t = s.snes_screen(md);
+                        *t.tv_filter = true;
+                        *t.tv_cable = d.tv_cable_snes;
+                        *t.colors = d.snes_colors;
+                        *t.tv_scanlines = d.tv_scanlines_snes;
+                        *t.tv_mask = d.tv_mask_snes;
+                        *t.tv_afterglow = d.tv_afterglow_snes;
                     }
                 }
                 true
@@ -2009,7 +2022,7 @@ impl App {
                 &mut s.effects_saved_gba,
                 Shader::GbaLcd,
             ),
-            Platform::Nes | Platform::Snes | Platform::Psx => (
+            Platform::Nes | Platform::Snes | Platform::Psx | Platform::Md => (
                 &mut s.shader_gba,
                 &mut s.pixel_transparency_gba,
                 &mut s.lcd_ghosting_gba,
@@ -2085,10 +2098,10 @@ impl App {
         };
         // NES and SNES have no palettes either: SELECT + L2 / R2 steps the picture size.
         if let Action::PaletteNext | Action::PalettePrev = action {
-            if matches!(self.playing_platform(), Platform::Nes | Platform::Snes) {
+            if matches!(self.playing_platform(), Platform::Nes | Platform::Snes | Platform::Md) {
                 if matches!(self.phase, Phase::Playing { .. }) {
                     self.change_setting(QuickRow::TvSize, action == Action::PaletteNext);
-                    let ratio = match self.tv_size(self.playing_platform() == Platform::Snes) {
+                    let ratio = match self.tv_size(self.playing_platform() != Platform::Nes) {
                         TvSize::Tv => "4:3",
                         TvSize::Native => "8:7",
                         TvSize::Full => "3:2",

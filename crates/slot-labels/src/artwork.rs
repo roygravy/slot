@@ -41,6 +41,41 @@ pub(crate) fn fit(bytes: &[u8], platform: Platform) -> Result<Vec<u8>, Error> {
 }
 
 /// A straight-on photo of the whole cart, cropped to the label on it, as the device writes it.
+thread_local! {
+    /// How many times the shelf's size a label is cut at: more than once only for the Manager.
+    static TIMES: std::cell::Cell<u32> = const { std::cell::Cell::new(1) };
+}
+
+fn cut_size(platform: Platform) -> (u32, u32) {
+    let (w, h) = crate::label_size(platform);
+    (w * TIMES.get(), h * TIMES.get())
+}
+
+/// The label cut `times` as large as the shelf's, when it is the same picture as `kept`, the
+/// label the card has: a cart front of another region, or a label of the user's own, is not.
+pub(crate) fn prepare_large(bytes: &[u8], platform: Platform, kept: &[u8], times: u32) -> Result<Vec<u8>, Error> {
+    let (small, kept) = (decode(&prepare(bytes, platform)?)?.to_rgb8(), decode(kept)?.to_rgb8());
+    let off: u64 = small.as_raw().iter().zip(kept.as_raw()).map(|(a, b)| u64::from(a.abs_diff(*b))).sum();
+    if small.dimensions() != kept.dimensions() || off > 8 * small.as_raw().len() as u64 {
+        return Err(Error::Image("another label".into()));
+    }
+    TIMES.set(times);
+    let large = cart_label(bytes, platform).and_then(png);
+    TIMES.set(1);
+    large
+}
+
+/// The label cut `times` as large as the shelf's, from the original (a disc's print is large already).
+pub(crate) fn prepare_times(bytes: &[u8], platform: Platform, times: u32) -> Result<Vec<u8>, Error> {
+    if times <= 1 || platform == Platform::Psx {
+        return prepare(bytes, platform);
+    }
+    TIMES.set(times);
+    let large = cart_label(bytes, platform).and_then(png);
+    TIMES.set(1);
+    large
+}
+
 pub(crate) fn prepare(bytes: &[u8], platform: Platform) -> Result<Vec<u8>, Error> {
     if platform == Platform::Psx {
         return disc_label(bytes);
@@ -98,15 +133,20 @@ fn cart_label(bytes: &[u8], platform: Platform) -> Result<RgbImage, Error> {
     if matches!(platform, Platform::Nes | Platform::Snes) {
         return tv_label(&image, platform);
     }
+    if platform == Platform::Md {
+        let found = md_sticker(&image)
+            .ok_or_else(|| Error::Image("no sticker on this cartridge scan".into()))?;
+        return Ok(cut(&image, found, cut_size(platform)));
+    }
     if matches!(platform, Platform::Gb | Platform::Gbc) {
         if let Some(found) = find_sticker(&image, &GB_SPEC) {
-            return Ok(cut(&image, found, crate::label_size(platform)));
+            return Ok(cut(&image, found, cut_size(platform)));
         }
         if let Some((l, t, r, b)) = game_boy_sticker(&image) {
             // Step just inside the sticker's edge, so no shell rims the label well.
             let (cw, ch) = (r - l, b - t);
             let (ix, iy) = (cw * 12 / 1000 + 1, ch * 12 / 1000 + 1);
-            let (lw, lh) = crate::label_size(platform);
+            let (lw, lh) = cut_size(platform);
             return Ok(image
                 .crop_imm(l + ix, t + iy, cw - 2 * ix, ch - 2 * iy)
                 .resize_exact(lw, lh, FilterType::Lanczos3)
@@ -117,7 +157,7 @@ fn cart_label(bytes: &[u8], platform: Platform) -> Result<RgbImage, Error> {
     let wide = image.width() as f32 / image.height() as f32;
     if platform == Platform::Gba && (1.5..=1.9).contains(&wide) {
         if let Some(found) = find_sticker(&image, &GBA_SPEC) {
-            return Ok(cut(&image, found, crate::label_size(platform)));
+            return Ok(cut(&image, found, cut_size(platform)));
         }
     }
     let (w, h) = (image.width(), image.height());
@@ -146,7 +186,7 @@ fn cart_label(bytes: &[u8], platform: Platform) -> Result<RgbImage, Error> {
             )))
         }
     };
-    let (lw, lh) = crate::label_size(platform);
+    let (lw, lh) = cut_size(platform);
     let cw = right - left;
     let ch = bottom - top;
     // Fit without distortion. Anchor to the top, as in the approved standalone labels.
@@ -161,6 +201,53 @@ fn cart_label(bytes: &[u8], platform: Platform) -> Result<RgbImage, Error> {
         .resize_exact(lw, lh, FilterType::Lanczos3)
         .to_rgb8();
     Ok(label)
+}
+
+/// LaunchBox's Mega Drive cart renders come on three stock shells, each at its own size: the
+/// American Genesis one (its sticker's top folded over the cart's end), the European one and
+/// the Japanese one. The whole sticker, Genesis column and grid strip with it, measured on
+/// each: the grid strip is as dark as the shell, so its edge cannot be found.
+const MD_SHELLS: [((u32, u32), (u32, u32, u32, u32)); 3] = [
+    ((800, 518), (117, 14, 688, 460)),
+    ((992, 643), (135, 0, 858, 582)),
+    ((800, 507), (106, 2, 699, 444)),
+];
+
+/// The sticker on a Mega Drive cart render: a stock shell at its own size, else the shell of
+/// that shape whose sticker edges stand out from the plastic beside them.
+fn md_sticker(image: &DynamicImage) -> Option<(u32, u32, u32, u32)> {
+    let (w, h) = (image.width(), image.height());
+    if let Some((_, found)) = MD_SHELLS.iter().find(|(size, _)| *size == (w, h)) {
+        return Some(*found);
+    }
+    let rgb = image.to_rgb8();
+    // How far the sticker's side edges stand out, on average, over the rows its art fills.
+    let edges = |(l, _, r, _): (u32, u32, u32, u32)| {
+        let rows = h * 2 / 10..h * 6 / 10;
+        let mut sum = 0u32;
+        for y in rows.clone() {
+            for (out, inside) in [(l.saturating_sub(3), l + 2), (r + 2, r.saturating_sub(3))] {
+                let (a, b) = (rgb.get_pixel(out.min(w - 1), y), rgb.get_pixel(inside.min(w - 1), y));
+                sum += (0..3).map(|c| a[c].abs_diff(b[c]) as u32).max().unwrap_or(0);
+            }
+        }
+        sum / (rows.len() as u32 * 2).max(1)
+    };
+    MD_SHELLS
+        .iter()
+        .filter(|((sw, sh), _)| {
+            let shape = (w as f32 / h as f32) / (*sw as f32 / *sh as f32);
+            (0.98..=1.02).contains(&shape)
+        })
+        .map(|((sw, sh), (l, t, r, b))| {
+            let x = |v: u32| v * w / sw;
+            let y = |v: u32| v * h / sh;
+            (x(*l), y(*t), x(*r), y(*b))
+        })
+        .map(|found| (edges(found), found))
+        .filter(|(edge, _)| *edge >= 40)
+        .max_by_key(|(edge, _)| *edge)
+        .map(|(_, found)| found)
 }
 
 /// Where to look for a cart's sticker in a scan, as fractions of the cart: the rims beside the
@@ -428,8 +515,8 @@ fn tv_label(image: &DynamicImage, platform: Platform) -> Result<RgbImage, Error>
     // The SNES sticker keeps its own shape: a wide PAL/SFC one or a taller NTSC one. The shelf
     // fits it to whichever mould the cart takes.
     let size = match platform {
-        Platform::Snes if (r - l) as f32 / (b - t) as f32 > 2.65 => (277, 97),
-        _ => crate::label_size(platform),
+        Platform::Snes if (r - l) as f32 / (b - t) as f32 > 2.65 => (277 * TIMES.get(), 97 * TIMES.get()),
+        _ => cut_size(platform),
     };
     Ok(cut(image, found, size))
 }
@@ -837,7 +924,8 @@ pub(crate) fn manual_page(scan: &[u8], (w, h): (u32, u32), half: Option<bool>, p
     let mut art = decode_scan(scan, (w, h))?;
     // The handhelds' spreads: trimmed gently whole, then split (as before the NES's way came,
     // Roy 22-nov: Power Rangers' pages were cut badly again).
-    let nes = platform == Platform::Nes;
+    // The Mega Drive's spreads are split as the NES's are, with no trimming before.
+    let nes = matches!(platform, Platform::Nes | Platform::Md);
     if half.is_some() && !nes {
         art = trim_scan(&art, false);
     }
@@ -848,7 +936,8 @@ pub(crate) fn manual_page(scan: &[u8], (w, h): (u32, u32), half: Option<bool>, p
         let side = art.width() / 2;
         let from = if right { art.width() - side } else { 0 };
         art = image::imageops::crop_imm(&art, from, 0, side, art.height()).to_image();
-        if nes {
+        // (The Mega Drive's scans have no dark edge: trimming ate into Sonic 2's dark cover.)
+        if platform == Platform::Nes {
             art = trim_dark(&art);
         }
     }
