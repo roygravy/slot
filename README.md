@@ -39,12 +39,14 @@ Carts wear with play time, in four stages. The label curls and tears, the plasti
 
 ### Special carts <img src=".github/resources/gravy/v1.5/pill-new.png" height="22" alt="NEW IN 1.5">
 
-Pokémon Pinball and Sonic & Knuckles each have their own cart model.
+Pokémon Pinball and Sonic & Knuckles join Super Game Boy as special carts, each with its own cart model. Insert the Super Game Boy into the SNES slot to choose a Game Boy game.
 
 - **Pokémon Pinball:** The cart is taller than other Game Boy Color carts because it holds a battery. The top stays visible above the slot.
 - **Sonic & Knuckles:** Insert Sonic & Knuckles first, then place a Sonic cart on top of it. With Sonic the Hedgehog 2 you play as Knuckles.
 
 <img src=".github/resources/gravy/v1.5/special-carts.png" width="100%" alt="Pokémon Pinball on the Game Boy Color shelf, and Sonic &amp; Knuckles on the Mega Drive shelf">
+
+<p align="center"><img src=".github/resources/gravy/v1.5/super-game-boy.gif" width="640" alt="The Super Game Boy going into the SNES slot, followed by the Game Boy shelf"></p>
 
 ### Also in 1.5
 
@@ -58,7 +60,6 @@ Pokémon Pinball and Sonic & Knuckles each have their own cart model.
 slot. x GRAVY builds on [slot.](https://github.com/slot-cfw/slot) by Brandon Kowalski and is developed independently of it. slot. now supports 3:2 devices only ([README](https://github.com/slot-cfw/slot#but-i-have-a-non-32-device), [1.16.1](https://github.com/slot-cfw/slot/blob/main/CHANGELOG.md)). slot. x GRAVY fully supports 4:3 and 3:2 screens.
 
 - **More consoles:** NES, SNES, Mega Drive / Genesis and PlayStation, each with its own shelf, slot and carts or discs
-- **Super Game Boy:** insert it into the SNES slot to play a Game Boy game with its Super Game Boy colours and border
 - **Game Manuals:** scanned manuals, opened from the in-game menu
 - **Console-style menus:** in the style of the console you are playing
 - **RetroAchievements:** with your progress and the full list in the in-game menu
