@@ -109,6 +109,14 @@ uniform float u_pixel_transparency;
 uniform float u_pt_mode;
 #endif
 uniform vec2 u_tv;
+// The Game Boy's own grid, per palette: the curve from panel to darkest dot; the darkest
+// shade's luma, the scale from there, the middle's bend and a line's share of a dot; the
+// shadow's reach, spread, strength and how much of it a dot hides.
+uniform vec3 u_gb_a;
+uniform vec3 u_gb_b;
+uniform vec3 u_gb_c;
+uniform vec4 u_gb_dark;
+uniform vec4 u_gb_drop;
 uniform mat3 u_tv_colors;
 #ifndef K_LIGHT
 uniform float u_backlight;
@@ -135,8 +143,19 @@ float band_cover(float x0, float x1, float a, float b) {
     }
     return sum;
 }
+// How much of a dot-sized square round a spot lies on the picture: 1 on it, 0 clear of it,
+// the share in between along its edges.
+float on_picture(vec2 spot) {
+    vec2 side = clamp(0.5 + min(spot - u_pic.xy, u_pic.zw - spot) * u_src, 0.0, 1.0);
+    return side.x * side.y;
+}
 float dot_weight(vec2 f, vec2 o, float bloom) {
     return exp(-4.0 * length(f - (o + vec2(0.5))) * bloom);
+}
+// How dark one of the Game Boy palette's shades is: 0 for bare panel, 1 for the darkest.
+float gb_dark(vec3 shade) {
+    float d = clamp(1.0 - (dot(shade, luma_coeff) - u_gb_dark.x) * u_gb_dark.y, 0.0, 1.0);
+    return d + u_gb_dark.z * d * (1.0 - d);
 }
 void main() {
     vec2 uv = u_uv.xy + v_uv * u_uv.zw;
@@ -169,9 +188,20 @@ void main() {
         c = mix(mix(a, b, t.x), mix(e, g, t.x), t.y);
     }
     vec4 lcd = vec4(0.0);
+    float dark = 0.0;
     bool inside = all(greaterThanEqual(uv, u_pic.xy)) && all(lessThan(uv, u_pic.zw));
     if (!inside) {
         c = u_black_edge > 0.5 ? vec3(0.0) : u_bg;
+    } else if (u_mode > 6.5) {
+        // The Game Boy's grid. One smooth read: a dot, or on a line the mean of the dots on
+        // either side of it. How dark that is (0 the panel, 1 the darkest shade) picks its
+        // colour from a curve; a line is thinner than a dot, and where two cross the panel shows.
+        vec2 hp = 0.5 / px;
+        vec2 edge = clamp((grid_band(f + hp) - grid_band(f - hp)) / (2.0 * hp), 0.0, 1.0);
+        vec2 at = clamp((floor(uv * u_src) + 0.5 - 0.5 * edge) / u_src, u_pic.xy + 0.5 / u_src, u_pic.zw - 0.5 / u_src);
+        dark = gb_dark(texture2D(u_game_soft, at).rgb);
+        dark *= (1.0 - (1.0 - u_gb_dark.w) * max(edge.x, edge.y)) * (1.0 - min(edge.x, edge.y));
+        c = u_bg + dark * (u_gb_a + dark * (u_gb_b + dark * u_gb_c));
     } else if (u_mode > 5.5) {
         // A TV's picture: the console's pixels as they are, every other screen line a little
         // darker, and a faint slot mask over them. Worked in linear light, but only the
@@ -282,7 +312,22 @@ void main() {
         vec3 xfactors = (4.0 + sin(angle.x + offsets)) / 5.0;
         c *= yfactor * xfactors;
     }
-    if (inside) {
+    if (u_mode > 6.5 && u_black_edge < 0.5) {
+        // The soft shadow of the dots up and to the left, on the panel round the picture too:
+        // the same four smooth reads as Pixel Transparency's.
+        vec2 caster = uv - u_gb_drop.x / u_src;
+        vec2 h = u_gb_drop.y / u_src;
+        vec2 lo = u_pic.xy + 0.5 / u_src;
+        vec2 hi = u_pic.zw - 0.5 / u_src;
+        vec3 over = texture2D(u_game_soft, clamp(caster - h, lo, hi)).rgb;
+        over += texture2D(u_game_soft, clamp(caster + vec2(h.x, -h.y), lo, hi)).rgb;
+        over += texture2D(u_game_soft, clamp(caster + vec2(-h.x, h.y), lo, hi)).rgb;
+        over += texture2D(u_game_soft, clamp(caster + h, lo, hi)).rgb;
+        float shade = gb_dark(over * 0.25) * on_picture(caster);
+        // A dot in front of the shadow hides most of it.
+        c *= 1.0 - shade * u_gb_drop.z * (1.0 - u_gb_drop.w * dark);
+    }
+    if (inside && u_mode < 6.5) {
         // A TV's decoder: the console's own colours, or a Trinitron's (identity on handhelds).
         c = max(u_tv_colors * c, 0.0);
         c *= 1.0 - u_picture_dim;

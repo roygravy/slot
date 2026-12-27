@@ -13,6 +13,7 @@
 #include "rc_error.h"
 #include "rc_libretro.h"
 #include "rc_hash.h"
+#include "rc_api_runtime.h"
 
 typedef struct pending {
     uint32_t id;
@@ -533,5 +534,28 @@ int ra_ach_get(ra_t *ra, int index, ra_ach *out) {
     int ok = index >= 0 && index < ra->list_len;
     if (ok) *out = ra->list[index];
     UNLOCK(ra);
+    return ok;
+}
+
+/* The award request for an unlock kept in the outbox: rcheevos signs it (also with the seconds
+ * since the unlock), so the server accepts a late send. Returns 1 and fills url/post. */
+int ra_award_request(const char *user, const char *token, uint32_t id, const char *hash, uint32_t secs,
+                     char *url, size_t url_cap, char *post, size_t post_cap) {
+    rc_api_award_achievement_request_t p;
+    rc_api_request_t req;
+    memset(&p, 0, sizeof p);
+    p.username = user;
+    p.api_token = token;
+    p.achievement_id = id;
+    p.game_hash = hash;
+    p.hardcore = 0;
+    p.seconds_since_unlock = secs;
+    int ok = 0;
+    if (rc_api_init_award_achievement_request(&req, &p) == RC_OK && req.post_data) {
+        snprintf(url, url_cap, "%s", req.url);
+        snprintf(post, post_cap, "%s", req.post_data);
+        ok = 1;
+    }
+    rc_api_destroy_request(&req);
     return ok;
 }

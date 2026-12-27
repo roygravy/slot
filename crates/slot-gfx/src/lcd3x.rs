@@ -19,6 +19,21 @@ pub enum ScreenEffect {
     GbaLcd,
     /// A TV console's picture: scanlines, a faint mask and glow.
     Crt,
+    /// The Game Boy's grid: its own dots, lines and soft shadow, in a palette's [`GbGrid`].
+    GbGrid,
+}
+
+/// How the Game Boy's grid draws one palette (see `u_gb_a` in the game shader).
+#[derive(Copy, Clone, PartialEq, Debug)]
+pub struct GbGrid {
+    /// The bare LCD, behind and round the dots.
+    pub panel: [f32; 3],
+    /// The curve from the panel to the darkest dot.
+    pub tone: [[f32; 3]; 3],
+    /// The darkest shade's luma, the scale from there, the middle's bend, a line's share.
+    pub dark: [f32; 4],
+    /// The shadow's reach, spread, strength, and how much of it a dot hides.
+    pub shadow: [f32; 4],
 }
 
 impl ScreenEffect {

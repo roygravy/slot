@@ -1300,6 +1300,28 @@ const COLOUR_PIXEL_SHADOW: [f32; 3] = [0.28, 1.1, 1.0];
 const COLOUR_PALE_OPACITY: f32 = 0.80;
 const GB_PALE_OPACITY: f32 = slot_gfx::PALE_OPACITY;
 
+/// The DMG's dots, lines and panel.
+const DMG_GRID: slot_gfx::GbGrid = slot_gfx::GbGrid {
+    panel: [0.537, 0.537, 0.0],
+    tone: [[-0.431, -0.006, 0.833], [-0.009, -0.120, -0.296], [0.031, -0.177, -0.338]],
+    dark: [0.1807, 2.7210, 0.754, 0.732],
+    shadow: [0.955, 0.517, 0.276, 1.000],
+};
+/// The Pocket's.
+const POCKET_GRID: slot_gfx::GbGrid = slot_gfx::GbGrid {
+    panel: [0.586, 0.607, 0.466],
+    tone: [[-0.454, -0.452, -0.277], [0.230, 0.258, 0.162], [-0.189, -0.226, -0.186]],
+    dark: [0.2146, 3.1419, 0.172, 0.756],
+    shadow: [0.956, 0.519, 0.283, 0.689],
+};
+/// The Light's, in its own blue-green.
+const LIGHT_GRID: slot_gfx::GbGrid = slot_gfx::GbGrid {
+    panel: [0.161, 0.937, 0.906],
+    tone: [[-0.293, -0.582, -0.687], [0.348, -0.063, 0.320], [-0.186, 0.051, -0.197]],
+    dark: [0.2846, 1.9814, -0.033, 0.773],
+    shadow: [0.983, 0.507, 0.285, 0.836],
+};
+
 const GB_PIXEL_SHADOW: [f32; 3] = [0.56, 1.1, 1.0];
 
 fn sync_shots(app: &mut App, compositor: &mut Compositor, st: &mut ShotTextures) {

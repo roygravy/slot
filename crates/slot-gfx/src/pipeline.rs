@@ -1,4 +1,4 @@
-use crate::lcd3x::ScreenEffect;
+use crate::lcd3x::{GbGrid, ScreenEffect};
 use crate::power::{
     fullscreen_game_rect, tv_native_game_rect, gba_custom_game_rect, gba_shape_game_rect, integer_game_rect, screen_brightness, screen_rect,
 };
@@ -89,6 +89,7 @@ pub struct GamePass {
     lcd_overlay: gl::types::GLuint,
     lcd_overlay_size: [f32; 2],
     effect: ScreenEffect,
+    gb_grid: Option<GbGrid>,
     power: f32,
     fills: bool,
     src: [f32; 4],
@@ -107,12 +108,13 @@ pub struct GamePass {
 }
 
 /// The game shader's settings looked up in each of its versions.
-const LOCS: [&str; 25] = [
+const LOCS: [&str; 30] = [
     "u_pic",
     "u_rect", "u_uv", "u_bright", "u_mode", "u_paper_size", "u_fbo", "u_origin", "u_bg",
     "u_picture_dim", "u_shadow", "u_tint", "u_saturation", "u_pale_opacity", "u_panel_fixed",
     "u_black_edge", "u_sharp", "u_lcd_mix", "u_grid_opacity", "u_pixel_transparency",
     "u_pt_mode", "u_tv", "u_backlight", "u_tv_colors", "u_lcd_overlay_size",
+    "u_gb_a", "u_gb_b", "u_gb_c", "u_gb_dark", "u_gb_drop",
 ];
 
 fn loc(locs: &[gl::types::GLint; LOCS.len()], name: &str) -> gl::types::GLint {
@@ -214,6 +216,7 @@ impl GamePass {
             lcd_overlay,
             lcd_overlay_size: [1.0, 1.0],
             effect: ScreenEffect::Lcd3x,
+            gb_grid: None,
             power: 1.0,
             fills: false,
             src: WHOLE_TEXTURE,
@@ -357,6 +360,10 @@ impl GamePass {
         self.origin = [x, y];
     }
 
+    pub fn set_gb_grid(&mut self, grid: Option<GbGrid>) {
+        self.gb_grid = grid;
+    }
+
     pub fn set_effect(&mut self, effect: ScreenEffect) {
         self.effect = effect;
     }
@@ -493,7 +500,8 @@ impl GamePass {
         }
         // The smooth copy only while Pixel Transparency draws its soft shadow from it.
         let pt_mode = PT_MODE.load(std::sync::atomic::Ordering::Relaxed);
-        let soft = self.pixel_transparency && self.shadow[2] > 0.5 && pt_mode != 4 && pt_mode != 3;
+        let soft = self.effect == ScreenEffect::GbGrid
+            || self.pixel_transparency && self.shadow[2] > 0.5 && pt_mode != 4 && pt_mode != 3;
         let upload_at = std::time::Instant::now();
         self.ring_at = (self.ring_at + 1) % RING;
         (self.game, self.game_soft) = self.ring[self.ring_at];
@@ -524,7 +532,7 @@ impl GamePass {
 
     fn live_source(&self) -> [f32; 4] {
         match self.effect {
-            ScreenEffect::Grid if !self.tv() => whole_scale_source(self.src, self.fbo_scale),
+            ScreenEffect::Grid | ScreenEffect::GbGrid if !self.tv() => whole_scale_source(self.src, self.fbo_scale),
             _ => self.src,
         }
     }
@@ -636,7 +644,10 @@ impl GamePass {
             (true, false) => 1.0,
             (false, false) => 0.0,
         };
-        let pt = self.pixel_transparency && pt_mode != 3;
+        // The Game Boy's grid draws its own see-through dots, from the smooth copy alone.
+        let own = self.effect == ScreenEffect::GbGrid;
+        let pt = self.pixel_transparency && pt_mode != 3 && !own;
+        let sharp = if own { 0.0 } else { sharp };
         let (prog, l) = self.variant([
             self.effect.mode() as u32,
             pt as u32,
@@ -658,6 +669,14 @@ impl GamePass {
             gl::Uniform2f(loc(&l, "u_origin"), self.origin[0], self.origin[1]);
             let bg = self.panel.unwrap_or(self.background);
             gl::Uniform3f(loc(&l, "u_bg"), bg[0], bg[1], bg[2]);
+            if let Some(g) = self.gb_grid.filter(|_| own) {
+                for (name, t) in ["u_gb_a", "u_gb_b", "u_gb_c"].into_iter().zip(g.tone) {
+                    gl::Uniform3f(loc(&l, name), t[0], t[1], t[2]);
+                }
+                for (name, v) in [("u_gb_dark", g.dark), ("u_gb_drop", g.shadow)] {
+                    gl::Uniform4f(loc(&l, name), v[0], v[1], v[2], v[3]);
+                }
+            }
             gl::Uniform1f(loc(&l, "u_picture_dim"), self.picture_dim);
             gl::Uniform3f(
                 loc(&l, "u_shadow"),

@@ -57,6 +57,8 @@ pub enum Toast {
     WrongPassword,
     /// A RetroAchievements unlock: the title is set with `set_achievement`.
     Achievement,
+    /// Unlocks kept while offline reached RetroAchievements.
+    AchievementsSent,
     Palette(GbPalette),
     /// X on a cart: laid on the Deck, or taken off it.
     DeckOn,
@@ -80,7 +82,7 @@ pub enum Toast {
 }
 
 impl Toast {
-    const FIXED: [Toast; 54] = [
+    const FIXED: [Toast; 55] = [
         Toast::StateSaved,
         Toast::StateLoaded,
         Toast::NeedsGpsp,
@@ -121,6 +123,7 @@ impl Toast {
         Toast::WpsFailed,
         Toast::WrongPassword,
         Toast::Achievement,
+        Toast::AchievementsSent,
         Toast::DeckOn,
         Toast::DeckOff,
         Toast::GameFailed,
@@ -219,6 +222,7 @@ impl Toast {
             Toast::WpsFailed => "WPS Timed Out",
             Toast::WrongPassword => "Wrong Password",
             Toast::Achievement => "Achievement Unlocked",
+            Toast::AchievementsSent => "Achievements Sent",
             Toast::Palette(p) => p.label(),
         }
     }

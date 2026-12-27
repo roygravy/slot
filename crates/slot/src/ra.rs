@@ -344,7 +344,7 @@ impl Runner {
         let bytes = if setup.console == Console::MegaDrive { slot_store::md::plain_rom(bytes) } else { bytes };
         let version = std::fs::read_to_string(setup.root.join("System/version.txt")).unwrap_or_default();
         let version = version.trim().trim_start_matches('v');
-        let mut session = Session::new(&setup.user, &setup.token, if version.is_empty() { "1.3" } else { version })?;
+        let mut session = Session::new(&setup.user, &setup.token, if version.is_empty() { "1.3" } else { version }, &setup.root.join("System/Cache/RA"))?;
         // The core is boxed for the whole run and outlives this runner.
         let raw: *const (dyn RetroCore + 'static) = unsafe { std::mem::transmute(core as *const dyn RetroCore) };
         let holder = Box::new(raw);
@@ -413,7 +413,7 @@ impl Runner {
                 let _ = slot_store::atomic_write(&self.earned, earned(&st.list).as_bytes());
             }
         }
-        st.toasts.extend(events.into_iter().filter(|e| matches!(e, Event::Unlocked { .. })));
+        st.toasts.extend(events.into_iter().filter(|e| matches!(e, Event::Unlocked { .. } | Event::Synced(_))));
         if self.game_id != info.game_id && info.game_id != 0 {
             self.game_id = info.game_id;
             *SITE_PLAYED.lock().unwrap() = None;

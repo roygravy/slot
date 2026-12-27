@@ -77,4 +77,5 @@ int ra_ach_count(ra_t *);
 int ra_ach_get(ra_t *, int index, ra_ach *out);
 void ra_refresh_list(ra_t *);
 size_t ra_user_agent_clause(ra_t *, char *, size_t);
+int ra_award_request(const char *, const char *, uint32_t, const char *, uint32_t, char *, size_t, char *, size_t);
 #endif

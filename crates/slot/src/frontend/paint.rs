@@ -356,11 +356,26 @@ impl Frontend {
             (_, true) => light.saturation,
             _ => 1.0,
         });
+        // Dot Matrix with see-through pixels on: the Game Boy's own grid, in its palette.
+        let own_grid = gb
+            && !bare
+            && self.session.app().pixel_transparency()
+            && self.session.app().screen_shader() == slot_store::Shader::Grid;
+        let gb_grid = own_grid
+            .then(|| self.session.app().gb_palette())
+            .flatten()
+            .and_then(|p| match p.core_name() {
+                "DMG Green" => Some(DMG_GRID),
+                "GB Pocket" => Some(POCKET_GRID),
+                "GB Light" => Some(LIGHT_GRID),
+                _ => None,
+            });
+        compositor.set_gb_grid(gb_grid);
         match gbc || gba {
             true if bare => compositor.set_panel(Some(GBC_PANEL), [1.0; 3]),
             true if gbc => compositor.set_panel(Some(light.edge), light.panel),
             true => compositor.set_panel(Some(GBC_PANEL), GBC_PANEL),
-            false => compositor.set_panel(None, [1.0; 3]),
+            false => compositor.set_panel(gb_grid.map(|g| g.panel), [1.0; 3]),
         }
         // The Game Boy's grid softer: a hard one shimmers as the screen moves in the hand
         // (Roy 2026-11-07: 0.35).
@@ -392,6 +407,7 @@ impl Frontend {
             slot_store::Shader::Off => ScreenEffect::None,
             slot_store::Shader::Grid if gbc => ScreenEffect::GbaLcd,
             slot_store::Shader::Lcd3x => ScreenEffect::Lcd3x,
+            slot_store::Shader::Grid if gb_grid.is_some() => ScreenEffect::GbGrid,
             slot_store::Shader::Grid => ScreenEffect::Grid,
             slot_store::Shader::Dot => ScreenEffect::Dot,
             slot_store::Shader::Simpletex => ScreenEffect::Simpletex,
@@ -677,8 +693,14 @@ impl Frontend {
             if st.toasts.is_empty() {
                 return;
             }
-            let Some(slot_achievements::Event::Unlocked { id, points, title, description, badge }) = Some(st.toasts.remove(0)) else {
-                return;
+            let (id, points, title, description, badge) = match st.toasts.remove(0) {
+                slot_achievements::Event::Unlocked { id, points, title, description, badge } => (id, points, title, description, badge),
+                slot_achievements::Event::Synced(_) => {
+                    drop(st);
+                    self.session.app_mut().show_toast(slot_ui::Toast::AchievementsSent);
+                    return;
+                }
+                _ => return,
             };
             st.list.iter().find(|a| a.id == id).cloned().unwrap_or(slot_achievements::Achievement {
                 id, points, unlocked: true, unlock_time: 0, rarity: 50.0, title, description, badge,

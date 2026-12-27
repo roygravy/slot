@@ -2491,7 +2491,7 @@ const UI = {
 };
 const ico = (k, c = "") => `<svg class="ui ${c}" viewBox="0 0 24 24">${UI[k]}</svg>`;
 // What the page says for each state of the slot. x GRAVY update.
-function view(u) {
+function updView(u) {
   const have = u.installed || "an older version", v = u.version || "";
   const off = u.state == "failed" && /reached/.test(u.error || "");
   if (restarting == "os") return { k: "restart", i: "spin", t: "Restarting", s: "BaseOS installs while the console starts. This can take a few minutes." };
@@ -2520,7 +2520,7 @@ function baseView(b) {
 }
 function updated() {
   if (!UPDATE(sys)) return;
-  const u = update || { state: "idle", installed: "" }, w = view(u);
+  const u = update || { state: "idle", installed: "" }, w = updView(u);
   $("update").innerHTML = listE(u);
   $("after").innerHTML = "";
   $("update").className = "update u-" + w.k;
@@ -2601,7 +2601,7 @@ function zipBox(u, icon) {
   return `<label class="zd" for="pick">${icon}<span><b>Drop a slot. x GRAVY zip here</b> or tap to choose</span></label>`;
 }
 function listE(u) {
-  const w = view(u), have = u.installed || "";
+  const w = updView(u), have = u.installed || "";
   const newer = ["available", "downloading", "ready"].includes(u.state);
   const link = esc(u.link || "https://github.com/roygravy/slot/releases");
   const pct = w.k == "dl" ? Math.round(100 * w.p) : 0;

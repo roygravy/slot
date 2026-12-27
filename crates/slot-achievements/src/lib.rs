@@ -5,7 +5,9 @@
 //! which calls [`Client::complete`]. Nothing here ever blocks on the network.
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 
+mod cache;
 mod chd;
+mod outbox;
 mod pbp;
 
 #[repr(C)]
@@ -84,6 +86,7 @@ extern "C" {
     fn ra_ach_count(ra: *mut Ra) -> c_int;
     fn ra_ach_get(ra: *mut Ra, index: c_int, out: *mut RawAch) -> c_int;
     fn ra_refresh_list(ra: *mut Ra);
+    fn ra_award_request(user: *const c_char, token: *const c_char, id: u32, hash: *const c_char, secs: u32, url: *mut c_char, url_cap: usize, post: *mut c_char, post_cap: usize) -> c_int;
     fn ra_user_agent_clause(ra: *mut Ra, buf: *mut c_char, n: usize) -> usize;
 }
 
@@ -122,6 +125,8 @@ pub enum Event {
     ServerError(String),
     Disconnected,
     Reconnected,
+    /// Unlocks kept while offline reached the server (how many).
+    Synced(usize),
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -376,3 +381,14 @@ pub use session::Session;
 
 #[cfg(test)]
 mod tests;
+
+/// The signed award request for a kept unlock: (url, post body). `secs` is how long ago it was earned.
+pub(crate) fn award_request(user: &str, token: &str, id: u32, hash: &str, secs: u32) -> Option<(String, String)> {
+    let (u, t, h) = (CString::new(user).ok()?, CString::new(token).ok()?, CString::new(hash).ok()?);
+    let mut url = vec![0 as c_char; 256];
+    let mut post = vec![0 as c_char; 1024];
+    let ok = unsafe {
+        ra_award_request(u.as_ptr(), t.as_ptr(), id, h.as_ptr(), secs, url.as_mut_ptr(), url.len(), post.as_mut_ptr(), post.len())
+    };
+    (ok == 1).then(|| (text(&url), text(&post)))
+}

@@ -283,6 +283,10 @@ impl Compositor {
         self.dim = dim_gain(step);
     }
 
+    pub fn set_gb_grid(&mut self, grid: Option<crate::GbGrid>) {
+        self.game.set_gb_grid(grid);
+    }
+
     pub fn set_screen_effect(&mut self, effect: crate::ScreenEffect) {
         self.game.set_effect(effect);
     }
