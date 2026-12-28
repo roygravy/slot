@@ -547,6 +547,7 @@ impl App {
                 self.on_battery(b);
             }
         }
+        self.hud.tick(self.now());
         if let Some((toast, at)) = self.hud.said_at() {
             if self.toast_buzzed != Some(at) {
                 self.toast_buzzed = Some(at);
@@ -572,6 +573,7 @@ impl App {
                 }
                 // A join in progress says so itself when it is through.
                 if !self.was_wifi && wifi && self.joining.is_none() {
+                    self.hud.toast(Toast::WifiConnected, self.now());
                     self.hud.toast(Toast::ManagerOn, self.now());
                 }
             }

@@ -15,15 +15,8 @@ pub enum Toast {
     LinkEnded,
     PeerEnded,
     BiosMismatch,
-    ShaderOff,
-    ShaderLcd3x,
-    ShaderGrid,
-    ShaderGbaLcd,
-    ShaderGbcLcd,
     EffectsOn,
     EffectsOff,
-    ShaderDot,
-    ShaderSimpletex,
     CardUnwritable,
     ScreenshotSaved,
     GameReset,
@@ -71,8 +64,9 @@ pub enum Toast {
     BiosAdded,
     WallpaperAdded,
     LabelAdded,
-    FileDeleted,
-    FileRenamed,
+    GameDeleted,
+    DiscDeleted,
+    BiosDeleted,
     UploadFailed,
     UpdateReady,
     /// Screen Calibration: the colours kept on the card.
@@ -82,7 +76,7 @@ pub enum Toast {
 }
 
 impl Toast {
-    const FIXED: [Toast; 55] = [
+    const FIXED: [Toast; 49] = [
         Toast::StateSaved,
         Toast::StateLoaded,
         Toast::NeedsGpsp,
@@ -90,16 +84,9 @@ impl Toast {
         Toast::LinkEnded,
         Toast::PeerEnded,
         Toast::BiosMismatch,
-        Toast::ShaderOff,
-        Toast::ShaderLcd3x,
-        Toast::ShaderGrid,
-        Toast::ShaderGbaLcd,
-        Toast::ShaderDot,
-        Toast::ShaderSimpletex,
         Toast::CardUnwritable,
         Toast::ScreenshotSaved,
         Toast::GameReset,
-        Toast::ShaderGbcLcd,
         Toast::EffectsOn,
         Toast::EffectsOff,
         Toast::LabelsReady,
@@ -132,8 +119,9 @@ impl Toast {
         Toast::BiosAdded,
         Toast::WallpaperAdded,
         Toast::LabelAdded,
-        Toast::FileDeleted,
-        Toast::FileRenamed,
+        Toast::GameDeleted,
+        Toast::DiscDeleted,
+        Toast::BiosDeleted,
         Toast::UploadFailed,
         Toast::UpdateReady,
         Toast::ScreenSaved,
@@ -152,6 +140,31 @@ impl Toast {
             Toast::Palette(p) => Self::FIXED.len() + p.index(),
             fixed => Self::FIXED.iter().position(|t| *t == fixed).unwrap_or(0),
         }
+    }
+
+    /// Notices that follow a Wi-Fi connection (Manager, achievements, labels, updates): they
+    /// are shown one after the other, none replaced.
+    pub fn queued(self) -> bool {
+        matches!(
+            self,
+            Toast::WifiConnected
+                | Toast::WifiDisconnected
+                | Toast::BtDisconnected
+                | Toast::ManagerOn
+                | Toast::AchievementsSent
+                | Toast::UpdateReady
+                | Toast::LabelsReady
+                | Toast::LabelDownloaded
+                | Toast::BtConnected
+                | Toast::GameAdded
+                | Toast::GamesAdded
+                | Toast::BiosAdded
+                | Toast::WallpaperAdded
+                | Toast::LabelAdded
+                | Toast::GameDeleted
+                | Toast::DiscDeleted
+                | Toast::BiosDeleted
+        )
     }
 
     pub fn alarm(self) -> bool {
@@ -175,15 +188,8 @@ impl Toast {
             Toast::LinkEnded => "Link ended",
             Toast::PeerEnded => "Link was ended",
             Toast::BiosMismatch => "BIOS does not match",
-            Toast::ShaderOff => "Shader: Off",
-            Toast::ShaderLcd3x => "Shader: LCD3x",
-            Toast::ShaderGrid => "Shader: Grid",
-            Toast::ShaderGbaLcd => "Shader: GBA LCD",
-            Toast::ShaderGbcLcd => "Shader: GBC LCD",
             Toast::EffectsOn => "Screen Effects On",
             Toast::EffectsOff => "Screen Effects Off",
-            Toast::ShaderDot => "Shader: Dot",
-            Toast::ShaderSimpletex => "Shader: Simpletex",
             Toast::CardUnwritable => "Can't write to SD card",
             Toast::ScreenshotSaved => "Screenshot Saved",
             Toast::ScreenSaved => "Screen Colors Saved",
@@ -198,8 +204,9 @@ impl Toast {
             Toast::BiosAdded => "BIOS Added",
             Toast::WallpaperAdded => "Wallpaper Added",
             Toast::LabelAdded => "Label Added",
-            Toast::FileDeleted => "Deleted",
-            Toast::FileRenamed => "Renamed",
+            Toast::GameDeleted => "Game Deleted",
+            Toast::DiscDeleted => "Disc Deleted",
+            Toast::BiosDeleted => "BIOS Deleted",
             Toast::UploadFailed => "Upload Failed",
             Toast::UpdateReady => "Update Ready",
             Toast::LabelDownloaded => "Label Downloaded",

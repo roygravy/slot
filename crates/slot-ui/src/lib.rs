@@ -93,7 +93,7 @@ pub use hud::{
 pub use icon::{moon_face, sun_face, SUN_STEPS, 
     badge_face, drop_shadow_face, drop_shadow_disc, halo_face, icon_box, icon_face, icon_glyph_box,
     icon_glyph_face, icon_plain_face, haloed,
-    polaroid_face, sparkle_face, spot_beam_face, spot_pool_face, spot_rays_face, spot_room_classic_face, spot_room_face, spot_shadow_face, spot_shadow_oval_face, star_mark_face, sticker_star_face, warm_fonts,
+    polaroid_face, PhotoEdge, PhotoLook, GridLook, sparkle_face, spot_beam_face, spot_pool_face, spot_rays_face, spot_room_classic_face, spot_room_face, spot_shadow_face, spot_shadow_oval_face, star_mark_face, sticker_star_face, warm_fonts,
     Badge, Icon,
 };
 pub use keyboard::{

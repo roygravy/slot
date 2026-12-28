@@ -1550,10 +1550,12 @@ function shellLine(o, [colour, finish], model) {
   if (own && shape == "auto") return "auto";
   return [shape, ...(colour ? [colour, finish] : o.plain[model || "notched"])].join(" ");
 }
-// A question in the page: resolves true when the red button is pressed.
-function ask(title, text, go, calm) {
+// A question in the page: resolves true when the red button is pressed. Extra buttons (labels in
+// `more`) sit above it and resolve with their number.
+function ask(title, text, go, calm, more = []) {
   return new Promise(done => {
-    const w = $("ask"), end = ok => { w.hidden = true; $("askgo").onclick = $("askno").onclick = w.querySelector(".veil").onclick = null; done(ok); };
+    const w = $("ask"), extra = more.map((t, i) => { const b = document.createElement("button"); b.textContent = t; b.onclick = () => end(i); $("askgo").before(b); return b; });
+    const end = ok => { w.hidden = true; extra.forEach(b => b.remove()); $("askgo").onclick = $("askno").onclick = w.querySelector(".veil").onclick = null; done(ok); };
     $("askt").textContent = title; $("askp").textContent = text; $("askgo").textContent = go; $("askgo").classList.toggle("red", !calm); $("askgo").classList.toggle("calm", !!calm); $("askp").hidden = !text;
     $("askgo").onclick = () => end(true); $("askno").onclick = w.querySelector(".veil").onclick = () => end(false);
     w.hidden = false;
@@ -1561,6 +1563,22 @@ function ask(title, text, go, calm) {
 }
 const GONE = "This also deletes its saves, save states, label and play time. This can't be undone.";
 const GONE_DISCS = "This deletes all its discs, saves, save states, label and play time. This can't be undone.";
+const GONE_ONE_DISC = "One disc goes and the game, its saves and save states stay. Delete All Discs also deletes label and play time. This can't be undone.";
+// The question before a game goes. A game with several discs offers each disc alone first.
+// Gives false (cancelled), {} (the whole game) or { disc, no } (one disc).
+async function askDelete(sys, g, text) {
+  let o = null;
+  if (sys == "PSX" && g[9] > 1) o = await (await api("GET", "/api/info/PSX/" + encodeURIComponent(g[0]))).json();
+  const ds = o?.discs;
+  if (!ds || ds.length < 2) return await ask("Delete " + bare(g[0]) + "?", text, "Delete Game") ? {} : false;
+  const no = ds.map(([n], i) => (n.match(/disc\s*(\d+)/i) || [])[1] || i + 1);
+  const r = await ask("Delete " + o.title + "?", GONE_ONE_DISC, "Delete All Discs", false, no.map(n => "Delete Disc " + n + " Only"));
+  return typeof r == "number" ? { disc: ds[r][0], no: no[r] } : r ? {} : false;
+}
+async function deleteIt(sys, g, r) {
+  if (r.disc) { await api("DELETE", "/api/disc/" + sys + "/" + encodeURIComponent(r.disc)); say("Deleted Disc " + r.no); }
+  else { await api("DELETE", url(sys, g[0])); say("Deleted " + g[0]); }
+}
 let sheet = null; // the game on the sheet
 const shownPath = (what, ...rest) => "/api/" + [what, sheet.from, sheet.name, ...rest].map((p, i) => i ? encodeURIComponent(p) : p).join("/");
 const nameOf = (list, k) => list.find(x => x[0] == k)?.[1];
@@ -1628,8 +1646,9 @@ function rowMenu(row) {
       if (b.dataset.ren) { renaming = g[0]; return render(); }
       if (b.dataset.sav) return await openSaves(g[0]);
       if (b.dataset.del) {
-        if (!await ask("Delete " + bare(g[0]) + "?", sys == "PSX" ? GONE_DISCS : GONE, "Delete Game")) return;
-        await api("DELETE", url(sys, g[0])); say("Deleted " + g[0]); return await load();
+        const r = await askDelete(sys, g, sys == "PSX" ? GONE_DISCS : GONE);
+        if (!r) return;
+        await deleteIt(sys, g, r); return await load();
       }
     } catch (err) { if (err.message) say(err.message); }
   };
@@ -1758,7 +1777,7 @@ const medal = b => `<img src="https://media.retroachievements.org/Badge/${b || "
 function showFacts() {
   const o = sheet.info, g = sheet.game;
   $("dmeta").innerHTML = [o?.discs ? o.discs.length + " discs" : "", size(g[1]), g[3] ? "Added " + dmy(new Date(g[3] * 1000)) : ""].filter(Boolean).map(x => `<span>${x}</span>`).join("<i></i>");
-  $("dsizes").innerHTML = o?.discs ? o.discs.map(([n, b], i) => `<span>Disc ${i + 1} ${size(b)}</span>`).join("<i></i>") : "";
+  $("dsizes").innerHTML = o?.discs ? o.discs.map(([n, b], i) => `<span>Disc ${(n.match(/disc\s*(\d+)/i) || [])[1] || i + 1} ${size(b)}</span>`).join("<i></i>") : "";
   const more = CHEV;
   const part = (cls, title, side, body) => `<section class="dsec ${cls}"><h3>${title}${side ? `<span>${side}</span>` : ""}</h3>${body}</section>`;
   const shots = ownShots(), won = o?.earned;
@@ -1947,9 +1966,11 @@ async function saveName() {
 }
 async function deleteGame() {
   const me = sheet;
-  if (!await ask("Delete " + bare(me.name) + "?", me.info?.discs ? GONE_DISCS : GONE, "Delete Game")) return;
-  try { await api("DELETE", url(me.from, me.name)); closeDetail(); say("Deleted " + me.name); await load(); }
-  catch (e) { if (e.message) say(e.message); }
+  try {
+    const r = await askDelete(me.from, me.game, me.info?.discs ? GONE_DISCS : GONE);
+    if (!r) return;
+    await deleteIt(me.from, me.game, r); closeDetail(); await load();
+  } catch (e) { if (e.message) say(e.message); }
 }
 
 // The Cart Studio, as on the console: every pick shows on the cart at once, Save keeps it and
@@ -2362,9 +2383,15 @@ $("list").onclick = async e => {
     }
     if (d.del) {
       const n = games[d.del][0];
-      if (!await ask("Delete " + (GAMES(sys) ? bare(n) : n) + "?", GAMES(sys) ? GONE : "", GAMES(sys) ? "Delete Game" : "Delete")) return;
-      await api("DELETE", url(sys, n));
-      say("Deleted " + n);
+      if (GAMES(sys)) {
+        const r = await askDelete(sys, games[d.del], GONE);
+        if (!r) return;
+        await deleteIt(sys, games[d.del], r);
+      } else {
+        if (!await ask("Delete " + n + "?", "", "Delete")) return;
+        await api("DELETE", url(sys, n));
+        say("Deleted " + n);
+      }
     }
     await load();
   } catch (err) { if (err.message) say(err.message); }
@@ -2654,11 +2681,14 @@ function badge() {
   }
   const what = app && os ? "slot. x GRAVY and BaseOS" : app ? "slot. x GRAVY " + (u.version || "") : "BaseOS " + (b ? b.version : "");
   let seen = ""; try { seen = localStorage.getItem("newsseen") || ""; } catch (e) {}
-  const gone = seen == what;
+  // The line stays up for its 8 seconds even when the page draws again (tab, list, update check); only a version already shown earlier keeps it away.
+  const live = window.newsOn == what && !$("news").hidden;
+  const gone = seen == what && !live;
+  if (live && n && !UPDATE(sys)) return;
   $("news").hidden = !n || UPDATE(sys) || gone;
   $("news").innerHTML = `<i class="tile"><svg class="ui" viewBox="0 0 24 24"><path d="M12 4v11M7.5 11 12 15.5 16.5 11M5 19.5h14"/></svg></i><span><b>${app && os ? "Updates Available" : "Update Available"}</b><em>${esc(what)}</em></span><button class="x" aria-label="Dismiss"><svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 7 7 17"/></svg></button>`;
-  const away = () => { $("news").classList.add("bye"); setTimeout(() => { $("news").hidden = true; $("news").classList.remove("bye"); }, 260); };
-  if (n && !gone && !UPDATE(sys)) { try { localStorage.setItem("newsseen", what); } catch (e) {} clearTimeout(window.newsT); window.newsT = setTimeout(away, 8000); }
+  const away = () => { window.newsOn = ""; $("news").classList.add("bye"); setTimeout(() => { $("news").hidden = true; $("news").classList.remove("bye"); }, 260); };
+  if (n && !gone && !UPDATE(sys)) { window.newsOn = what; try { localStorage.setItem("newsseen", what); } catch (e) {} clearTimeout(window.newsT); window.newsT = setTimeout(away, 8000); }
   $("news").onclick = e => { if (window.newsDragged) return; if (!e.target.closest(".x")) $("menu").querySelector('[data-s="UPDATE"]').click(); away(); };
 }
 // The release's own notes from GitHub, as a small readme under the update, and its page.

@@ -59,8 +59,9 @@ impl Buzz {
                 | Toast::BiosAdded
                 | Toast::WallpaperAdded
                 | Toast::LabelAdded
-                | Toast::FileDeleted
-                | Toast::FileRenamed
+                | Toast::GameDeleted
+                | Toast::DiscDeleted
+                | Toast::BiosDeleted
                 | Toast::UpdateReady
         ) {
             return Some(Buzz::Done);

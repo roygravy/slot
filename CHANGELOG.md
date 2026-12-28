@@ -1,5 +1,9 @@
 # Changelog
 
+## slot. x GRAVY v1.5.2
+
+More bugfixes.
+
 ## slot. x GRAVY v1.5.1
 
 Quick update with bug fixes.

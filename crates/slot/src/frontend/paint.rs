@@ -308,6 +308,7 @@ impl Frontend {
     pub fn compose(&mut self, compositor: &mut Compositor) {
         #[cfg(feature = "retroachievements")]
         {
+            self.send_kept_unlocks();
             self.achievement_toast(compositor);
             self.achievement_page(compositor);
         }
@@ -680,6 +681,17 @@ impl Frontend {
         };
         self.ra_bufs[slot] = Some(tex);
         self.session.app_mut().set_ra_tex(tex);
+    }
+
+    /// With Wi-Fi up and no game open, unlocks kept on the card are sent (a game open does it itself).
+    #[cfg(feature = "retroachievements")]
+    fn send_kept_unlocks(&mut self) {
+        let due = self.kept_at.map_or(true, |t| t.elapsed() >= std::time::Duration::from_secs(20));
+        if !due || self.game_open() || !self.session.app().home_connected() {
+            return;
+        }
+        self.kept_at = Some(std::time::Instant::now());
+        crate::ra::send_kept(self.session.root());
     }
 
     /// An unlock the emulator thread left shows as a toast, one at a time.

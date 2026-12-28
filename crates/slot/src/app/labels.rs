@@ -502,7 +502,7 @@ impl App {
         let words: Vec<&str> = text.lines().map(str::trim).filter(|w| !w.is_empty()).collect();
         self.manager_changed |= !words.is_empty();
         // Games or labels changed: the shelves refill now, not when the Manager page closes.
-        if words.iter().any(|w| matches!(*w, "game" | "label" | "deleted" | "renamed" | "cart")) {
+        if words.iter().any(|w| matches!(*w, "game" | "label" | "gamedeleted" | "discdeleted" | "biosdeleted" | "renamed" | "cart")) {
             self.manager_rescan = true;
         }
         // The Deck or the favourites were changed on the page: read them again.
@@ -525,8 +525,11 @@ impl App {
                 Some("bios") => Toast::BiosAdded,
                 Some("wallpaper") => Toast::WallpaperAdded,
                 Some("label") => Toast::LabelAdded,
-                Some("deleted") => Toast::FileDeleted,
-                Some("renamed") => Toast::FileRenamed,
+                Some("gamedeleted") => Toast::GameDeleted,
+                Some("discdeleted") => Toast::DiscDeleted,
+                Some("biosdeleted") => Toast::BiosDeleted,
+                // A rename says nothing on the console (Roy); the shelf still refills.
+                Some("renamed") => return,
                 _ => return,
             }
         };
@@ -1061,6 +1064,7 @@ impl App {
                     self.radio.fast_status(false);
                     // On the Network page its row says so; elsewhere the bar does.
                     if !on_page {
+                        self.hud.toast(Toast::WifiConnected, now);
                         self.hud.toast(Toast::ManagerOn, now);
                     }
                 } else if wrong {

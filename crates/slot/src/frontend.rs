@@ -84,6 +84,9 @@ pub struct Frontend {
     was_online: bool,
     #[cfg(feature = "retroachievements")]
     ra_drawn: Option<std::time::Instant>,
+    /// When kept unlocks were last looked at outside a game.
+    #[cfg(feature = "retroachievements")]
+    kept_at: Option<Instant>,
     /// Two textures for the achievements page, taken in turn as the page turns: the page
     /// turning away keeps its own picture (Roy 19-nov: it fell apart while turning).
     #[cfg(feature = "retroachievements")]
@@ -369,6 +372,8 @@ impl Frontend {
             was_online: false,
             #[cfg(feature = "retroachievements")]
             ra_drawn: None,
+            #[cfg(feature = "retroachievements")]
+            kept_at: None,
             #[cfg(feature = "retroachievements")]
             ra_bufs: [None, None],
             #[cfg(feature = "retroachievements")]
@@ -1299,6 +1304,33 @@ const GBC_LIGHT: [GbcLight; 3] = [
 const COLOUR_PIXEL_SHADOW: [f32; 3] = [0.28, 1.1, 1.0];
 const COLOUR_PALE_OPACITY: f32 = 0.80;
 const GB_PALE_OPACITY: f32 = slot_gfx::PALE_OPACITY;
+
+/// The grid of a Game Boy palette by its core name, for the screen and for Recents photos.
+pub(crate) fn gb_grid_of(name: &str) -> Option<slot_gfx::GbGrid> {
+    match name {
+        "DMG Green" => Some(DMG_GRID),
+        "GB Pocket" => Some(POCKET_GRID),
+        "GB Light" => Some(LIGHT_GRID),
+        _ => None,
+    }
+}
+
+/// The GBC's vividness and panel tone under a Screen Light, and the GBA's.
+pub(crate) fn lcd_tone(platform: Console, light: u8) -> (f32, [f32; 3]) {
+    match platform {
+        Console::Gba => (GBA_SATURATION, GBC_PANEL),
+        Console::Gbc => {
+            let l = &GBC_LIGHT[usize::from(light.min(2))];
+            (l.saturation, l.panel)
+        }
+        _ => (1.0, [1.0; 3]),
+    }
+}
+
+/// The bare GBC panel round the picture under a Screen Light.
+pub(crate) fn gbc_edge(light: u8) -> [f32; 3] {
+    GBC_LIGHT[usize::from(light.min(2))].edge
+}
 
 /// The DMG's dots, lines and panel.
 const DMG_GRID: slot_gfx::GbGrid = slot_gfx::GbGrid {

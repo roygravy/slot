@@ -377,7 +377,7 @@ impl Drop for Client {
 }
 
 mod session;
-pub use session::Session;
+pub use session::{kept_ids, send_kept, Session};
 
 #[cfg(test)]
 mod tests;

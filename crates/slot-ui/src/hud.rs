@@ -153,6 +153,8 @@ pub struct Hud {
     headphones: bool,
     ff: FfState,
     said: Option<(Toast, Millis)>,
+    /// Notices that came while another one was still up, and when each one starts.
+    waiting: Vec<(Toast, Millis)>,
     alarm: Option<Millis>,
     icons: Vec<TexId>,
     toasts: Vec<TexId>,
@@ -184,7 +186,38 @@ impl Hud {
     }
 
     pub fn toast(&mut self, toast: Toast, now: Millis) {
+        if toast.queued() {
+            // Notices of the Wi-Fi/Manager kind wait their turn instead of replacing each other.
+            let busy_until = self
+                .waiting
+                .last()
+                .map(|(_, at)| at + HUD_MS)
+                .or_else(|| match self.said {
+                    Some((said, at)) if said.queued() && now.saturating_sub(at) < HUD_MS => Some(at + HUD_MS),
+                    _ => None,
+                });
+            if let Some(start) = busy_until {
+                let same = self.said.is_some_and(|(t, _)| t == toast) || self.waiting.iter().any(|(t, _)| *t == toast);
+                if !same && self.waiting.len() < 4 {
+                    self.waiting.push((toast, start));
+                }
+                return;
+            }
+        } else {
+            // A direct toast goes up at once; the waiting notices follow it, none lost.
+            for (i, (_, at)) in self.waiting.iter_mut().enumerate() {
+                *at = (*at).max(now + HUD_MS * (i as Millis + 1));
+            }
+        }
         self.said = Some((toast, now));
+    }
+
+    /// The next waiting notice goes up once the one before it is through.
+    pub fn tick(&mut self, now: Millis) {
+        while self.waiting.first().is_some_and(|(_, at)| *at <= now) {
+            let (toast, at) = self.waiting.remove(0);
+            self.said = Some((toast, at));
+        }
     }
 
     pub fn set_alarm(&mut self, on: bool, now: Millis) {

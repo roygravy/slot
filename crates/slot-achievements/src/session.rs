@@ -203,13 +203,13 @@ fn net_loop(requests: Receiver<Request>, client: Completer, user_agent: String, 
         .into();
     // When the network last failed: for a while nothing is tried again, the kept answers are used.
     let mut link = Link::default();
-    let mut last_flush = std::time::Instant::now();
+    let mut last_flush = std::time::Instant::now() - Duration::from_secs(60);
     loop {
-        let req = match requests.recv_timeout(Duration::from_secs(60)) {
+        let req = match requests.recv_timeout(Duration::from_secs(if outbox.is_empty() { 60 } else { 15 })) {
             Ok(req) => req,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                 // Wi-Fi may be back while the game runs and asks for nothing.
-                flush(&agent, &mut outbox, &synced);
+                flush(&agent, &mut outbox, Some(&synced));
                 last_flush = std::time::Instant::now();
                 continue;
             }
@@ -256,8 +256,8 @@ fn net_loop(requests: Receiver<Request>, client: Completer, user_agent: String, 
         let at = std::time::Instant::now();
         client.complete(req.id, status, &body);
         slow("answer (network thread)", body.len(), at);
-        if online && !outbox.is_empty() && last_flush.elapsed() > Duration::from_secs(20) {
-            flush(&agent, &mut outbox, &synced);
+        if online && !outbox.is_empty() && last_flush.elapsed() > Duration::from_secs(5) {
+            flush(&agent, &mut outbox, Some(&synced));
             last_flush = std::time::Instant::now();
         }
     }
@@ -315,7 +315,7 @@ fn send(agent: &ureq::Agent, req: &Request) -> (i32, Vec<u8>) {
 }
 
 /// Send the kept unlocks, with the time they were earned. Stops at the first sign of no network.
-fn flush(agent: &ureq::Agent, outbox: &mut Outbox, synced: &Sender<usize>) {
+pub(crate) fn flush(agent: &ureq::Agent, outbox: &mut Outbox, synced: Option<&Sender<usize>>) -> usize {
     let mut sent = 0;
     for (entry, url, post) in outbox.requests(outbox::now()) {
         let req = Request { id: 0, url, post: Some(post), content_type: None };
@@ -329,8 +329,26 @@ fn flush(agent: &ureq::Agent, outbox: &mut Outbox, synced: &Sender<usize>) {
         }
     }
     if sent > 0 {
-        let _ = synced.send(sent);
+        if let Some(tx) = synced {
+            let _ = tx.send(sent);
+        }
     }
+    sent
+}
+
+/// Outside a game: send what is kept on the card, if anything. Returns how many went.
+pub fn send_kept(dir: &std::path::Path, user: &str, token: &str, version: &str) -> usize {
+    let mut outbox = Outbox::open(&dir.join(format!("outbox-{}.txt", user.to_lowercase())), user, token);
+    if outbox.is_empty() {
+        return 0;
+    }
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(QUICK_SECS)))
+        .http_status_as_error(false)
+        .user_agent(format!("slot-x-gravy/{version} (Linux) rcheevos"))
+        .build()
+        .into();
+    flush(&agent, &mut outbox, None)
 }
 
 /// slot.log: which step of achievements held the game up, and on how many bytes.
@@ -367,4 +385,11 @@ mod tests {
         // Worst case for a game start: one short wait, however many requests follow.
         assert!(QUICK_SECS <= 5);
     }
+}
+
+/// Ids of the achievements kept on the card as earned (sent or not), with the time earned.
+/// Achievement ids are the same in every game, so no game is needed to look them up.
+pub fn kept_ids(dir: &std::path::Path, user: &str) -> Vec<(u32, u64)> {
+    let mut outbox = Outbox::open(&dir.join(format!("outbox-{}.txt", user.to_lowercase())), user, "");
+    outbox.all()
 }

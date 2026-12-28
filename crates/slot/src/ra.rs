@@ -138,6 +138,30 @@ fn fake_status() {
     st.played = 2520;
 }
 
+/// Outside a game: unlocks kept on the card go to RetroAchievements when there is a connection.
+/// Call now and then with Wi-Fi up; it does the work on its own thread and never waits.
+pub fn send_kept(root: &Path) {
+    static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    use std::sync::atomic::Ordering::SeqCst;
+    let Some((user, token)) = read_login(root) else { return };
+    if BUSY.swap(true, SeqCst) {
+        return;
+    }
+    let root = root.to_path_buf();
+    let spawned = std::thread::Builder::new().name("slot-ra-kept".into()).spawn(move || {
+        let version = std::fs::read_to_string(root.join("System/version.txt")).unwrap_or_default();
+        let version = version.trim().trim_start_matches('v');
+        let n = slot_achievements::send_kept(&root.join("System/Cache/RA"), &user, &token, if version.is_empty() { "1.3" } else { version });
+        if n > 0 {
+            STATUS.lock().unwrap().toasts.push(Event::Synced(n));
+        }
+        BUSY.store(false, SeqCst);
+    });
+    if spawned.is_err() {
+        BUSY.store(false, SeqCst);
+    }
+}
+
 /// The login the Manager left on the card: user on the first line, token on the second.
 pub fn read_login(root: &Path) -> Option<(String, String)> {
     let text = std::fs::read_to_string(root.join("System/retroachievements.txt")).ok()?;
@@ -240,6 +264,7 @@ pub struct Runner {
     // The callback's `ud`: a pointer to the core, which outlives the runner.
     _core: Box<*const (dyn RetroCore + 'static)>,
     unlocked: u32,
+    user: String,
     /// Where the set's stand is kept for the GRAVY Manager.
     earned: PathBuf,
     root: PathBuf,
@@ -365,6 +390,7 @@ impl Runner {
             session,
             _core: holder,
             unlocked: 0,
+            user: setup.user.clone(),
             game_id: 0,
             played: 0,
             this_run: 0,
@@ -406,6 +432,14 @@ impl Runner {
         let mut st = STATUS.lock().unwrap();
         if changed || st.list.is_empty() {
             st.list = self.session.client().achievements();
+            // What the card keeps as earned always counts as earned, with no network too.
+            let kept = slot_achievements::kept_ids(&self.root.join("System/Cache/RA"), &self.user);
+            for a in st.list.iter_mut().filter(|a| !a.unlocked) {
+                if let Some((_, at)) = kept.iter().find(|(id, _)| *id == a.id) {
+                    a.unlocked = true;
+                    a.unlock_time = *at as i64;
+                }
+            }
             if !st.list.is_empty() {
                 if let Some(dir) = self.earned.parent() {
                     let _ = std::fs::create_dir_all(dir);

@@ -243,3 +243,30 @@ fn the_card_alarm_inks_both_of_its_lines() {
     assert!(inked(0..half), "the first line is blank");
     assert!(inked(half + 8..f.h), "the second line is blank");
 }
+
+#[test]
+fn wifi_notices_follow_each_other_instead_of_replacing() {
+    let mut h = Hud::new();
+    h.toast(Toast::ManagerOn, 1_000);
+    h.toast(Toast::AchievementsSent, 1_050);
+    h.tick(1_100);
+    assert_eq!(h.said(1_100), Some(Toast::ManagerOn));
+    h.tick(2_500);
+    assert_eq!(h.said(2_600), Some(Toast::AchievementsSent));
+    assert_eq!(h.said(4_100), None);
+    // A toast of another kind still goes up at once.
+    h.toast(Toast::ManagerOn, 5_000);
+    h.toast(Toast::StateSaved, 5_100);
+    assert_eq!(h.said(5_200), Some(Toast::StateSaved));
+}
+
+#[test]
+fn a_direct_toast_does_not_drop_the_waiting_notices() {
+    let mut h = Hud::new();
+    h.toast(Toast::ManagerOn, 1_000);
+    h.toast(Toast::AchievementsSent, 1_050);
+    h.toast(Toast::StateSaved, 1_200);
+    assert_eq!(h.said(1_300), Some(Toast::StateSaved));
+    h.tick(2_800);
+    assert_eq!(h.said(2_800), Some(Toast::AchievementsSent));
+}

@@ -461,6 +461,39 @@ impl App {
         }
     }
 
+    /// What a Recents photo of this platform shows round its Game Boy picture: the screen's
+    /// own edge, or the frame's black when Black Border is on.
+    pub fn recents_edge(&self, platform: Platform) -> slot_ui::PhotoEdge {
+        use slot_ui::PhotoEdge;
+        let channel = |v: f32| (v * 255.0).round().clamp(0.0, 255.0) as u8;
+        match platform {
+            Platform::Gb if self.state.gb_black_border => PhotoEdge::Keep,
+            Platform::Gb => match self.recents_grid(platform) {
+                Some(g) => PhotoEdge::Colour(g.panel.map(channel)),
+                None => PhotoEdge::Lightest,
+            },
+            Platform::Gbc if self.state.gbc_black_border => PhotoEdge::Keep,
+            Platform::Gbc => PhotoEdge::Colour(crate::frontend::gbc_edge(self.gbc_light()).map(channel)),
+            _ => PhotoEdge::Keep,
+        }
+    }
+
+    /// The Game Boy's own grid look, when the screen shows it with the chosen palette.
+    fn recents_grid(&self, platform: Platform) -> Option<slot_ui::GridLook> {
+        let own = platform == Platform::Gb && self.state.pixel_transparency_gb && self.state.shader_gb == Shader::Grid;
+        let g = self.gb_palette().filter(|_| own).and_then(|p| crate::frontend::gb_grid_of(p.core_name()))?;
+        Some(slot_ui::GridLook { panel: g.panel, tone: g.tone, dark: g.dark })
+    }
+
+    /// Everything the screen does to a game's picture that its Recents photo must show too.
+    pub fn recents_look(&self, platform: Platform) -> slot_ui::PhotoLook {
+        let (saturation, tint) = crate::frontend::lcd_tone(platform, self.gbc_light());
+        // The GBA fills the screen 4:3 unless its 3:2 shape is on.
+        let ratio = (platform == Platform::Gba && !(self.state.gba_shape && !self.framed_panel())).then_some(0.75);
+        let grid = self.recents_grid(platform);
+        slot_ui::PhotoLook { edge: self.recents_edge(platform), ratio, saturation, tint, grid }
+    }
+
     pub fn light(&self) -> bool {
         self.state.appearance.light()
     }

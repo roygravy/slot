@@ -17,6 +17,10 @@ pub(crate) struct Entry {
     pub sent: bool,
 }
 
+/// The game's network thread and the console outside a game may both send: one at a time,
+/// and each reads the file again before it changes it, so neither loses the other's unlock.
+static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub(crate) struct Outbox {
     path: PathBuf,
     user: String,
@@ -43,18 +47,26 @@ pub(crate) fn award_of(post: &str) -> Option<(u32, String)> {
 
 impl Outbox {
     pub fn open(path: &Path, user: &str, token: &str) -> Outbox {
-        let entries = std::fs::read_to_string(path)
-            .map(|t| t.lines().filter_map(parse_line).collect())
-            .unwrap_or_default();
-        Outbox { path: path.to_path_buf(), user: user.into(), token: token.into(), entries }
+        let mut o = Outbox { path: path.to_path_buf(), user: user.into(), token: token.into(), entries: Vec::new() };
+        o.reload();
+        o
     }
 
-    pub fn is_empty(&self) -> bool {
+    fn reload(&mut self) {
+        self.entries = std::fs::read_to_string(&self.path)
+            .map(|t| t.lines().filter_map(parse_line).collect())
+            .unwrap_or_default();
+    }
+
+    pub fn is_empty(&mut self) -> bool {
+        self.reload();
         self.entries.iter().all(|e| e.sent)
     }
 
     /// Keep an unlock until the server has it. False if it could not be written.
     pub fn add(&mut self, id: u32, hash: &str, at: u64) -> bool {
+        let _g = LOCK.lock();
+        self.reload();
         if self.entries.iter().any(|e| e.id == id && e.hash == hash) {
             return true;
         }
@@ -65,6 +77,8 @@ impl Outbox {
 
     /// The server has this unlock: it stays on the card as a record, but is never sent again.
     pub fn remove(&mut self, id: u32, hash: &str) {
+        let _g = LOCK.lock();
+        self.reload();
         let mut changed = false;
         for e in self.entries.iter_mut().filter(|e| e.id == id && e.hash == hash && !e.sent) {
             e.sent = true;
@@ -75,13 +89,20 @@ impl Outbox {
         }
     }
 
+    /// Every id kept, sent or not, with the time earned.
+    pub fn all(&mut self) -> Vec<(u32, u64)> {
+        self.reload();
+        self.entries.iter().map(|e| (e.id, e.earned)).collect()
+    }
+
     /// Unlocks earned in this game that the cached start answer of the server may not hold.
     pub fn earned_in(&self, hash: &str) -> Vec<(u32, u64)> {
         self.entries.iter().filter(|e| e.hash == hash).map(|e| (e.id, e.earned)).collect()
     }
 
     /// The request to send for each kept unlock now: (entry, url, post).
-    pub fn requests(&self, at: u64) -> Vec<(Entry, String, String)> {
+    pub fn requests(&mut self, at: u64) -> Vec<(Entry, String, String)> {
+        self.reload();
         self.entries
             .iter()
             .filter(|e| !e.sent)
@@ -187,5 +208,19 @@ mod tests {
         let post = "r=awardachievement&u=Roy&t=tok&a=7&h=0&m=ff&v=11";
         assert_eq!(award_of(post), Some((7, "ff".to_string())));
         assert_eq!(award_of("r=login2&u=Roy"), None);
+    }
+
+    #[test]
+    fn two_writers_do_not_lose_each_others_unlocks() {
+        let f = dir("two").join("outbox.txt");
+        let mut game = Outbox::open(&f, "Roy", "tok");
+        let mut menu = Outbox::open(&f, "Roy", "tok");
+        assert!(game.add(1, "abc", 1_800_000_000));
+        // The menu side has an old picture of the file; it must not wipe the new unlock.
+        menu.remove(1, "abc");
+        assert!(game.add(2, "abc", 1_800_000_001));
+        let all = Outbox::open(&f, "Roy", "tok");
+        assert_eq!(all.entries.len(), 2);
+        assert!(all.entries[0].sent && !all.entries[1].sent);
     }
 }

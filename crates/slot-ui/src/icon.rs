@@ -919,14 +919,106 @@ fn smooth(a: f32, b: f32, t: f32) -> f32 {
 }
 
 
+/// What a Game Boy photo shows round its picture: the black of the frame as it is (Black
+/// Border on), the screen's lightest shade, or a fixed panel colour.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PhotoEdge {
+    Keep,
+    Lightest,
+    Colour([u8; 3]),
+}
+
+/// How the screen shows a game, for its Recents photo to match it: the edge round a Game Boy
+/// picture, the shape of the picture, and the colour vividness and panel tone of the LCD.
+#[derive(Clone, Copy, Debug)]
+pub struct PhotoLook {
+    pub edge: PhotoEdge,
+    /// Height over width, where the screen shows the picture in another shape than the photo.
+    pub ratio: Option<f32>,
+    pub saturation: f32,
+    pub tint: [f32; 3],
+    /// The Game Boy's own grid look: panel, tone curve and darkness scale of its palette.
+    pub grid: Option<GridLook>,
+}
+
+/// What the Game Boy's grid shader does to a shade: `panel + d * (a + d * (b + d * c))`, d
+/// being how dark the shade is.
+#[derive(Clone, Copy, Debug)]
+pub struct GridLook {
+    pub panel: [f32; 3],
+    pub tone: [[f32; 3]; 3],
+    pub dark: [f32; 4],
+}
+
+impl PhotoLook {
+    pub const PLAIN: PhotoLook = PhotoLook { edge: PhotoEdge::Keep, ratio: None, saturation: 1.0, tint: [1.0; 3], grid: None };
+
+    /// One pixel as the screen's shader colours it (the same mix and tint).
+    fn shown(&self, px: [u8; 3]) -> [u8; 3] {
+        if let Some(g) = &self.grid {
+            let c = px.map(|v| v as f32 / 255.0);
+            let luma = c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722;
+            let d = (1.0 - (luma - g.dark[0]) * g.dark[1]).clamp(0.0, 1.0);
+            let d = d + g.dark[2] * d * (1.0 - d);
+            let mut out = [0u8; 3];
+            for k in 0..3 {
+                let v = g.panel[k] + d * (g.tone[0][k] + d * (g.tone[1][k] + d * g.tone[2][k]));
+                out[k] = (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+            }
+            return out;
+        }
+        if self.saturation == 1.0 && self.tint == [1.0; 3] {
+            return px;
+        }
+        let c = px.map(|v| v as f32 / 255.0);
+        let luma = c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722;
+        let mut out = [0u8; 3];
+        for k in 0..3 {
+            let v = luma + (c[k] - luma) * self.saturation;
+            let v = (v * (1.0 + (self.tint[k] - 1.0) * v.clamp(0.0, 1.0))).clamp(0.0, 1.0);
+            out[k] = (v * 255.0).round() as u8;
+        }
+        out
+    }
+}
+
 /// Recents: the last moment of a game as a print with an even, thick white border
 /// (Roy: no Polaroid chin).
-pub fn polaroid_face(thumb: &std::path::Path) -> Option<CartFace> {
+pub fn polaroid_face(thumb: &std::path::Path, look: PhotoLook) -> Option<CartFace> {
+    let edge = look.edge;
     let bytes = std::fs::read(thumb).ok()?;
     let (src, sw, sh) = crate::art::decode_png_bytes(&bytes)?;
+    // A Game Boy's frame sits centred in the 240 x 160 canvas (160 x 144 picture) with black
+    // round it; the screen shows the glass there unless Black Border is on.
+    let gb_frame = (sw, sh) == (240, 160) && edge != PhotoEdge::Keep;
+    let in_picture = |x: u32, y: u32| (40..200).contains(&x) && (8..152).contains(&y);
+    let fill = if gb_frame {
+        match edge {
+            PhotoEdge::Colour(c) => c,
+            _ => {
+                let mut best = ([0u8; 3], 0u32);
+                for y in 8..152u32 {
+                    for x in 40..200u32 {
+                        let i = ((y * sw + x) * 4) as usize;
+                        let l = src[i] as u32 * 299 + src[i + 1] as u32 * 587 + src[i + 2] as u32 * 114;
+                        if l >= best.1 {
+                            best = ([src[i], src[i + 1], src[i + 2]], l);
+                        }
+                    }
+                }
+                best.0
+            }
+        }
+    } else {
+        [0; 3]
+    };
     let pw = 192u32;
     // A TV game's photo comes NTSC-wide (602 x 224): it shows at 4:3.
-    let ratio = if sw > 2 * sh { 0.75 } else { sh as f32 / sw as f32 };
+    let ratio = match look.ratio {
+        Some(r) => r,
+        None if sw > 2 * sh || (sw, sh) == (320, 224) => 0.75,
+        None => sh as f32 / sw as f32,
+    };
     let ph = (pw as f32 * ratio).round() as u32;
     let (side, top, chin) = (9u32, 9u32, 9u32);
     let (w, h) = (pw + 2 * side, ph + top + chin);
@@ -943,7 +1035,12 @@ pub fn polaroid_face(thumb: &std::path::Path) -> Option<CartFace> {
                 // A hair of shade where the print meets the frame.
                 let edge = u == 0 || v == 0 || u == pw - 1 || v == ph - 1;
                 let k = if edge { 0.8 } else { 1.0 };
-                [(src[i] as f32 * k) as u8, (src[i + 1] as f32 * k) as u8, (src[i + 2] as f32 * k) as u8]
+                let c = if gb_frame && !in_picture(sx, sy) {
+                    fill
+                } else {
+                    look.shown([src[i], src[i + 1], src[i + 2]])
+                };
+                [(c[0] as f32 * k) as u8, (c[1] as f32 * k) as u8, (c[2] as f32 * k) as u8]
             } else {
                 paper
             };

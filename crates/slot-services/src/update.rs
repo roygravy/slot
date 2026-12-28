@@ -381,12 +381,20 @@ impl Update {
 }
 
 /// v1.2 is newer than v1.1.2; any release is newer than a System that doesn't know its own.
+/// A beta sits between versions: v1.5.2-beta1 is newer than v1.5.1, older than v1.5.2, and older than v1.5.2-beta2.
 fn newer(release: &str, installed: &str) -> bool {
-    let parts = |v: &str| -> Option<Vec<u32>> {
-        v.trim_start_matches('v').split('.').map(|n| n.parse().ok()).collect()
+    let parts = |v: &str| -> Option<(Vec<u32>, Option<u32>)> {
+        let v = v.trim_start_matches('v');
+        let (num, pre) = match v.split_once('-') {
+            Some((n, p)) => (n, Some(p.trim_start_matches(|c: char| c.is_ascii_alphabetic()).parse().ok()?)),
+            None => (v, None),
+        };
+        Some((num.split('.').map(|n| n.parse().ok()).collect::<Option<Vec<u32>>>()?, pre))
     };
+    // No beta number ranks above every beta of the same version.
+    let key = |(n, p): (Vec<u32>, Option<u32>)| (n, p.map_or((1, 0), |b| (0, b)));
     match (parts(release), parts(installed)) {
-        (Some(r), Some(i)) => r > i,
+        (Some(r), Some(i)) => key(r) > key(i),
         (Some(_), None) => true,
         _ => false,
     }
@@ -797,6 +805,11 @@ mod tests {
         assert!(!newer("v1.1.1", "v1.1.2"));
         assert!(!newer("v1.1.2", "v1.1.2"));
         assert!(newer("v1.1.1", ""));
+        assert!(!newer("v1.5.1", "v1.5.2-beta1"));
+        assert!(newer("v1.5.2", "v1.5.2-beta1"));
+        assert!(newer("v1.5.2-beta2", "v1.5.2-beta1"));
+        assert!(!newer("v1.5.2-beta1", "v1.5.2-beta1"));
+        assert!(newer("v1.5.2-beta1", "v1.5.1"));
     }
 
     #[test]

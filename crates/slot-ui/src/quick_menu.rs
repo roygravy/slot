@@ -2419,16 +2419,8 @@ impl QuickMenu<'_> {
                         let wx = rx - CARET_GAP - w as f32;
                         tint(out, tex, wx, mid - h as f32 / 2.0, w, h, colour);
                     }
-                    Joined::Connecting => {
-                        let mut x = right + pad;
-                        // A small word, at the help line's size, centred on the row.
-                        if let Some((tex, w, h)) = text {
-                            x -= w as f32 + pad;
-                            tint(out, tex, x, mid - h as f32 / 2.0, w, h, colour);
-                        }
-                        draw_spinner(out, x - ICON_GAP - SPIN_R, mid, self.now, colour);
-                    }
-                    Joined::Searching => {
+                    // The spinner alone says it: no word beside it.
+                    Joined::Connecting | Joined::Searching => {
                         draw_spinner(out, right - SPIN_R, mid, self.now, colour)
                     }
                     Joined::NotConnected => {}

@@ -431,6 +431,7 @@ fn serve(out: &mut TcpStream, reader: &mut BufReader<TcpStream>, shared: &Shared
             upload(root, system, name, req.length, reader)
         }
         ("DELETE", ["api", "games", system, name]) => delete(root, system, name),
+        ("DELETE", ["api", "disc", system, name]) => delete_disc(root, system, name),
         ("PUT", ["api", "trylabel"]) => picture(req.length, reader)
             .and_then(|png| fs::write(std::env::temp_dir().join(TRY_LABEL), png).map_err(|_| "The picture can't be shown")),
         ("PUT", ["api", "label", system, name]) => label(root, system, name, req.length, reader),
@@ -617,7 +618,14 @@ fn tell_console(method: &str, path: &[&str], ok: bool) {
         ("PUT", ["api", "shell" | "marker", ..], true) => "cart",
         ("PUT", ["api", "list", ..], true) => "lists",
         ("PUT", ["api", "games" | "label", ..] | ["api", "update", "zip"], false) => "failed",
-        ("DELETE", ["api", "games", ..], true) => "deleted",
+        // A screenshot taken away says nothing on the console; a game says so by name of kind.
+        ("DELETE", ["api", "games", system, _], true) => match Place::named(system) {
+            Some(Place::Screenshots | Place::Wallpapers) => return,
+            Some(Place::Games(_)) => "gamedeleted",
+            Some(Place::Bios) => "biosdeleted",
+            None => return,
+        },
+        ("DELETE", ["api", "disc", ..], true) => "discdeleted",
         ("POST", ["api", "rename", ..], true) => "renamed",
         _ => return,
     };
@@ -1839,8 +1847,12 @@ fn delete(root: &Path, system: &str, name: &str) -> Result<(), &'static str> {
             .chain(names)
             .collect();
     }
+    let gone: Vec<String> = files.iter().filter_map(|f| f.file_name().and_then(|n| n.to_str()).map(str::to_lowercase)).collect();
     for f in files {
         fs::remove_file(f).map_err(|_| "The card can't be written")?;
+    }
+    if p == Place::Games(Platform::Psx) {
+        clean_playlists(&dir, &gone);
     }
     if let Place::Games(plat) = p {
         for gone in names {
@@ -1852,6 +1864,69 @@ fn delete(root: &Path, system: &str, name: &str) -> Result<(), &'static str> {
             }
         }
     }
+    Ok(())
+}
+
+/// A playlist (.m3u) loses the lines of the files that went; one left empty goes too.
+fn clean_playlists(dir: &Path, gone: &[String]) {
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let list = e.path();
+        if !list.extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("m3u")) {
+            continue;
+        }
+        let Ok(text) = fs::read(&list).map(|b| String::from_utf8_lossy(&b).into_owned()) else { continue };
+        let keep: Vec<&str> = text
+            .lines()
+            .filter(|l| {
+                let base = l.trim().rsplit(['/', '\\']).next().unwrap_or("").to_lowercase();
+                base.is_empty() || !gone.contains(&base)
+            })
+            .collect();
+        if keep.len() == text.lines().count() {
+            continue;
+        }
+        if keep.iter().all(|l| l.trim().is_empty() || l.trim().starts_with('#')) {
+            let _ = fs::remove_file(&list);
+        } else {
+            let _ = fs::write(&list, keep.join("\n") + "\n");
+        }
+    }
+}
+
+/// One disc of a multi-disc game goes: its file and the tracks its cue sheet names, and its line
+/// in any playlist. The game stays with its saves, save states, label and play time. Those are
+/// kept under disc 1's name, so when disc 1 goes they move to the next disc, which then names the
+/// game. The last disc left goes like a whole game.
+fn delete_disc(root: &Path, system: &str, name: &str) -> Result<(), &'static str> {
+    let (p, name) = checked(system, name)?;
+    let dir = p.dir(root);
+    let path = dir.join(&name);
+    if !path.is_file() {
+        return Err("That file isn't there");
+    }
+    let discs = if p == Place::Games(Platform::Psx) { slot_store::sibling_discs(&path) } else { vec![path.clone()] };
+    if discs.len() < 2 {
+        return delete(root, system, &name);
+    }
+    let stem_of = |d: &Path| d.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_owned();
+    // A track another disc's cue sheet names too stays.
+    let others: Vec<PathBuf> = discs.iter().filter(|d| **d != path).flat_map(|d| slot_store::disc_files(d)).collect();
+    let files: Vec<PathBuf> = slot_store::disc_files(&path).into_iter().filter(|f| *f == path || !others.contains(f)).collect();
+    let first = discs[0] == path;
+    let next = stem_of(&discs[1]);
+    if first {
+        slot_store::move_game(root, Platform::Psx, &stem_of(&path), &next)?;
+    }
+    for f in &files {
+        if fs::remove_file(f).is_err() {
+            if first {
+                let _ = slot_store::move_game(root, Platform::Psx, &next, &stem_of(&path));
+            }
+            return Err("The card can't be written");
+        }
+    }
+    let gone: Vec<String> = files.iter().filter_map(|f| f.file_name().and_then(|n| n.to_str()).map(str::to_lowercase)).collect();
+    clean_playlists(&dir, &gone);
     Ok(())
 }
 
@@ -2028,6 +2103,36 @@ mod tests {
         assert!(checked("SCREENSHOTS", "Saves/x.png").is_err());
         assert!(checked("WALLPAPERS", "GB/x.png").is_err());
         assert_eq!(decode("Pok%C3%A9mon%20Red.gb").unwrap(), "Pokémon Red.gb");
+    }
+
+    #[test]
+    fn one_disc_goes_and_the_game_stays() {
+        let d = tempfile::tempdir().unwrap();
+        let r = d.path();
+        let mut files = vec!["Games/PSX/G.m3u".to_string(), "Saves/PSX/G (Disc 1).srm".into(), "Labels/PSX/G (Disc 1).png".into(), "States/PSX/core/G (Disc 1)/resume.state".into()];
+        for n in 1..=3 {
+            files.push(format!("Games/PSX/G (Disc {n}).bin"));
+            files.push(format!("Games/PSX/G (Disc {n}).cue"));
+        }
+        for f in &files {
+            let path = r.join(f);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let body = if f.ends_with(".cue") { format!("FILE \"{}.bin\" BINARY\n", &f[10..f.len() - 4]) } else { "x".into() };
+            fs::write(path, body).unwrap();
+        }
+        fs::write(r.join("Games/PSX/G.m3u"), "G (Disc 1).cue\nG (Disc 2).cue\nG (Disc 3).cue\n").unwrap();
+        delete_disc(r, "PSX", "G (Disc 2).cue").unwrap();
+        assert!(!r.join("Games/PSX/G (Disc 2).cue").exists() && !r.join("Games/PSX/G (Disc 2).bin").exists());
+        assert_eq!(fs::read_to_string(r.join("Games/PSX/G.m3u")).unwrap(), "G (Disc 1).cue\nG (Disc 3).cue\n");
+        assert!(r.join("Saves/PSX/G (Disc 1).srm").exists());
+        delete_disc(r, "PSX", "G (Disc 1).cue").unwrap();
+        assert!(!r.join("Games/PSX/G (Disc 1).bin").exists() && r.join("Games/PSX/G (Disc 3).bin").exists());
+        assert!(!r.join("Saves/PSX/G (Disc 1).srm").exists() && r.join("Saves/PSX/G (Disc 3).srm").exists());
+        assert!(r.join("States/PSX/core/G (Disc 3)/resume.state").exists());
+        assert!(r.join("Labels/PSX/G (Disc 3).png").exists());
+        // The last disc left goes like a whole game.
+        delete_disc(r, "PSX", "G (Disc 3).cue").unwrap();
+        assert!(!r.join("Games/PSX/G (Disc 3).cue").exists() && !r.join("Saves/PSX/G (Disc 3).srm").exists());
     }
 
     #[test]

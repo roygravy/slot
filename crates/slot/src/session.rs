@@ -833,6 +833,10 @@ impl Session {
 
     /// Achievements for this game: needs the login on the card, and not gpSP (not supported).
     #[cfg(feature = "retroachievements")]
+    pub fn root(&self) -> &std::path::Path {
+        &self.root
+    }
+
     fn ra_setup(&self, core: slot_store::Core, platform: Platform, _sgb: bool) -> Option<crate::ra::Setup> {
         use slot_achievements::Console;
         if core == slot_store::Core::Gpsp || !self.app.achievements_on() {

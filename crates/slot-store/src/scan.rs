@@ -252,8 +252,9 @@ pub fn scan(root: &Path) -> Result<Vec<Cart>, StoreError> {
             let Some(stem) = rom.file_stem().and_then(|s| s.to_str()) else {
                 continue;
             };
-            // A multi-disc game is one cd on the shelf: Disc 1 stands for it.
-            if platform == Platform::Psx && disc_number(stem).is_some_and(|n| n > 1) {
+            // A multi-disc game is one cd on the shelf: its first disc stands for it (Disc 1, or the
+            // next one when Disc 1 was deleted).
+            if platform == Platform::Psx && disc_number(stem).is_some_and(|n| n > 1) && sibling_discs(&rom).first().is_some_and(|first| *first != rom) {
                 continue;
             }
             let label = labels
